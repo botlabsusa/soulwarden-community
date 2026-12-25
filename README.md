@@ -14,6 +14,8 @@ I really hope someone starts a serious project as an open source alternative, I 
 
 # Project Soulwarden
 
+> **Soulwarden Community — Community build for community play:** This fork builds on upstream [`DevNvll/soulwarden`](https://github.com/DevNvll/soulwarden) (MIT License) and adds solo and small-group co-op local server systems, guest auth, and Windows WPF Admin and Guest Launchers. No copyrighted game assets or extracted game data are included; you extract data locally from your own legitimately owned Steam copy of New World (build `22469132`) with the scripts in `tools/gamedata/`. See [`COMMUNITY-EDITION.md`](COMMUNITY-EDITION.md) for details.
+
 Soulwarden runs the last retail New World: Aeternum client against a server on your own computer. No public service is involved. The game talks to a local backend and to nothing else.
 
 It is early. You can create a character, walk and travel in the whole world, put on armor, and fight the creatures of the world with melee attacks, with the basic attacks of the bow, the musket, and the magic staffs and gauntlets, with the abilities of the great axe and the war hammer, and with the Ice Pylon, the musket trap, and the Beacon of the life staff: the creatures patrol, see you, attack, shoot arrows and cast spells at you (the archers and the mages), and go back to their place. Some creatures cast areas on the ground: a poison cloud, a lightning strike, a fire pillar, a plague nova around a ghost, the shockwave of a knight. Some heal or buff themselves: an Inquisitor Cleric heals itself at low health, an Evil Knight hound howls and bites harder. You can dodge.
