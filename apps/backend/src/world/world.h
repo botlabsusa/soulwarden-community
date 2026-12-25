@@ -55,8 +55,15 @@
 #include "world/runes.h"
 #include "world/skills.h"
 #include "world/factions.h"
+#include "world/solo_tuning.h"
 #include "world/projectiles.h"
 #include "world/missions.h"
+#include "world/housing.h"
+#include "world/fishing.h"
+#include "world/storage_shed.h"
+#include "world/trading_post.h"
+#include "world/territory.h"
+#include "world/shops.h"
 #include "world/persons.h"
 #include "world/quest_objects.h"
 #include "world/quests.h"
@@ -369,6 +376,13 @@ struct WorldOptions {
      * nothing, and each accept is refused. The quest data must have its bindings (QuestData::bind_missions).
      */
     const gamedata::MissionData* missionData{nullptr};
+    /** Phase 3A: Faction Armory & NPC currency-conversion shop data (shop-data.json), or null. */
+    const gamedata::ShopData* shopData{nullptr};
+    /** Phase 3C: Player Housing, Recall to House & Trophy Buffs data (housing-data.json), or null. */
+    const gamedata::HousingData* housingData{nullptr};
+    /** Phase 3D: Fishing Minigame data (fishing-data.json), or null. */
+    const gamedata::FishingData* fishingData{nullptr};
+    const gamedata::TerritoryData* territoryData{nullptr};
     /** Stage 1.8c: the points of interest of the world (game data poi-data.json), or null: no task of a place progresses. */
     const gamedata::PoiData* poiData{nullptr};
     /** Stage 1.8b: the trigger volumes of the quests (game data trigger-data.json), or null: a task of a trigger area waits. */
@@ -466,6 +480,8 @@ struct WorldOptions {
      * --dev-commands). Empty: the trees of the program.
      */
     std::string behaviorDirectory;
+    /** Optional path to solo-tuning.json (loaded on startup, persisted atomically on updates). */
+    std::string soloTuningPath;
 };
 
 class World {
@@ -969,6 +985,11 @@ public:
     [[nodiscard]] const Factions& factions() const {
         return m_factions;
     }
+    /** Solo-offline balance, economy, and QoL tuning (world/solo_tuning.h). */
+    [[nodiscard]] const SoloTuning& solo_tuning() const {
+        return m_soloTuning;
+    }
+    [[nodiscard]] bool set_solo_tuning(const SoloTuning& tuning, std::string* error = nullptr);
     /** @return The ownership system (stage 1.1b): the entitlements of each account and the achievements of each character. */
     [[nodiscard]] Ownership& ownership() {
         return m_ownership;
@@ -1087,6 +1108,48 @@ public:
     }
     [[nodiscard]] const Missions& missions() const {
         return m_missions;
+    }
+    /** Phase 3A: Faction Armory & NPC currency-conversion shops (RPC 3741). */
+    [[nodiscard]] Shops& shops() {
+        return m_shops;
+    }
+    [[nodiscard]] const Shops& shops() const {
+        return m_shops;
+    }
+    /** Phase 3C: Player Housing, Recall to House & Trophy Buffs. */
+    [[nodiscard]] Housing& housing() {
+        return m_housing;
+    }
+    [[nodiscard]] const Housing& housing() const {
+        return m_housing;
+    }
+    /** Phase 3D: Fishing Minigame. */
+    [[nodiscard]] Fishing& fishing() {
+        return m_fishing;
+    }
+    [[nodiscard]] const Fishing& fishing() const {
+        return m_fishing;
+    }
+    /** Phase 4A: Global Cross-Town Storage Shed. */
+    [[nodiscard]] StorageShed& storage_shed() {
+        return m_storageShed;
+    }
+    [[nodiscard]] const StorageShed& storage_shed() const {
+        return m_storageShed;
+    }
+    /** Phase 4A: Solo-Friendly Trading Post. */
+    [[nodiscard]] TradingPost& trading_post() {
+        return m_tradingPost;
+    }
+    [[nodiscard]] const TradingPost& trading_post() const {
+        return m_tradingPost;
+    }
+    /** Phase 4C: Territory Planning, 3-Day Lifestyle Buffs & Town Project Board. */
+    [[nodiscard]] TerritorySystem& territory() {
+        return m_territory;
+    }
+    [[nodiscard]] const TerritorySystem& territory() const {
+        return m_territory;
     }
     [[nodiscard]] const Quests& quests() const {
         return m_quests;
@@ -1238,6 +1301,7 @@ private:
     Skills m_skills;
     /** Stage QG7: the factions of the characters. */
     Factions m_factions;
+    SoloTuning m_soloTuning;
     Ownership m_ownership;
     Navigation m_navigation;
     /** Stage DG2: the navigation of a space of an own level with no navigation of its own (World::navigation). */
@@ -1289,6 +1353,12 @@ private:
     /** The persons (stage 2.5c): after the interactions (its handler of OpenConversation) and the quests (the conditionals, the tasks). */
     Persons m_persons;
     Missions m_missions;
+    Shops m_shops;
+    Housing m_housing;
+    Fishing m_fishing;
+    StorageShed m_storageShed;
+    TradingPost m_tradingPost;
+    TerritorySystem m_territory;
     /** The build presets (stage B0): they use the inventory, the progress, the skill, and the ownership systems. */
     BuildPresets m_presets;
     /** The instances (stage DG1): the spaces of the world after the main world. */

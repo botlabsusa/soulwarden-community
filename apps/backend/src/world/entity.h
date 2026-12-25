@@ -597,6 +597,7 @@ struct Attributes {
     std::uint32_t minimum{5};
     /** The points that the character can spend: the points of its level minus the spent points. The progress system computes it. */
     std::uint32_t unspent{0};
+    bool freeRespec{false};
 
     /** @return The value of an attribute with the points of the character and with no bonus (field 0 of the attribute state). */
     [[nodiscard]] std::uint32_t base(unsigned type) const {
@@ -2342,6 +2343,13 @@ struct Entity {
     MissionBoardState missionBoard;
     /** Stage QG6b: the daily bonuses of the character (the GameEvent state, slot 68). */
     DailyBonuses dailyBonuses;
+    /** Phase 3A: persisted per-character shop purchase cooldowns (conversion CRC -> expiresNs Unix ns). */
+    std::map<std::uint32_t, std::uint64_t> shopCooldowns;
+    /** Phase 3C: owned player houses, placed furniture/trophies, active trophy buffs, and currently entered house. */
+    std::vector<state::HouseRow> houses;
+    std::vector<state::HouseItemRow> houseItems;
+    std::vector<std::string> activeTrophyBuffs;
+    std::uint64_t enteredHouseId{0};
     /**
      * The committed interaction of the character (stage 2.5a): a copy of the value of the interaction system. No value: none.
      * `interactionEnded` is the world revision of the last end of one (the Interactor state of a session that got the begin

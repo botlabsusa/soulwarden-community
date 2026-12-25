@@ -410,6 +410,15 @@ public:
     /** Sets the coin of a character (hundredths of a coin, kWalletLimit at most). */
     ItemResult set_coin(const std::string& characterId, std::uint64_t amount);
 
+    /** Atomically checks coin >= totalCost, deducts coin, and grants quantity of itemId into the bag. */
+    ItemResult buy_item(const std::string& characterId,
+                        const std::string& itemId,
+                        std::uint32_t quantity,
+                        std::uint64_t totalCost,
+                        std::uint64_t* newCoin = nullptr,
+                        std::uint32_t* itemCount = nullptr,
+                        const GiveOptions& options = {});
+
     /**
      * Takes a cost in coin from a character, for a different system (the cost of an attribute
      * reset). The other system gives the function that writes its own rows and the new coin

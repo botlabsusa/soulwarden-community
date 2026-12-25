@@ -4231,7 +4231,7 @@ HandInResult Quests::hand_in(Entity& entity, std::uint64_t instance, const Quest
     }
     plan.experience += join.eventExperience;
     if (join.coin > 0 && (join.coinChance >= 1.0 || static_cast<double>(m_world.random_unit()) < join.coinChance)) {
-        plan.coin += join.coin;
+        plan.coin += scale_solo_amount(join.coin, m_world.solo_tuning().coinMultiplier, kWalletLimit);
     }
     for (const std::string& achievement : join.eventAchievements) {
         plan.action(achievement, true);

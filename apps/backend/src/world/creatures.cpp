@@ -268,9 +268,12 @@ Entity* Creatures::make(const gamedata::CreatureData& data,
                         std::uint32_t selector,
                         SpaceId space) {
     const gamedata::CreatureSlice* body = select_body(data, kind, selector);
-    const float health = data.health(kind, level);
+    float health = data.health(kind, level);
     if (body == nullptr || !(health > 0.0F)) {
         return nullptr;
+    }
+    if (is_elite_or_boss(kind)) {
+        health = std::max(1.0F, health * m_world.solo_tuning().eliteBossHpMultiplier);
     }
     Creature creature;
     creature.kind = &kind;
@@ -448,6 +451,7 @@ CreatureResult Creatures::set_health(EntityId id, float health) {
         // Stage QG5c2: the death of a member of an encounter counts for its stage (a queued event: the encounter system removes no
         // entity in a hit).
         m_world.encounters().member_died(*entity);
+        m_world.instances().creature_died(*entity);
         // The death action of the slice: the body falls and stays on the ground. The client
         // starts this action only when the server starts it.
         const gamedata::CreatureSlice& body = *entity->creature.body;

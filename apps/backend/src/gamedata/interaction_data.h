@@ -434,6 +434,22 @@ struct ModeCheckpoint {
     float triggerRadius{0.0F};
 };
 
+/**
+ * Phase 3B (Starstone Barrows & own-level expeditions): an exit portal child of the mode root of a map of an own level
+ * (the member exitPortals of the level file: interactions.py --level): a server-spawned PrefabSpawner whose slice has kind dungeonExit
+ * (e.g. PortalStoneInteractEntrance and boss-room PortalStoneInteract in nw_dungeon_everfall_00).
+ */
+struct ModeExitPortal {
+    std::string mode;
+    std::string map;
+    std::string spawner;
+    std::string slice;
+    std::uint32_t templateIndex{0};
+    state::WorldPosition position;
+    float yaw{0.0F};
+    bool onInit{false};
+};
+
 class InteractionData {
 public:
     /** Edge of a cell of the grid (meters). */
@@ -514,6 +530,14 @@ public:
     /** Stage DG3: sets the checkpoints (tests; the template indexes are not checked). */
     void set_checkpoints(std::vector<ModeCheckpoint> checkpoints) {
         m_checkpoints = std::move(checkpoints);
+    }
+    /** Phase 3B (the member exitPortals of the file of an own level): server-spawned dungeonExit portals of the mode roots of its maps. */
+    [[nodiscard]] const std::vector<ModeExitPortal>& exit_portals() const {
+        return m_exitPortals;
+    }
+    /** Phase 3B: sets the mode exit portals (tests; the template indexes are not checked). */
+    void set_exit_portals(std::vector<ModeExitPortal> portals) {
+        m_exitPortals = std::move(portals);
     }
     /**
      * Sets the start objects (the member encounterObjects; tests). @return False (no change) for an index that is not a template, or a
@@ -597,6 +621,7 @@ private:
     std::map<std::string, EncounterObject, std::less<>> m_encounterObjects;
     std::map<std::string, std::uint32_t, std::less<>> m_instanceObjects;
     std::vector<ModeCheckpoint> m_checkpoints;
+    std::vector<ModeExitPortal> m_exitPortals;
     /** Stage QG6b: the claim of each territory (the member claims). */
     std::map<std::uint16_t, std::array<std::uint8_t, 16>> m_claims;
     /** Stage QG4: the persons apart, and the lower-case NPC id to their positions. */

@@ -16,6 +16,7 @@
 #include <unordered_map>
 
 #include "client/hooking/detour.h"
+#include "core/config/config.h"
 #include "core/logging/log.h"
 
 // WinHTTP and WinINet headers cannot be included together. Declare the WinHTTP subset here.
@@ -44,24 +45,74 @@ constexpr DWORD kWinHttpFlagSecure = 0x00800000;
 constexpr DWORD kWinHttpAddRequestFlagAdd = 0x20000000;
 constexpr DWORD kWinHttpAddRequestFlagReplace = 0x80000000;
 
-char g_backendHost[64] = "127.0.0.1";
-wchar_t g_backendHostWide[64] = L"127.0.0.1";
+char g_backendHost[128] = "127.0.0.1";
+wchar_t g_backendHostWide[128] = L"127.0.0.1";
 WORD g_backendHttpPort = 32200;
+
+constexpr std::size_t kMaxAllowedBackendIps = 8;
+std::uint32_t g_allowedBackendIpv4s[kMaxAllowedBackendIps]{};
+std::size_t g_allowedBackendIpv4Count = 0;
 
 std::mutex g_mutex;
 std::unordered_map<void*, std::wstring> g_connections;
 std::atomic<std::uint32_t> g_blocked{0};
 
-void read_settings() noexcept {
-    char value[64]{};
-    DWORD length = GetEnvironmentVariableA("SOULWARDEN_BACKEND_HTTP_HOST", value, sizeof(value));
-    if (length != 0 && length < sizeof(value)) {
-        std::memcpy(g_backendHost, value, length + 1);
-        MultiByteToWideChar(CP_ACP, 0, value, -1, g_backendHostWide, 64);
+void add_allowed_ipv4(std::uint32_t hostOrderIp) noexcept {
+    if (hostOrderIp == 0 || (hostOrderIp >> 24) == 127) {
+        return;
     }
-    length = GetEnvironmentVariableA("SOULWARDEN_BACKEND_HTTP_PORT", value, sizeof(value));
-    if (length != 0 && length < sizeof(value)) {
-        g_backendHttpPort = static_cast<WORD>(std::strtoul(value, nullptr, 10));
+    for (std::size_t i = 0; i < g_allowedBackendIpv4Count; ++i) {
+        if (g_allowedBackendIpv4s[i] == hostOrderIp) {
+            return;
+        }
+    }
+    if (g_allowedBackendIpv4Count < kMaxAllowedBackendIps) {
+        g_allowedBackendIpv4s[g_allowedBackendIpv4Count++] = hostOrderIp;
+    }
+}
+
+void resolve_allowed_backend() noexcept {
+    g_allowedBackendIpv4Count = 0;
+    in_addr direct{};
+    if (inet_pton(AF_INET, g_backendHost, &direct) == 1) {
+        add_allowed_ipv4(ntohl(direct.s_addr));
+        return;
+    }
+    WSADATA wsa{};
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
+        return;
+    }
+    ADDRINFOA hints{};
+    hints.ai_family = AF_INET;
+    PADDRINFOA result = nullptr;
+    if (getaddrinfo(g_backendHost, nullptr, &hints, &result) == 0 && result != nullptr) {
+        for (PADDRINFOA cursor = result; cursor != nullptr; cursor = cursor->ai_next) {
+            if (cursor->ai_family == AF_INET && cursor->ai_addr != nullptr) {
+                const auto* ipv4 = reinterpret_cast<const sockaddr_in*>(cursor->ai_addr);
+                add_allowed_ipv4(ntohl(ipv4->sin_addr.s_addr));
+            }
+        }
+        freeaddrinfo(result);
+    }
+    WSACleanup();
+}
+
+void read_settings() noexcept {
+    const core::config::Settings& cfg = core::config::settings();
+    std::strncpy(g_backendHost, cfg.backendHost, sizeof(g_backendHost) - 1);
+    g_backendHost[sizeof(g_backendHost) - 1] = '\0';
+    std::wcsncpy(g_backendHostWide, cfg.backendHostWide, 127);
+    g_backendHostWide[127] = L'\0';
+    g_backendHttpPort = static_cast<WORD>(cfg.httpPort);
+    resolve_allowed_backend();
+    for (std::size_t i = 0; i < g_allowedBackendIpv4Count; ++i) {
+        const std::uint32_t ip = g_allowedBackendIpv4s[i];
+        core::log::write("net: allow remote backend IPv4 %u.%u.%u.%u (from %s)",
+                         ip >> 24,
+                         (ip >> 16) & 0xFF,
+                         (ip >> 8) & 0xFF,
+                         ip & 0xFF,
+                         g_backendHost);
     }
 }
 
@@ -114,11 +165,45 @@ void describe(const sockaddr* address, char* output, std::size_t size) noexcept 
     }
 }
 
+bool is_allowed_backend(const sockaddr* address) noexcept {
+    if (address == nullptr || g_allowedBackendIpv4Count == 0) {
+        return false;
+    }
+    std::uint32_t candidate = 0;
+    if (address->sa_family == AF_INET) {
+        const auto* ipv4 = reinterpret_cast<const sockaddr_in*>(address);
+        candidate = ntohl(ipv4->sin_addr.s_addr);
+    } else if (address->sa_family == AF_INET6) {
+        const auto* ipv6 = reinterpret_cast<const sockaddr_in6*>(address);
+        static constexpr std::uint8_t kMappedPrefix[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF};
+        const std::uint8_t* bytes = ipv6->sin6_addr.u.Byte;
+        if (std::memcmp(bytes, kMappedPrefix, 12) != 0) {
+            return false;
+        }
+        candidate = (static_cast<std::uint32_t>(bytes[12]) << 24)
+                    | (static_cast<std::uint32_t>(bytes[13]) << 16)
+                    | (static_cast<std::uint32_t>(bytes[14]) << 8)
+                    | static_cast<std::uint32_t>(bytes[15]);
+    } else {
+        return false;
+    }
+    for (std::size_t i = 0; i < g_allowedBackendIpv4Count; ++i) {
+        if (g_allowedBackendIpv4s[i] == candidate) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool is_permitted(const sockaddr* address) noexcept {
+    return is_local(address) || is_allowed_backend(address);
+}
+
 /** @return True when the call can continue. A blocked call gets a network-unreachable error. */
 bool permit(const char* operation, const sockaddr* address) noexcept {
     char text[64];
     describe(address, text, sizeof(text));
-    if (is_local(address)) {
+    if (is_permitted(address)) {
         core::log::write("net: %s %s", operation, text);
         return true;
     }
@@ -145,8 +230,30 @@ bool is_numeric_local(const char* node) noexcept {
            || std::strcmp(node, "localhost") == 0 || std::strcmp(node, "0.0.0.0") == 0;
 }
 
+/**
+ * @return True when the node is a numeric IPv4 or IPv6 literal.
+ *
+ * A numeric literal is already an address, so it must not be redirected to the backend. The client
+ * resolves the address of its own local interface (for example the Tailscale or LAN adapter) with
+ * getaddrinfo before it binds the UDP game socket to that interface. Redirecting that literal to the
+ * backend address made bind() fail with WSAEADDRNOTAVAIL, which the client reports as
+ * PortBindErrorRetryable. Outbound traffic to a literal that is neither local nor the backend is
+ * still refused by the connect/sendto egress guard.
+ */
+bool is_numeric_literal(const char* node) noexcept {
+    if (node == nullptr || node[0] == '\0') {
+        return false;
+    }
+    in_addr v4{};
+    if (inet_pton(AF_INET, node, &v4) == 1) {
+        return true;
+    }
+    in6_addr v6{};
+    return inet_pton(AF_INET6, node, &v6) == 1;
+}
+
 INT WSAAPI hook_getaddrinfo(PCSTR node, PCSTR service, const ADDRINFOA* hints, PADDRINFOA* result) {
-    if (is_numeric_local(node)) {
+    if (is_numeric_local(node) || is_numeric_literal(node)) {
         return g_getaddrinfo(node, service, hints, result);
     }
     core::log::write("net: resolve %s:%s -> %s", node, service != nullptr ? service : "", g_backendHost);
@@ -158,7 +265,7 @@ INT WSAAPI hook_GetAddrInfoW(PCWSTR node, PCWSTR service, const ADDRINFOW* hints
     if (node != nullptr) {
         WideCharToMultiByte(CP_UTF8, 0, node, -1, narrow, sizeof(narrow) - 1, nullptr, nullptr);
     }
-    if (node == nullptr || is_numeric_local(narrow)) {
+    if (node == nullptr || is_numeric_local(narrow) || is_numeric_literal(narrow)) {
         return g_GetAddrInfoW(node, service, hints, result);
     }
     core::log::write("net: resolveW %s -> %s", narrow, g_backendHost);
@@ -186,7 +293,7 @@ int WSAAPI hook_WSAConnect(SOCKET socket,
 }
 
 int WSAAPI hook_sendto(SOCKET socket, const char* buffer, int length, int flags, const sockaddr* to, int toLength) {
-    if (to != nullptr && !is_local(to)) {
+    if (to != nullptr && !is_permitted(to)) {
         if (g_blocked.fetch_add(1) < 200) {
             char text[64];
             describe(to, text, sizeof(text));
@@ -201,8 +308,15 @@ int WSAAPI hook_sendto(SOCKET socket, const char* buffer, int length, int flags,
 int WSAAPI hook_bind(SOCKET socket, const sockaddr* name, int length) {
     char text[64];
     describe(name, text, sizeof(text));
-    core::log::write("net: bind %s", text);
-    return g_bind(socket, name, length);
+    const int result = g_bind(socket, name, length);
+    if (result == SOCKET_ERROR) {
+        const int error = WSAGetLastError();
+        core::log::write("net: bind %s failed (error %d)", text, error);
+        WSASetLastError(error);
+    } else {
+        core::log::write("net: bind %s", text);
+    }
+    return result;
 }
 
 BOOL PASCAL hook_ConnectEx(SOCKET socket,

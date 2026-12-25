@@ -148,8 +148,66 @@ const char* attribute_name(unsigned type) {
 
 } // namespace
 
+
+BuildPreset solo_veteran() {
+    BuildPreset preset;
+    preset.name = "solo-veteran";
+    preset.title = "Solo Veteran - Lvl 65 Marauder Paladin (SnS + Life Staff)";
+    preset.level = 65;
+    // STR 200, DEX 5, INT 5, FOC 5, CON 131
+    preset.attributes[attribute::kConstitution] = 131;
+    preset.attributes[attribute::kFocus] = 5;
+    preset.attributes[attribute::kStrength] = 200;
+    preset.attributes[attribute::kDexterity] = 5;
+    preset.attributes[attribute::kIntelligence] = 5;
+    preset.items = {
+        slot_item(paperdoll::kMainHand1, "1hLongsword_GrovewardenT5_V2", 0),
+        slot_item(paperdoll::kOffHand1, "1hTshield_DivinusT5_V2", 0),
+        slot_item(paperdoll::kMainHand1 + 1, "2hStaffLife_SoulwardensLifeStaffT5_V2", 0),
+        slot_item(paperdoll::kHead, "HeavyHead_PlateDropT5_STR_Inferno_Leg", 0),
+        slot_item(paperdoll::kChest, "HeavyChest_RoyalBreastplateT5_V2", 0),
+        slot_item(paperdoll::kHands, "HeavyHands_BlackKnightsGauntletsT5_V2", 0),
+        slot_item(paperdoll::kLegs, "HeavyLegs_PlateDropT5_STR_Inferno_Leg", 0),
+        slot_item(paperdoll::kFeet, "HeavyFeet_PlateDropT5_STR_Inferno_Leg", 0),
+        bag_item("PotionHealthT5", 50),
+    };
+    auto weapon_rank = [](const char* table, std::uint32_t level) {
+        TreeBuild tb;
+        tb.table = table;
+        tb.rank = level > 0 ? level - 1 : 0;
+        return tb;
+    };
+    PresetVariant mainVariant;
+    mainVariant.name = "paladin";
+    mainVariant.label = "SnS + Life Staff (Solo)";
+    mainVariant.trees = {
+        weapon_rank("SwordAbilityTable", 20),
+        weapon_rank("LifeMagicAbilityTable", 20),
+        weapon_rank("HatchetAbilityTable", 7),
+        weapon_rank("GreatAxeAbilityTable", 3),
+        weapon_rank("BowAbilityTable", 2),
+        weapon_rank("SpearAbilityTable", 1),
+        weapon_rank("WarHammerAbilityTable", 1),
+        weapon_rank("FireMagicAbilityTable", 1),
+    };
+    preset.variants.push_back(std::move(mainVariant));
+    preset.faction = BuildPreset::PresetFaction{2, 1, 3000, 3000}; // Marauders, Gladiator (rank 1), 3000 rep, 3000 tokens
+    preset.tradeSkills = {
+        {"Skinning", 152},
+        {"Harvesting", 110},
+        {"Logging", 109},
+        {"Mining", 109},
+        {"Leatherworking", 107},
+        {"Smelting", 105},
+    };
+    preset.coin = 2129127; // 21,291.27 coin
+    preset.azoth = 1000;
+    preset.repairParts = 2000;
+    return preset;
+}
+
 std::vector<BuildPreset> project_presets() {
-    return {bow_boltcaster()};
+    return {bow_boltcaster(), solo_veteran()};
 }
 
 std::vector<BuildItem> build_items(const BuildPreset& preset) {
@@ -355,6 +413,34 @@ PresetResult BuildPresets::apply(const std::string& characterId, std::string_vie
     std::string values;
     for (unsigned type : {attribute::kStrength, attribute::kDexterity, attribute::kIntelligence, attribute::kFocus, attribute::kConstitution}) {
         values += std::string(values.empty() ? "" : ", ") + attribute_name(type) + " " + std::to_string(preset.attributes[type]);
+    }
+    // Optional extras (Solo Veteran / full character presets): coin, Azoth, trade skills, faction.
+    if (preset.coin) {
+        if (m_world.inventory().set_coin(characterId, *preset.coin).ok()) {
+            result.changes.push_back("coin " + std::to_string(*preset.coin / 100) + "." + std::to_string(*preset.coin % 100));
+        }
+    }
+    if (preset.azoth) {
+        if (m_world.skills().set_balance(characterId, "Azoth_Currency", *preset.azoth, 2500).ok()) {
+            result.changes.push_back("azoth " + std::to_string(*preset.azoth));
+        }
+    }
+    for (const auto& [skillId, rank] : preset.tradeSkills) {
+        if (m_world.skills().set_rank(characterId, skillId, gamedata::ProgressionKind::tradeSkill, rank, 0).ok()) {
+            result.changes.push_back(skillId + " " + std::to_string(rank));
+        }
+    }
+    if (preset.faction && preset.faction->faction != 0) {
+        FactionCommand fcmd;
+        fcmd.faction = preset.faction->faction;
+        fcmd.changedNs = 0;
+        if (m_world.factions().set(characterId, fcmd).ok()) {
+            if (const gamedata::FactionRow* frow = m_world.factions().row(preset.faction->faction)) {
+                (void)m_world.skills().set_faction_progress(characterId, frow->reputationId, preset.faction->rank, preset.faction->reputation);
+                (void)m_world.skills().set_faction_progress(characterId, frow->tokenId, preset.faction->rank, preset.faction->tokens);
+            }
+            result.changes.push_back("faction " + std::to_string(preset.faction->faction) + " rank " + std::to_string(preset.faction->rank));
+        }
     }
     result.changes.push_back("level " + std::to_string(preset.level) + "; " + values);
     for (const PresetItem& item : preset.items) {

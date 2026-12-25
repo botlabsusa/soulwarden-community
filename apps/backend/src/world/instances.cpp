@@ -423,6 +423,30 @@ std::size_t Instances::make_checkpoints(Instance& instance) {
     return instance.checkpoints.size();
 }
 
+std::size_t Instances::make_exit_portals(Instance& instance) {
+    const gamedata::LevelData* level = m_world.levels().data_of(instance.space);
+    if (level == nullptr || !level->interaction_part().loaded) {
+        return 0;
+    }
+    const gamedata::InteractionData& rows = level->interactions();
+    std::size_t madeCount = 0;
+    for (const gamedata::ModeExitPortal& portal : rows.exit_portals()) {
+        if (!same_text(portal.mode, instance.mode) || !same_text(portal.map, instance.map)
+            || portal.templateIndex >= rows.templates().size()
+            || rows.templates()[portal.templateIndex].kind != gamedata::InteractionKind::dungeonExit) {
+            continue;
+        }
+        const Interactions::SpawnedContainer made = m_world.interactions().spawn_container(
+            portal.templateIndex, portal.position, portal.yaw,
+            portal.spawner + "/instance/" + std::to_string(instance.id), instance.space, &rows);
+        if (made.entity != nullptr) {
+            instance.objects.push_back(made.entity->id);
+            ++madeCount;
+        }
+    }
+    return madeCount;
+}
+
 void Instances::look_checkpoints(Instance& instance) {
     bool changed = false;
     for (const auto& [characterId, member] : instance.members) {
@@ -572,9 +596,18 @@ void Instances::start_content(Instance& instance) {
     instance.content = instance.content || portals > 0;
     // Stage DG3: the checkpoints of the mode root of an own level, and the content of its level set (its creatures): the instance then waits
     // for the timer of its mode when it is empty, and a former member joins it again [data: TimerThresholdDefault; agent].
+    portals += make_exit_portals(instance);
+    instance.content = instance.content || portals > 0;
     const std::size_t checkpoints = make_checkpoints(instance);
     const gamedata::LevelData* level = m_world.levels().data_of(instance.space);
-    instance.content = instance.content || checkpoints > 0
+    if (level != nullptr && !level->boss_encounters().empty()) {
+        instance.bossEncounters = level->boss_encounters();
+        log::write("instances: loaded %zu scripted boss encounters for instance %llu (%s)",
+                   instance.bossEncounters.size(),
+                   static_cast<unsigned long long>(instance.id),
+                   instance.map.c_str());
+    }
+    instance.content = instance.content || checkpoints > 0 || !instance.bossEncounters.empty()
                        || (level != nullptr && level->creature_part().loaded && !level->creatures().spawn_points().empty());
     // Stage QG9d: the quest objects of the mode root (the heartgems of QuestCaerDun): an object of the mode with a template of the kind
     // gathering, a row of the gathering data (gathering-data.json, member encounterObjects), and a game event that a task of the mode names
@@ -1036,6 +1069,65 @@ void Instances::end_instance(std::uint64_t id, const char* cause) {
     m_bySpace.erase(space);
     m_instances.erase(found);
     ++m_counts.ended;
+}
+
+
+void Instances::creature_died(const Entity& creature) {
+    if (creature.kind != EntityKind::creature || creature.space == kMainSpace || creature.creature.kind == nullptr) {
+        return;
+    }
+    const auto bySpaceIt = m_bySpace.find(creature.space);
+    if (bySpaceIt == m_bySpace.end()) {
+        return;
+    }
+    const auto instIt = m_instances.find(bySpaceIt->second);
+    if (instIt == m_instances.end()) {
+        return;
+    }
+    Instance& instance = instIt->second;
+    if (instance.bossEncounters.empty()) {
+        return;
+    }
+    const gamedata::CreatureKind& kind = *creature.creature.kind;
+    const gamedata::LevelBossEncounter* matched = nullptr;
+    for (const gamedata::LevelBossEncounter& boss : instance.bossEncounters) {
+        if (boss.vitalsId == kind.id || (boss.vitalsCrc != 0 && boss.vitalsCrc == kind.vitalsId)) {
+            matched = &boss;
+            break;
+        }
+    }
+    if (matched == nullptr || instance.defeatedBosses.count(matched->id) > 0) {
+        return;
+    }
+
+    instance.defeatedBosses.insert(matched->id);
+    const SoloTuning& tuning = m_world.solo_tuning();
+    const std::uint64_t scaledCoin = scale_solo_amount(matched->coinRewardCents, tuning.coinMultiplier, kWalletLimit);
+
+    for (const auto& [characterId, member] : instance.members) {
+        if (Entity* player = m_world.find_character(characterId)) {
+            if (scaledCoin > 0) {
+                const std::uint64_t nextCoin = std::min<std::uint64_t>(kWalletLimit, player->wallet.coin + scaledCoin);
+                (void)m_world.inventory().set_coin(characterId, nextCoin);
+            }
+            if (matched->xpReward > 0) {
+                (void)m_world.progress().add_experience(characterId, matched->xpReward, true);
+            }
+        }
+    }
+
+    log::write("instances: expedition boss defeated: %s (%s) in instance %llu (%s) [%zu/%zu bosses]",
+               matched->name.c_str(), matched->role.c_str(),
+               static_cast<unsigned long long>(instance.id), instance.map.c_str(),
+               instance.defeatedBosses.size(), instance.bossEncounters.size());
+
+    if (matched->role == "final_boss" || instance.defeatedBosses.size() >= instance.bossEncounters.size()) {
+        instance.expeditionCompleted = true;
+        instance.succeeded = true;
+        log::write("instances: expedition completed: %s (instance %llu, %zu/%zu bosses defeated)",
+                   instance.map.c_str(), static_cast<unsigned long long>(instance.id),
+                   instance.defeatedBosses.size(), instance.bossEncounters.size());
+    }
 }
 
 } // namespace soulwarden::backend::world

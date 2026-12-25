@@ -465,13 +465,15 @@ ProgressError Progress::experience_into(Sheet& sheet, std::uint64_t amount) cons
     return ProgressError::none;
 }
 
-ProgressResult Progress::add_experience(const std::string& characterId, std::uint64_t amount) {
-    const std::string what = "gain of " + std::to_string(amount) + " experience";
-    return change(characterId, what.c_str(), true, [&](Sheet& sheet, std::uint64_t&) { return experience_into(sheet, amount); });
+ProgressResult Progress::add_experience(const std::string& characterId, std::uint64_t amount, bool applyTuning) {
+    const std::uint64_t effective = (applyTuning && amount > 0 && amount <= kExperienceLimit && m_world.solo_tuning().characterXpMultiplier > 1.0F) ? scale_solo_amount(amount, m_world.solo_tuning().characterXpMultiplier, kExperienceLimit) : amount;
+    const std::string what = "gain of " + std::to_string(effective) + " experience";
+    return change(characterId, what.c_str(), true, [&](Sheet& sheet, std::uint64_t&) { return experience_into(sheet, effective); });
 }
 
-Progress::Plan Progress::plan_experience(const std::string& characterId, std::uint64_t amount) {
-    return stage(characterId, true, [&](Sheet& sheet, std::uint64_t&) { return experience_into(sheet, amount); });
+Progress::Plan Progress::plan_experience(const std::string& characterId, std::uint64_t amount, bool applyTuning) {
+    const std::uint64_t effective = (applyTuning && amount > 0 && amount <= kExperienceLimit && m_world.solo_tuning().characterXpMultiplier > 1.0F) ? scale_solo_amount(amount, m_world.solo_tuning().characterXpMultiplier, kExperienceLimit) : amount;
+    return stage(characterId, true, [&](Sheet& sheet, std::uint64_t&) { return experience_into(sheet, effective); });
 }
 
 ProgressResult Progress::set_attribute(const std::string& characterId, unsigned type, std::uint32_t value) {
@@ -521,7 +523,7 @@ ProgressResult Progress::reset_attributes(const std::string& characterId) {
         if (spent_total(sheet.attributes) == 0) {
             return ProgressError::none; // Nothing to reset, and no cost.
         }
-        cost = tables()->level(sheet.progression.level)->resetCost;
+        cost = m_world.solo_tuning().freeFastTravelAndRespec ? 0 : tables()->level(sheet.progression.level)->resetCost;
         sheet.attributes.spent.fill(0);
         return ProgressError::none;
     });

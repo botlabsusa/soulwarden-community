@@ -126,6 +126,31 @@ struct Preset {
     std::vector<PresetVariant> variants;
 };
 
+struct ExchangeItem {
+    std::string itemId;
+    std::string name;
+    std::string category;
+    unsigned tier{0};
+    unsigned maxStack{1};
+    std::uint64_t unitPriceCents{0};
+    bool curated{false};
+};
+
+struct TuningSummary {
+    bool loaded{false};
+    std::string preset{"vanilla"};
+    float characterXp{1.0F};
+    float weaponXp{1.0F};
+    float tradeXp{1.0F};
+    float coin{1.0F};
+    float loot{1.0F};
+    float eliteHp{1.0F};
+    float eliteDmg{1.0F};
+    bool noFactionCooldown{false};
+    bool freeRespec{false};
+    bool unlockAllStoreCosmetics{false};
+};
+
 /** The last replies of the backend. */
 struct Snapshot {
     /** False: the launcher gave no token, and the window can do nothing. */
@@ -215,6 +240,12 @@ struct Snapshot {
     unsigned dayLength{0};
     unsigned nightLength{0};
 
+    TuningSummary tuning;
+    std::vector<std::string> exchangeCategories;
+    std::vector<ExchangeItem> exchangeItems;
+    unsigned exchangeTotal{0};
+    bool exchangeDone{false};
+
     /** True while a command is with the backend. */
     bool busy{false};
     /** The result of the last command, or empty. */
@@ -251,6 +282,12 @@ void load_places() noexcept;
 
 /** Asks for the build presets of the backend (stage B0). The list does not change in one start: the window asks one time. */
 void load_presets() noexcept;
+
+void load_tuning() noexcept;
+void set_tuning_preset(const std::string& preset) noexcept;
+void set_tuning_cosmetics(bool enabled) noexcept;
+void load_exchange(const std::string& category, const std::string& query) noexcept;
+void buy_exchange(const std::string& character, const std::string& itemId, unsigned quantity, const std::string& label) noexcept;
 
 /**
  * Sends one command for a character. No effect while a command is with the backend.

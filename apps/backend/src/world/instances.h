@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "gamedata/game_modes.h"
+#include "gamedata/level_data.h"
 #include "state/store.h"
 #include "world/entity.h"
 #include "world/ids.h"
@@ -197,6 +198,10 @@ struct Instance {
      * task of the mode that names a recipe of the space (a later step of the quest: an entry after the objects).
      */
     bool held{false};
+    /** Phase 4B: scripted expedition boss encounters & progression state for this instance. */
+    std::vector<gamedata::LevelBossEncounter> bossEncounters;
+    std::set<std::string> defeatedBosses;
+    bool expeditionCompleted{false};
 };
 
 enum class InstanceError {
@@ -374,6 +379,9 @@ public:
         return m_counts;
     }
 
+    /** Phase 4B: records expedition boss kills, grants SoloTuning-scaled rewards, and marks completion. */
+    void creature_died(const Entity& creature);
+
 private:
     void end_instance(std::uint64_t id, const char* cause);
     /** Stage QG9a: a member went from an instance (leave, character_left): the instance ends now, or waits empty for its timer. */
@@ -394,6 +402,8 @@ private:
     void look_quest_objects(Instance& instance);
     /** Stage DG3: the checkpoints of the mode root of a new instance of an own level (their server children and their home points). */
     std::size_t make_checkpoints(Instance& instance);
+    /** Phase 3B: server-spawned dungeonExit portals of the mode root of a new instance of an own level (e.g. Starstone Barrows). */
+    std::size_t make_exit_portals(Instance& instance);
     /** Stage DG3: a member in the activation sphere of a checkpoint activates it; then the list of each member. */
     void look_checkpoints(Instance& instance);
     /** Stage DG3: the home point list of a character: the active checkpoints of its instance (none after its leave). */

@@ -1,4 +1,9 @@
 #include <algorithm>
+#include <limits>
+#include <sqlite3.h>
+#include <filesystem>
+#include <ctime>
+#include <cstdlib>
 #include <optional>
 #include <string>
 #include <utility>
@@ -9,6 +14,9 @@
 #include "server/http/admin_access.h"
 #include "server/http/character_commands.h"
 #include "server/http/routes.h"
+#include "world/solo_exchange.h"
+#include "service/guest_auth.h"
+#include "world/solo_tuning.h"
 
 // The admin interface: the routes of the tool window of the game hook. Each start of the
 // backend has them when the launcher gave it a token (admin_access.h): they are a function for
@@ -521,6 +529,1557 @@ service::HttpResponse list_encounters(const Services& services, const AdminAcces
     return in_world(services, [](world::World& target) { return json_reply(200, commands::encounter_recipes(target).dump()); });
 }
 
+service::HttpResponse get_tuning(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    if (!caller(access, context, refusal)) {
+        return refusal;
+    }
+    return in_world(services, [](world::World& target) {
+        const json reply = {
+            {"ok", true},
+            {"tuning", world::solo_tuning_to_json(target.solo_tuning())},
+            {"presets", world::solo_tuning_presets_json()},
+            {"hooks", world::solo_tuning_hooks_json()},
+        };
+        return json_reply(200, reply.dump());
+    });
+}
+
+service::HttpResponse set_tuning(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    if (!caller(access, context, refusal)) {
+        return refusal;
+    }
+    const json body = json::parse(context.request.body, nullptr, false);
+    if (body.is_discarded() || !body.is_object()) {
+        return message(400, "body must be a JSON object");
+    }
+    return in_world(services, [body](world::World& target) {
+        world::SoloTuning next = target.solo_tuning();
+        std::string error;
+        if (!world::apply_solo_tuning_patch(body, next, error)) {
+            return message(400, error);
+        }
+        if (!target.set_solo_tuning(next, &error)) {
+            return message(500, error.empty() ? "could not persist solo tuning" : error);
+        }
+        const json reply = {
+            {"ok", true},
+            {"tuning", world::solo_tuning_to_json(target.solo_tuning())},
+            {"presets", world::solo_tuning_presets_json()},
+            {"hooks", world::solo_tuning_hooks_json()},
+        };
+        return json_reply(200, reply.dump());
+    });
+}
+
+service::HttpResponse exchange_catalog(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    if (!caller(access, context, refusal)) {
+        return refusal;
+    }
+    const commands::QueryArguments query(context.request);
+    const std::string category = url_decode(query.text("category").value_or(""));
+    const std::string search = url_decode(query.text("q").value_or(""));
+    const std::size_t limit = static_cast<std::size_t>(query.integer("limit", 1, kSearchLimit).value_or(100));
+    const json reply = world::exchange_catalog_json(services.world.options().itemCatalog, category, search, limit);
+    return json_reply(200, reply.dump());
+}
+
+service::HttpResponse exchange_buy(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    const auto steamId = caller(access, context, refusal);
+    if (!steamId) {
+        return refusal;
+    }
+    const json body = json::parse(context.request.body, nullptr, false);
+    if (body.is_discarded() || !body.is_object()) {
+        return message(400, "body must be a JSON object");
+    }
+    if (!body.contains("itemId") || !body["itemId"].is_string() || body["itemId"].get<std::string>().empty()) {
+        return message(400, "give itemId (string)");
+    }
+    std::uint64_t quantity = 1;
+    if (body.contains("quantity")) {
+        if (!body["quantity"].is_number_integer()) {
+            return message(400, "quantity must be a positive integer");
+        }
+        const std::int64_t rawQty = body["quantity"].get<std::int64_t>();
+        if (rawQty < 1 || rawQty > static_cast<std::int64_t>(world::kGiveLimit)) {
+            return message(400, "quantity must be between 1 and 100000");
+        }
+        quantity = static_cast<std::uint64_t>(rawQty);
+    }
+    const std::string itemId = body["itemId"].get<std::string>();
+    const std::string wantedChar =
+        body.contains("character") && body["character"].is_string() ? body["character"].get<std::string>() : std::string{};
+
+    return in_world(services, [steamId = *steamId, itemId, quantity, wantedChar](world::World& target) {
+        const auto account = target.store().find_account_of_steam_id(steamId);
+        if (!account) {
+            return message(404, kNoCharacter);
+        }
+        std::string selected;
+        int best = 0;
+        for (const state::Character& ch : target.store().list_characters(account->personaId)) {
+            const world::Entity* entity = target.find_character(ch.characterId);
+            const int score = entity == nullptr ? 1 : entity->owner != 0 ? 3 : 2;
+            if (wantedChar.empty() ? score > best : ch.characterId == wantedChar) {
+                selected = ch.characterId;
+                best = score;
+            }
+        }
+        if (selected.empty()) {
+            return message(404, kNoCharacter);
+        }
+        const auto entry = world::exchange_lookup(target.options().itemCatalog, itemId);
+        if (!entry) {
+            return message(400, "unknown item '" + itemId + "' in loaded item catalog");
+        }
+        if (entry->unitPriceCents > 0 && quantity > world::kWalletLimit / entry->unitPriceCents + 1) {
+            return message(400, "insufficient coin for requested quantity");
+        }
+        const std::uint64_t totalCost = entry->unitPriceCents * quantity;
+        std::uint64_t newCoin = 0;
+        std::uint32_t ownedCount = 0;
+        const world::ItemResult res = target.inventory().buy_item(
+            selected, entry->itemId, static_cast<std::uint32_t>(quantity), totalCost, &newCoin, &ownedCount);
+        if (!res.ok()) {
+            const int status = res.error == world::ItemError::storeFailed ? 500 : 400;
+            return message(status, world::item_error_text(res.error));
+        }
+        const json reply = {
+            {"ok", true},
+            {"character", selected},
+            {"itemId", entry->itemId},
+            {"name", entry->name},
+            {"quantity", quantity},
+            {"unitPriceCents", entry->unitPriceCents},
+            {"totalCostCents", totalCost},
+            {"coinCents", newCoin},
+            {"coin", static_cast<double>(newCoin) / 100.0},
+            {"itemCount", ownedCount},
+        };
+        return json_reply(200, reply.dump());
+    });
+}
+
+
+service::HttpResponse get_housing(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    const auto steamId = caller(access, context, refusal);
+    if (!steamId) {
+        return refusal;
+    }
+    const commands::QueryArguments query(context.request);
+    const std::string wantedChar = query.text("character").value_or("");
+    const std::uint32_t filterTerritory = static_cast<std::uint32_t>(query.number("territoryId", 0.0F, 9999.0F).value_or(0.0F));
+    const std::string filterSettlement = query.text("settlement").value_or("");
+    return in_world(services, [steamId = *steamId, wantedChar, filterTerritory, filterSettlement](world::World& target) {
+        const auto account = target.store().find_account_of_steam_id(steamId);
+        if (!account) {
+            return message(404, kNoCharacter);
+        }
+        std::string selected;
+        int best = 0;
+        for (const state::Character& ch : target.store().list_characters(account->personaId)) {
+            const world::Entity* entity = target.find_character(ch.characterId);
+            const int score = entity == nullptr ? 1 : entity->owner != 0 ? 3 : 2;
+            if (wantedChar.empty() ? score > best : ch.characterId == wantedChar) {
+                selected = ch.characterId;
+                best = score;
+            }
+        }
+        if (selected.empty()) {
+            return message(404, kNoCharacter);
+        }
+        const world::Entity* entity = target.find_character(selected);
+        const std::vector<state::HouseRow> houses = entity != nullptr ? entity->houses : target.store().list_houses(selected);
+        const std::vector<state::HouseItemRow> items =
+            entity != nullptr ? entity->houseItems : target.store().list_all_house_items(selected);
+
+        json housesJson = json::array();
+        for (const state::HouseRow& h : houses) {
+            json placed = json::array();
+            std::size_t trophyCount = 0;
+            for (const state::HouseItemRow& it : items) {
+                if (it.houseId != h.houseId) {
+                    continue;
+                }
+                if (it.isTrophy) {
+                    ++trophyCount;
+                }
+                placed.push_back({
+                    {"instanceId", it.instanceId},
+                    {"itemId", it.itemId},
+                    {"position", {it.posX, it.posY, it.posZ}},
+                    {"rotation", {it.rotX, it.rotY, it.rotZ, it.rotW}},
+                    {"isTrophy", it.isTrophy},
+                    {"trophyGroup", it.trophyGroup},
+                    {"trophyBuffId", it.trophyBuffId},
+                });
+            }
+            std::uint32_t maxItems = 100;
+            std::uint32_t maxTrophies = 5;
+            if (const auto* hd = target.housing().data(); hd != nullptr && hd->loaded()) {
+                if (const auto* tr = hd->find_type(h.tier)) {
+                    maxItems = tr->maxItems;
+                    maxTrophies = tr->maxTrophies;
+                }
+            }
+            housesJson.push_back({
+                {"houseId", h.houseId},
+                {"plotId", h.plotId},
+                {"territoryId", h.territoryId},
+                {"territoryName", h.territoryName},
+                {"tier", h.tier},
+                {"position", {h.position.x, h.position.y, h.position.z}},
+                {"upkeepActive", target.housing().upkeep_active(h)},
+                {"upkeepPaidUntilNs", h.upkeepPaidUntilNs},
+                {"recallCooldownUntilNs", h.recallCooldownUntilNs},
+                {"itemCount", placed.size()},
+                {"maxItems", maxItems},
+                {"trophyCount", trophyCount},
+                {"maxTrophies", maxTrophies},
+                {"items", placed},
+            });
+        }
+        json plotsJson = json::array();
+        std::size_t totalPlots = 0;
+        if (const auto* hd = target.housing().data(); hd != nullptr && hd->loaded()) {
+            totalPlots = hd->plots().size();
+            std::string lowSettlement = filterSettlement;
+            std::transform(lowSettlement.begin(), lowSettlement.end(), lowSettlement.begin(),
+                           [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+            for (const gamedata::HousePlotRow& p : hd->plots()) {
+                if (filterTerritory != 0 && p.territoryId != filterTerritory) {
+                    continue;
+                }
+                if (!lowSettlement.empty()) {
+                    std::string ps = p.settlement;
+                    std::transform(ps.begin(), ps.end(), ps.begin(),
+                                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+                    if (ps.find(lowSettlement) == std::string::npos) {
+                        continue;
+                    }
+                }
+                plotsJson.push_back({
+                    {"plotId", std::to_string(p.plotId)},
+                    {"address", p.address},
+                    {"settlement", p.settlement},
+                    {"territoryId", p.territoryId},
+                    {"houseTypeId", p.houseTypeId},
+                    {"tier", p.tier},
+                    {"position", {p.posX, p.posY, p.posZ}},
+                    {"yaw", p.yaw},
+                    {"slice", p.slice},
+                });
+            }
+        }
+        json reply = {
+            {"character", selected},
+            {"houseCount", houses.size()},
+            {"maxHouses", world::Housing::kMaxHousesPerCharacter},
+            {"activeTrophyBuffs", entity != nullptr ? json(entity->activeTrophyBuffs) : json::array()},
+            {"houses", housesJson},
+            {"plotCount", totalPlots},
+            {"plots", plotsJson},
+        };
+        return json_reply(200, reply.dump());
+    });
+}
+
+bool parse_json_object(const std::string& raw, bool allowEmpty, json& out, std::string& err) {
+    if (raw.empty()) {
+        if (allowEmpty) {
+            out = json::object();
+            return true;
+        }
+        err = "invalid JSON body";
+        return false;
+    }
+    out = json::parse(raw, nullptr, false);
+    if (out.is_discarded() || !out.is_object()) {
+        err = "invalid JSON body (expected object)";
+        return false;
+    }
+    return true;
+}
+
+bool read_string(const json& obj, const char* key, std::string& out, const std::string& def, std::string& err) {
+    if (!obj.contains(key)) {
+        out = def;
+        return true;
+    }
+    if (!obj[key].is_string()) {
+        err = std::string("field '") + key + "' must be a string";
+        return false;
+    }
+    out = obj[key].get<std::string>();
+    return true;
+}
+
+bool read_bool(const json& obj, const char* key, bool& out, bool def, std::string& err) {
+    if (!obj.contains(key)) {
+        out = def;
+        return true;
+    }
+    if (!obj[key].is_boolean()) {
+        err = std::string("field '") + key + "' must be a boolean";
+        return false;
+    }
+    out = obj[key].get<bool>();
+    return true;
+}
+
+bool read_u64(const json& obj, const char* key, std::uint64_t& out, std::uint64_t def, std::string& err) {
+    if (!obj.contains(key)) {
+        out = def;
+        return true;
+    }
+    const json& v = obj[key];
+    if (v.is_number_unsigned()) {
+        out = v.get<std::uint64_t>();
+        return true;
+    }
+    if (v.is_number_integer()) {
+        const std::int64_t s = v.get<std::int64_t>();
+        if (s >= 0) {
+            out = static_cast<std::uint64_t>(s);
+            return true;
+        }
+    }
+    err = std::string("field '") + key + "' must be a non-negative integer";
+    return false;
+}
+
+bool read_u32(const json& obj, const char* key, std::uint32_t& out, std::uint32_t def, std::string& err) {
+    std::uint64_t tmp = def;
+    if (!read_u64(obj, key, tmp, def, err)) {
+        return false;
+    }
+    if (tmp > static_cast<std::uint64_t>(std::numeric_limits<std::uint32_t>::max())) {
+        err = std::string("field '") + key + "' is out of range";
+        return false;
+    }
+    out = static_cast<std::uint32_t>(tmp);
+    return true;
+}
+
+bool read_u16(const json& obj, const char* key, std::uint16_t& out, std::uint16_t def, std::string& err) {
+    std::uint64_t tmp = def;
+    if (!read_u64(obj, key, tmp, def, err)) {
+        return false;
+    }
+    if (tmp > static_cast<std::uint64_t>(std::numeric_limits<std::uint16_t>::max())) {
+        err = std::string("field '") + key + "' is out of range";
+        return false;
+    }
+    out = static_cast<std::uint16_t>(tmp);
+    return true;
+}
+
+bool read_float(const json& obj, const char* key, float& out, float def, std::string& err) {
+    if (!obj.contains(key)) {
+        out = def;
+        return true;
+    }
+    const json& v = obj[key];
+    if (!v.is_number() || v.is_boolean()) {
+        err = std::string("field '") + key + "' must be a number";
+        return false;
+    }
+    out = v.get<float>();
+    return true;
+}
+
+service::HttpResponse post_housing(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    const auto steamId = caller(access, context, refusal);
+    if (!steamId) {
+        return refusal;
+    }
+    json body;
+    std::string parseErr;
+    if (!parse_json_object(context.request.body, false, body, parseErr)) {
+        return message(400, parseErr);
+    }
+    std::string action;
+    std::string wantedChar;
+    if (!read_string(body, "action", action, "", parseErr) || action.empty()) {
+        return message(400, parseErr.empty() ? "missing string field 'action'" : parseErr);
+    }
+    if (!read_string(body, "character", wantedChar, "", parseErr)) {
+        return message(400, parseErr);
+    }
+    std::uint64_t houseId = 0;
+    if (!read_u64(body, "houseId", houseId, 0ULL, parseErr)) {
+        return message(400, parseErr);
+    }
+    std::string plotId;
+    if (!read_string(body, "plotId", plotId, "", parseErr)) {
+        return message(400, parseErr);
+    }
+    std::uint32_t territoryId = 0;
+    std::string territoryName;
+    std::uint32_t tier = 1;
+    std::optional<state::WorldPosition> customPos;
+    std::string itemId;
+    float px = 0.0F, py = 0.0F, pz = 0.0F, rx = 0.0F, ry = 0.0F, rz = 0.0F, rw = 1.0F;
+    std::uint64_t instanceId = 0;
+    if (action == "buy") {
+        if (!read_u32(body, "territoryId", territoryId, 0U, parseErr) ||
+            !read_string(body, "territoryName", territoryName, "", parseErr) ||
+            !read_u32(body, "tier", tier, 1U, parseErr)) {
+            return message(400, parseErr);
+        }
+        if (body.contains("position")) {
+            if (!body["position"].is_array() || body["position"].size() != 3 ||
+                !body["position"][0].is_number() || !body["position"][1].is_number() || !body["position"][2].is_number()) {
+                return message(400, "field 'position' must be an array of 3 numbers");
+            }
+            state::WorldPosition pos{};
+            pos.x = body["position"][0].get<float>();
+            pos.y = body["position"][1].get<float>();
+            pos.z = body["position"][2].get<float>();
+            customPos = pos;
+        }
+    } else if (action == "place_item") {
+        if (!read_string(body, "itemId", itemId, "", parseErr) ||
+            !read_float(body, "x", px, 0.0F, parseErr) ||
+            !read_float(body, "y", py, 0.0F, parseErr) ||
+            !read_float(body, "z", pz, 0.0F, parseErr) ||
+            !read_float(body, "rx", rx, 0.0F, parseErr) ||
+            !read_float(body, "ry", ry, 0.0F, parseErr) ||
+            !read_float(body, "rz", rz, 0.0F, parseErr) ||
+            !read_float(body, "rw", rw, 1.0F, parseErr)) {
+            return message(400, parseErr);
+        }
+    } else if (action == "remove_item") {
+        if (!read_u64(body, "instanceId", instanceId, 0ULL, parseErr)) {
+            return message(400, parseErr);
+        }
+    }
+    return in_world(services, [steamId = *steamId, action, wantedChar, houseId, plotId, territoryId, territoryName, tier, customPos, itemId, px, py, pz, rx, ry, rz, rw, instanceId](world::World& target) {
+        const auto account = target.store().find_account_of_steam_id(steamId);
+        if (!account) {
+            return message(404, kNoCharacter);
+        }
+        std::string selected;
+        int best = 0;
+        for (const state::Character& ch : target.store().list_characters(account->personaId)) {
+            const world::Entity* entity = target.find_character(ch.characterId);
+            const int score = entity == nullptr ? 1 : entity->owner != 0 ? 3 : 2;
+            if (wantedChar.empty() ? score > best : ch.characterId == wantedChar) {
+                selected = ch.characterId;
+                best = score;
+            }
+        }
+        if (selected.empty()) {
+            return message(404, kNoCharacter);
+        }
+        world::Entity* entity = target.find_character(selected);
+        if (entity == nullptr) {
+            return message(400, "character must be in world for housing actions");
+        }
+        if (action == "buy") {
+            const state::WorldPosition pos = customPos.value_or(entity->position);
+            const auto res = target.housing().buy_house(*entity, plotId, territoryId, territoryName, tier, pos);
+            if (!res.ok()) {
+                return message(400, world::housing_error_text(res.error));
+            }
+            return json_reply(200, json{{"ok", true}, {"houseId", res.house.houseId}, {"plotId", res.house.plotId},
+                                        {"territoryId", res.house.territoryId}, {"territoryName", res.house.territoryName},
+                                        {"tier", res.house.tier}, {"position", {res.house.position.x, res.house.position.y, res.house.position.z}},
+                                        {"coinSpent", res.coinSpent}}.dump());
+        }
+        if (action == "pay_upkeep") {
+            const auto res = target.housing().pay_upkeep(*entity, houseId);
+            if (!res.ok()) {
+                return message(400, world::housing_error_text(res.error));
+            }
+            return json_reply(200, json{{"ok", true}, {"houseId", res.houseId}, {"coinSpent", res.coinSpent}}.dump());
+        }
+        auto resolve_house_id = [&]() -> std::uint64_t {
+            if (houseId != 0) {
+                return houseId;
+            }
+            const std::string& plotKey = plotId;
+            if (!plotKey.empty()) {
+                if (const state::HouseRow* byPlot = target.housing().resolve_house_by_plot(*entity, plotKey)) {
+                    return byPlot->houseId;
+                }
+            }
+            return 0;
+        };
+        if (action == "enter") {
+            const std::uint64_t targetHouseId = resolve_house_id();
+            const auto err = target.housing().enter_house(*entity, targetHouseId);
+            if (err != world::HousingError::none) {
+                return message(400, world::housing_error_text(err));
+            }
+            return json_reply(200, json{{"ok", true}, {"houseId", entity->enteredHouseId}}.dump());
+        }
+        if (action == "recall") {
+            const std::uint64_t targetHouseId = resolve_house_id();
+            const auto res = target.housing().recall_to_house(*entity, targetHouseId);
+            if (!res.ok()) {
+                return message(400, world::housing_error_text(res.error));
+            }
+            return json_reply(200, json{{"ok", true}, {"houseId", res.houseId}, {"freeSoloRecall", res.freeSoloRecall}}.dump());
+        }
+        if (action == "reset_cooldown") {
+            const auto err = target.housing().reset_recall_cooldown(*entity, houseId);
+            if (err != world::HousingError::none) {
+                return message(400, world::housing_error_text(err));
+            }
+            return json_reply(200, json{{"ok", true}}.dump());
+        }
+        if (action == "place_item") {
+            const auto res = target.housing().place_item(*entity, houseId, itemId, px, py, pz, rx, ry, rz, rw);
+            if (!res.ok()) {
+                return message(400, world::housing_error_text(res.error));
+            }
+            return json_reply(200, json{{"ok", true}, {"instanceId", res.item.instanceId},
+                                        {"activeTrophyBuffCount", res.activeTrophyBuffCount}}.dump());
+        }
+        if (action == "remove_item") {
+            const auto res = target.housing().remove_item(*entity, houseId, instanceId);
+            if (!res.ok()) {
+                return message(400, world::housing_error_text(res.error));
+            }
+            return json_reply(200, json{{"ok", true}, {"activeTrophyBuffCount", res.activeTrophyBuffCount}}.dump());
+        }
+        if (action == "abandon") {
+            const auto err = target.housing().abandon_house(*entity, houseId);
+            if (err != world::HousingError::none) {
+                return message(400, world::housing_error_text(err));
+            }
+            return json_reply(200, json{{"ok", true}}.dump());
+        }
+        return message(400, "unknown housing action '" + action + "'");
+    });
+}
+
+
+service::HttpResponse get_fishing(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    const auto steamId = caller(access, context, refusal);
+    if (!steamId) {
+        return refusal;
+    }
+    const commands::QueryArguments query(context.request);
+    const std::string wantedChar = query.text("characterId").value_or(query.text("character").value_or(""));
+    return in_world(services, [steamId = *steamId, wantedChar](world::World& target) {
+        const auto* fd = target.fishing().data();
+        std::optional<std::string_view> filterChar;
+        if (!wantedChar.empty()) {
+            filterChar = wantedChar;
+        }
+        const auto records = target.store().list_fishing_records(filterChar);
+        json bests = json::array();
+        for (const auto& rec : records) {
+            const double lbs = std::round((static_cast<double>(rec.bestWeightGrams) / 453.59237) * 100.0) / 100.0;
+            bests.push_back({
+                {"characterId", rec.characterId},
+                {"itemId", rec.itemId},
+                {"bestWeightGrams", rec.bestWeightGrams},
+                {"bestWeightLbs", lbs},
+                {"catchCount", rec.catchCount},
+                {"lastCaughtAt", rec.lastCaughtAt},
+            });
+        }
+        json reply = {
+            {"loaded", fd != nullptr && fd->loaded()},
+            {"schemaVersion", target.store().schema_version()},
+            {"personalBestCount", target.store().count_fishing_records(filterChar)},
+            {"personalBests", std::move(bests)},
+            {"counts", {
+                {"baits", fd != nullptr ? fd->baits().size() : 0},
+                {"waterTypes", fd != nullptr ? fd->water_types().size() : 0},
+                {"behaviors", fd != nullptr ? fd->behaviors().size() : 0},
+                {"poles", fd != nullptr ? fd->poles().size() : 0},
+                {"catchables", fd != nullptr ? fd->catchables().size() : 0},
+                {"hotspots", fd != nullptr ? fd->hotspots().size() : 0},
+            }},
+        };
+        if (const auto account = target.store().find_account_of_steam_id(steamId)) {
+            std::string selected;
+            int best = 0;
+            for (const state::Character& ch : target.store().list_characters(account->personaId)) {
+                const world::Entity* entity = target.find_character(ch.characterId);
+                const int score = entity == nullptr ? 1 : entity->owner != 0 ? 3 : 2;
+                if (wantedChar.empty() ? score > best : ch.characterId == wantedChar) {
+                    selected = ch.characterId;
+                    best = score;
+                }
+            }
+            if (!selected.empty()) {
+                if (const auto* st = target.fishing().session(selected)) {
+                    reply["session"] = {
+                        {"characterId", selected},
+                        {"phase", world::fishing_phase_text(st->phase)},
+                        {"baitBoxOpen", st->baitBoxOpen},
+                        {"equippedBaitId", st->equippedBaitId},
+                        {"waterTypeId", st->waterTypeId},
+                        {"totalCatches", st->totalCatches},
+                        {"personalBestCount", st->personalBestLbs.size()},
+                    };
+                }
+            }
+        }
+        return json_reply(200, reply.dump());
+    });
+}
+
+service::HttpResponse post_fishing(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    const auto steamId = caller(access, context, refusal);
+    if (!steamId) {
+        return refusal;
+    }
+    json body;
+    std::string parseErr;
+    if (!parse_json_object(context.request.body, false, body, parseErr)) {
+        return message(400, parseErr);
+    }
+    std::string action;
+    std::string wantedChar;
+    if (!read_string(body, "action", action, "", parseErr) || action.empty()) {
+        return message(400, parseErr.empty() ? "missing string field 'action'" : parseErr);
+    }
+    if (!read_string(body, "character", wantedChar, "", parseErr)) {
+        return message(400, parseErr);
+    }
+    std::string baitId;
+    float distance = 10.0F;
+    std::string waterType;
+    std::uint16_t territoryId = 0;
+    if (action == "equip_bait") {
+        if (!read_string(body, "baitId", baitId, "", parseErr)) {
+            return message(400, parseErr);
+        }
+    } else if (action == "cast") {
+        if (!read_float(body, "distance", distance, 10.0F, parseErr) ||
+            !read_string(body, "waterType", waterType, "", parseErr)) {
+            return message(400, parseErr);
+        }
+    } else if (action == "catch") {
+        if (!read_u16(body, "territoryId", territoryId, static_cast<std::uint16_t>(0), parseErr)) {
+            return message(400, parseErr);
+        }
+    }
+    return in_world(services, [steamId = *steamId, wantedChar, action, baitId, distance, waterType, territoryId](world::World& target) -> service::HttpResponse {
+        const auto account = target.store().find_account_of_steam_id(steamId);
+        if (!account) {
+            return message(404, kNoCharacter);
+        }
+        std::string selected;
+        int best = 0;
+        for (const state::Character& ch : target.store().list_characters(account->personaId)) {
+            const world::Entity* e = target.find_character(ch.characterId);
+            const int score = e == nullptr ? 1 : e->owner != 0 ? 3 : 2;
+            if (wantedChar.empty() ? score > best : ch.characterId == wantedChar) {
+                selected = ch.characterId;
+                best = score;
+            }
+        }
+        world::Entity* entity = selected.empty() ? nullptr : target.find_character(selected);
+        if (entity == nullptr) {
+            return message(404, "no active player entity");
+        }
+        if (action == "equip_bait") {
+            const auto res = target.fishing().apply_bait(*entity, baitId);
+            if (!res.ok()) return message(400, world::fishing_error_text(res.error));
+            return json_reply(200, json{{"ok", true}, {"baitId", res.baitId}, {"category", res.category}}.dump());
+        }
+        if (action == "cast") {
+            state::WorldPosition pos = entity->position;
+            pos.x += distance;
+            const auto res = target.fishing().cast(*entity, pos, distance, waterType);
+            if (!res.ok()) return message(400, world::fishing_error_text(res.error));
+            return json_reply(200, json{{"ok", true}, {"waterTypeId", res.waterTypeId}, {"nibbleWaitSec", res.nibbleWaitSec}}.dump());
+        }
+        if (action == "catch") {
+            const auto res = target.fishing().complete_catch(*entity, territoryId);
+            if (!res.ok()) return message(400, world::fishing_error_text(res.error));
+            return json_reply(200, json{
+                {"ok", true},
+                {"catchableId", res.catchableId},
+                {"weightLbs", res.weightLbs},
+                {"lengthIn", res.lengthIn},
+                {"isPersonalBest", res.isPersonalBest},
+                {"baitConsumed", res.baitConsumed},
+                {"fishingXpAwarded", res.fishingXpAwarded},
+                {"characterXpAwarded", res.characterXpAwarded},
+                {"territoryStandingAwarded", res.territoryStandingAwarded},
+            }.dump());
+        }
+        return message(400, "unknown fishing action '" + action + "'");
+    });
+}
+
+
+service::HttpResponse get_storage(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    const auto steamId = caller(access, context, refusal);
+    if (!steamId) {
+        return refusal;
+    }
+    const commands::QueryArguments query(context.request);
+    const std::string wantedChar = query.text("character").value_or("");
+    const std::string settlementParam = query.text("settlement").value_or("");
+    const std::string sortMode = query.text("sort").value_or("slot");
+    return in_world(services, [steamId = *steamId, wantedChar, settlementParam, sortMode](world::World& target) {
+        const auto account = target.store().find_account_of_steam_id(steamId);
+        std::string selected;
+        if (account) {
+            int best = 0;
+            for (const state::Character& ch : target.store().list_characters(account->personaId)) {
+                const world::Entity* e = target.find_character(ch.characterId);
+                const int score = e == nullptr ? 1 : e->owner != 0 ? 3 : 2;
+                if (wantedChar.empty() ? score > best : ch.characterId == wantedChar) {
+                    selected = ch.characterId;
+                    best = score;
+                }
+            }
+        }
+        if (selected.empty()) {
+            json settlementsJson = json::array();
+            for (const world::SettlementInfo& s : world::StorageShed::settlements()) {
+                settlementsJson.push_back({{"id", s.id}, {"name", s.name}, {"slug", s.slug}});
+            }
+            return json_reply(200, json{{"character", nullptr}, {"settlements", settlementsJson}}.dump());
+        }
+        if (!settlementParam.empty()) {
+            const world::SettlementInfo* info = world::StorageShed::find_settlement_by_name(settlementParam);
+            if (info == nullptr) {
+                return message(400, "unknown settlement '" + settlementParam + "'");
+            }
+            const auto summary = target.storage_shed().shed_summary(selected, info->id, sortMode);
+            json reply = target.storage_shed().summary_to_json(summary);
+            reply["character"] = selected;
+            reply["sort"] = sortMode;
+            return json_reply(200, reply.dump());
+        }
+        const auto all = target.storage_shed().all_sheds_summary(selected);
+        json shedsJson = json::array();
+        for (const auto& s : all) {
+            shedsJson.push_back(target.storage_shed().summary_to_json(s));
+        }
+        return json_reply(200, json{{"character", selected}, {"settlementCount", shedsJson.size()}, {"sheds", shedsJson}}.dump());
+    });
+}
+
+service::HttpResponse post_storage(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    const auto steamId = caller(access, context, refusal);
+    if (!steamId) {
+        return refusal;
+    }
+    json body;
+    std::string parseErr;
+    if (!parse_json_object(context.request.body, false, body, parseErr)) {
+        return message(400, parseErr);
+    }
+    std::string action;
+    std::string wantedChar;
+    if (!read_string(body, "action", action, "", parseErr) || action.empty()) {
+        return message(400, parseErr.empty() ? "missing string field 'action'" : parseErr);
+    }
+    if (!read_string(body, "character", wantedChar, "", parseErr)) {
+        return message(400, parseErr);
+    }
+    return in_world(services, [steamId = *steamId, wantedChar, action, body](world::World& target) -> service::HttpResponse {
+        const auto account = target.store().find_account_of_steam_id(steamId);
+        if (!account) {
+            return message(404, kNoCharacter);
+        }
+        std::string selected;
+        int best = 0;
+        for (const state::Character& ch : target.store().list_characters(account->personaId)) {
+            const world::Entity* e = target.find_character(ch.characterId);
+            const int score = e == nullptr ? 1 : e->owner != 0 ? 3 : 2;
+            if (wantedChar.empty() ? score > best : ch.characterId == wantedChar) {
+                selected = ch.characterId;
+                best = score;
+            }
+        }
+        if (selected.empty()) {
+            return message(404, kNoCharacter);
+        }
+        auto parse_settlement = [](const json& obj, const char* key) -> std::optional<std::uint32_t> {
+            if (!obj.contains(key)) return std::nullopt;
+            std::uint32_t id = 0;
+            std::string dummyErr;
+            if (read_u32(obj, key, id, 0U, dummyErr)) {
+                return world::StorageShed::find_settlement(id) != nullptr ? std::optional<std::uint32_t>(id) : std::nullopt;
+            }
+            if (obj[key].is_string()) {
+                if (const auto* info = world::StorageShed::find_settlement_by_name(obj[key].get<std::string>())) {
+                    return info->id;
+                }
+            }
+            return std::nullopt;
+        };
+        auto parse_opt_qty = [](const json& obj, std::optional<std::uint32_t>& out, std::string& err) -> bool {
+            if (!obj.contains("quantity")) return true;
+            std::uint32_t q = 0;
+            if (!read_u32(obj, "quantity", q, 0U, err)) return false;
+            out = q;
+            return true;
+        };
+        std::string fieldErr;
+        if (action == "deposit") {
+            const auto sid = parse_settlement(body, "settlementId");
+            if (!sid) return message(400, "invalid or missing settlementId");
+            std::uint32_t slot = 0;
+            std::optional<std::uint32_t> qty;
+            if (!read_u32(body, "bagSlot", slot, 0U, fieldErr) || !parse_opt_qty(body, qty, fieldErr)) {
+                return message(400, fieldErr);
+            }
+            const auto res = target.storage_shed().deposit(selected, *sid, slot, qty);
+            if (!res.ok()) return message(400, world::storage_error_text(res.error));
+            return json_reply(200, json{
+                {"ok", true},
+                {"storageItemId", res.item.storageItemId},
+                {"settlementId", res.item.settlementId},
+                {"itemId", res.item.itemId},
+                {"quantity", res.item.quantity},
+                {"currentWeightTenths", res.currentWeightTenths},
+                {"maxWeightTenths", res.maxWeightTenths},
+            }.dump());
+        }
+        if (action == "withdraw") {
+            std::uint64_t storageItemId = 0;
+            std::optional<std::uint32_t> qty;
+            if (!read_u64(body, "storageItemId", storageItemId, 0ULL, fieldErr) || !parse_opt_qty(body, qty, fieldErr)) {
+                return message(400, fieldErr);
+            }
+            const auto res = target.storage_shed().withdraw(selected, storageItemId, qty);
+            if (!res.ok()) return message(400, world::storage_error_text(res.error));
+            return json_reply(200, json{
+                {"ok", true},
+                {"storageItemId", storageItemId},
+                {"remainingQuantity", res.item.quantity},
+                {"currentWeightTenths", res.currentWeightTenths},
+                {"maxWeightTenths", res.maxWeightTenths},
+            }.dump());
+        }
+        if (action == "transfer") {
+            std::uint64_t storageItemId = 0;
+            if (!read_u64(body, "storageItemId", storageItemId, 0ULL, fieldErr)) {
+                return message(400, fieldErr);
+            }
+            const auto targetSid = parse_settlement(body, "targetSettlementId");
+            if (!targetSid) return message(400, "invalid or missing targetSettlementId");
+            std::optional<std::uint32_t> qty;
+            if (!parse_opt_qty(body, qty, fieldErr)) {
+                return message(400, fieldErr);
+            }
+            const auto res = target.storage_shed().transfer(selected, storageItemId, *targetSid, qty);
+            if (!res.ok()) return message(400, world::storage_error_text(res.error));
+            return json_reply(200, json{
+                {"ok", true},
+                {"storageItemId", res.item.storageItemId},
+                {"targetSettlementId", res.item.settlementId},
+                {"itemId", res.item.itemId},
+                {"quantity", res.item.quantity},
+                {"currentWeightTenths", res.currentWeightTenths},
+                {"maxWeightTenths", res.maxWeightTenths},
+            }.dump());
+        }
+        if (action == "search") {
+            std::string q;
+            if (!read_string(body, "query", q, "", fieldErr)) {
+                return message(400, fieldErr);
+            }
+            const auto rows = target.storage_shed().search(selected, q);
+            json matches = json::array();
+            for (const auto& r : rows) {
+                matches.push_back({{"storageItemId", r.storageItemId}, {"settlementId", r.settlementId},
+                                   {"itemId", r.itemId}, {"quantity", r.quantity}, {"gearScore", r.gearScore}});
+            }
+            return json_reply(200, json{{"ok", true}, {"count", matches.size()}, {"items", matches}}.dump());
+        }
+        return message(400, "unknown storage action '" + action + "'");
+    });
+}
+
+service::HttpResponse get_market(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    const auto steamId = caller(access, context, refusal);
+    if (!steamId) {
+        return refusal;
+    }
+    const commands::QueryArguments query(context.request);
+    const std::string search = query.text("query").value_or("");
+    const std::string wantedChar = query.text("character").value_or("");
+    const bool mine = query.text("mine").value_or("0") == "1" || query.text("mine").value_or("") == "true";
+    const std::string statusFilter = query.text("status").value_or("");
+    std::size_t limit = 100;
+    if (const auto limText = query.text("limit")) {
+        try {
+            const long v = std::stol(*limText);
+            if (v > 0 && v <= 500) limit = static_cast<std::size_t>(v);
+        } catch (...) {}
+    }
+    return in_world(services, [steamId = *steamId, search, wantedChar, mine, statusFilter, limit](world::World& target) {
+        const auto& tuning = target.solo_tuning();
+        json ordersJson = json::array();
+        if (mine) {
+            const auto account = target.store().find_account_of_steam_id(steamId);
+            std::string selected;
+            if (account) {
+                int best = 0;
+                for (const state::Character& ch : target.store().list_characters(account->personaId)) {
+                    const world::Entity* e = target.find_character(ch.characterId);
+                    const int score = e == nullptr ? 1 : e->owner != 0 ? 3 : 2;
+                    if (wantedChar.empty() ? score > best : ch.characterId == wantedChar) {
+                        selected = ch.characterId;
+                        best = score;
+                    }
+                }
+            }
+            if (!selected.empty()) {
+                const auto rows = target.trading_post().my_orders(
+                    selected, statusFilter.empty() ? std::nullopt : std::optional<std::string_view>(statusFilter));
+                for (const auto& r : rows) {
+                    ordersJson.push_back(target.trading_post().order_to_json(r));
+                }
+            }
+        } else {
+            const auto rows = target.trading_post().browse_orders(search, std::nullopt, true, limit);
+            for (const auto& r : rows) {
+                ordersJson.push_back(target.trading_post().order_to_json(r));
+            }
+        }
+        return json_reply(200, json{
+            {"taxRate", tuning.tradingPostTaxRate},
+            {"listingFeeRate", tuning.tradingPostListingFeeRate},
+            {"soloMarketAutoBuyback", tuning.soloMarketAutoBuyback},
+            {"count", ordersJson.size()},
+            {"orders", ordersJson},
+        }.dump());
+    });
+}
+
+service::HttpResponse post_market(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    const auto steamId = caller(access, context, refusal);
+    if (!steamId) {
+        return refusal;
+    }
+    json body;
+    std::string parseErr;
+    if (!parse_json_object(context.request.body, false, body, parseErr)) {
+        return message(400, parseErr);
+    }
+    std::string action;
+    std::string wantedChar;
+    if (!read_string(body, "action", action, "", parseErr) || action.empty()) {
+        return message(400, parseErr.empty() ? "missing string field 'action'" : parseErr);
+    }
+    if (!read_string(body, "character", wantedChar, "", parseErr)) {
+        return message(400, parseErr);
+    }
+    bool force = false;
+    std::uint64_t orderId = 0;
+    std::uint32_t quantity = 1;
+    std::uint32_t bagSlot = 0;
+    std::uint64_t unitPriceCents = 0;
+    std::uint32_t durationDays = 14;
+    std::uint32_t settlementId = 12;
+    if (action == "auto_buyback") {
+        if (!read_bool(body, "force", force, false, parseErr)) return message(400, parseErr);
+    } else if (action == "buy") {
+        if (!read_u64(body, "orderId", orderId, 0ULL, parseErr) ||
+            !read_u32(body, "quantity", quantity, 1U, parseErr)) return message(400, parseErr);
+    } else if (action == "sell") {
+        if (!read_u32(body, "bagSlot", bagSlot, 0U, parseErr) ||
+            !read_u32(body, "quantity", quantity, 1U, parseErr) ||
+            !read_u64(body, "unitPriceCents", unitPriceCents, 0ULL, parseErr) ||
+            !read_u32(body, "durationDays", durationDays, 14U, parseErr) ||
+            !read_u32(body, "settlementId", settlementId, 12U, parseErr)) return message(400, parseErr);
+    } else if (action == "cancel") {
+        if (!read_u64(body, "orderId", orderId, 0ULL, parseErr)) return message(400, parseErr);
+    }
+    return in_world(services, [steamId = *steamId, wantedChar, action, force, orderId, quantity, bagSlot, unitPriceCents, durationDays, settlementId](world::World& target) -> service::HttpResponse {
+        if (action == "refresh_synthetic") {
+            const std::size_t seeded = target.trading_post().refresh_synthetic_market();
+            return json_reply(200, json{{"ok", true}, {"seeded", seeded}}.dump());
+        }
+        if (action == "auto_buyback") {
+            const auto res = target.trading_post().process_auto_buyback(
+                wantedChar.empty() ? std::nullopt : std::optional<std::string_view>(wantedChar), force);
+            return json_reply(200, json{
+                {"ok", true},
+                {"fulfilledOrders", res.fulfilledOrders},
+                {"totalPayoutCents", res.totalPayoutCents},
+                {"fulfilledOrderIds", res.fulfilledOrderIds},
+            }.dump());
+        }
+        const auto account = target.store().find_account_of_steam_id(steamId);
+        if (!account) {
+            return message(404, kNoCharacter);
+        }
+        std::string selected;
+        int best = 0;
+        for (const state::Character& ch : target.store().list_characters(account->personaId)) {
+            const world::Entity* e = target.find_character(ch.characterId);
+            const int score = e == nullptr ? 1 : e->owner != 0 ? 3 : 2;
+            if (wantedChar.empty() ? score > best : ch.characterId == wantedChar) {
+                selected = ch.characterId;
+                best = score;
+            }
+        }
+        if (selected.empty()) {
+            return message(404, kNoCharacter);
+        }
+        if (action == "buy") {
+            const auto res = target.trading_post().buy_order(selected, orderId, quantity);
+            if (!res.ok()) return message(400, world::market_error_text(res.error));
+            return json_reply(200, json{
+                {"ok", true},
+                {"orderId", res.orderId},
+                {"itemId", res.itemId},
+                {"quantity", res.quantity},
+                {"unitPriceCents", res.unitPriceCents},
+                {"subtotalCents", res.subtotalCents},
+                {"tradingTaxCents", res.tradingTaxCents},
+                {"totalCostCents", res.totalCostCents},
+                {"newBalanceCents", res.newBalanceCents},
+            }.dump());
+        }
+        if (action == "sell") {
+            const auto res = target.trading_post().place_sell_order(
+                selected, bagSlot, quantity, unitPriceCents, durationDays, settlementId);
+            if (!res.ok()) return message(400, world::market_error_text(res.error));
+            return json_reply(200, json{
+                {"ok", true},
+                {"order", target.trading_post().order_to_json(res.order)},
+                {"listingFeeCents", res.listingFeeCents},
+                {"transactionChargePerUnitCents", res.transactionChargePerUnitCents},
+                {"earningPerUnitCents", res.earningPerUnitCents},
+                {"newBalanceCents", res.newBalanceCents},
+            }.dump());
+        }
+        if (action == "cancel") {
+            const auto res = target.trading_post().cancel_order(selected, orderId);
+            if (!res.ok()) return message(400, world::market_error_text(res.error));
+            return json_reply(200, json{
+                {"ok", true},
+                {"orderId", res.orderId},
+                {"itemId", res.itemId},
+                {"returnedQuantity", res.returnedQuantity},
+                {"returnedToStorage", res.returnedToStorage},
+            }.dump());
+        }
+        return message(400, "unknown market action '" + action + "'");
+    });
+}
+
+
+std::filesystem::path backup_directory() {
+    if (const char* env = std::getenv("SOULWARDEN_BACKUP_DIR"); env != nullptr && env[0] != '\0') {
+        return std::filesystem::path(env);
+    }
+    return std::filesystem::path("./backups");
+}
+
+int read_snapshot_schema_version(const std::filesystem::path& path) {
+    sqlite3* db = nullptr;
+    if (sqlite3_open_v2(path.c_str(), &db, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK || db == nullptr) {
+        if (db != nullptr) {
+            sqlite3_close(db);
+        }
+        return 0;
+    }
+    int version = 0;
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db, "PRAGMA user_version;", -1, &stmt, nullptr) == SQLITE_OK && stmt != nullptr) {
+        if (sqlite3_step(stmt) == SQLITE_ROW) {
+            version = sqlite3_column_int(stmt, 0);
+        }
+        sqlite3_finalize(stmt);
+    }
+    sqlite3_close(db);
+    return version;
+}
+
+std::string sanitize_backup_label(const std::string& raw) {
+    std::string out;
+    out.reserve(32);
+    for (char ch : raw) {
+        if (out.size() >= 32) {
+            break;
+        }
+        const unsigned char u = static_cast<unsigned char>(ch);
+        if (std::isalnum(u) || ch == '-' || ch == '_') {
+            out.push_back(static_cast<char>(std::tolower(u)));
+        }
+    }
+    return out.empty() ? std::string("manual") : out;
+}
+
+service::HttpResponse get_backups(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    const auto steamId = caller(access, context, refusal);
+    if (!steamId) {
+        return refusal;
+    }
+    return in_world(services, [](world::World& target) {
+        const std::filesystem::path dir = backup_directory();
+        struct Entry {
+            std::string file;
+            std::uint64_t sizeBytes{0};
+            std::int64_t modifiedEpochSec{0};
+            int schemaVersion{0};
+        };
+        std::vector<Entry> rows;
+        std::error_code ec;
+        if (std::filesystem::is_directory(dir, ec)) {
+            for (const auto& item : std::filesystem::directory_iterator(dir, ec)) {
+                std::error_code itemEc;
+                if (!item.is_regular_file(itemEc)) {
+                    continue;
+                }
+                const std::string name = item.path().filename().string();
+                if (name.size() < 8 || name.substr(name.size() - 8) != ".sqlite3") {
+                    continue;
+                }
+                Entry e;
+                e.file = name;
+                e.sizeBytes = static_cast<std::uint64_t>(item.file_size(itemEc));
+                const auto ftime = item.last_write_time(itemEc);
+                if (!itemEc) {
+                    const auto sctp = std::chrono::time_point_cast<std::chrono::system_clock::duration>(
+                        ftime - std::filesystem::file_time_type::clock::now() + std::chrono::system_clock::now());
+                    e.modifiedEpochSec = std::chrono::duration_cast<std::chrono::seconds>(sctp.time_since_epoch()).count();
+                }
+                e.schemaVersion = read_snapshot_schema_version(item.path());
+                rows.push_back(std::move(e));
+            }
+        }
+        std::sort(rows.begin(), rows.end(), [](const Entry& a, const Entry& b) {
+            if (a.modifiedEpochSec != b.modifiedEpochSec) {
+                return a.modifiedEpochSec > b.modifiedEpochSec;
+            }
+            return a.file > b.file;
+        });
+        json list = json::array();
+        for (const Entry& e : rows) {
+            list.push_back({
+                {"file", e.file},
+                {"sizeBytes", e.sizeBytes},
+                {"modifiedEpochSec", e.modifiedEpochSec},
+                {"schemaVersion", e.schemaVersion},
+            });
+        }
+        return json_reply(200, json{
+            {"directory", dir.string()},
+            {"schemaVersion", target.store().schema_version()},
+            {"count", list.size()},
+            {"backups", list},
+        }.dump());
+    });
+}
+
+service::HttpResponse post_backups(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    const auto steamId = caller(access, context, refusal);
+    if (!steamId) {
+        return refusal;
+    }
+    json body;
+    std::string parseErr;
+    if (!parse_json_object(context.request.body, true, body, parseErr)) {
+        return message(400, parseErr);
+    }
+    std::string action;
+    std::string rawLabel;
+    if (!read_string(body, "action", action, "create", parseErr) ||
+        !read_string(body, "label", rawLabel, "manual", parseErr)) {
+        return message(400, parseErr);
+    }
+    if (action != "create") {
+        return message(400, "unsupported backup action '" + action + "' (only 'create' is allowed online; restore requires an offline stop)");
+    }
+    const std::string label = sanitize_backup_label(rawLabel);
+    return in_world(services, [label](world::World& target) {
+        const std::filesystem::path dir = backup_directory();
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        if (ec) {
+            return message(500, "failed to create backup directory: " + ec.message());
+        }
+        const std::time_t now = std::time(nullptr);
+        std::tm tmBuf{};
+        localtime_r(&now, &tmBuf);
+        char stamp[32];
+        std::snprintf(stamp, sizeof(stamp), "%04d%02d%02d-%02d%02d%02d",
+                      tmBuf.tm_year + 1900, tmBuf.tm_mon + 1, tmBuf.tm_mday,
+                      tmBuf.tm_hour, tmBuf.tm_min, tmBuf.tm_sec);
+        const std::string filename = "soulwarden-" + label + "-" + stamp + ".sqlite3";
+        const std::filesystem::path destPath = dir / filename;
+        std::string err;
+        if (!target.store().backup_to(destPath.string(), err)) {
+            return message(500, "backup failed: " + err);
+        }
+        const std::uint64_t sizeBytes = static_cast<std::uint64_t>(std::filesystem::file_size(destPath, ec));
+        return json_reply(200, json{
+            {"ok", true},
+            {"file", filename},
+            {"path", destPath.string()},
+            {"sizeBytes", sizeBytes},
+            {"schemaVersion", target.store().schema_version()},
+        }.dump());
+    });
+}
+
+service::HttpResponse get_territory(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    const auto steamId = caller(access, context, refusal);
+    if (!steamId) {
+        return refusal;
+    }
+    const commands::QueryArguments query(context.request);
+    std::optional<std::uint32_t> territoryId;
+    if (const auto tStr = query.text("territoryId"); tStr && !tStr->empty()) {
+        try {
+            territoryId = static_cast<std::uint32_t>(std::stoul(*tStr));
+        } catch (const std::exception&) {
+            return message(400, "invalid territoryId query parameter");
+        }
+    }
+    std::optional<std::string> characterId;
+    if (const auto cStr = query.text("characterId"); cStr && !cStr->empty()) {
+        characterId = *cStr;
+    }
+    return in_world(services, [steamId = *steamId, territoryId, characterId](world::World& target) {
+        if (characterId.has_value() && !owns(target, steamId, *characterId)) {
+            return message(404, kNoCharacter);
+        }
+        const std::optional<std::string_view> charView =
+            characterId.has_value() ? std::optional<std::string_view>(*characterId) : std::nullopt;
+        return json_reply(200, target.territory().snapshot_json(territoryId, charView).dump());
+    });
+}
+
+service::HttpResponse post_territory(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    const auto steamId = caller(access, context, refusal);
+    if (!steamId) {
+        return refusal;
+    }
+    json body;
+    std::string parseErr;
+    if (!parse_json_object(context.request.body, false, body, parseErr)) {
+        return message(400, parseErr);
+    }
+    std::string action;
+    if (!read_string(body, "action", action, "", parseErr) || action.empty()) {
+        return message(400, parseErr.empty() ? "missing 'action' field" : parseErr);
+    }
+    std::uint32_t tid = 0;
+    std::string buffId;
+    bool allSettlements = false;
+    std::string preset;
+    std::string stationId;
+    std::uint32_t tier = 5;
+    std::string characterId;
+    std::uint64_t missionId = 0;
+    std::uint32_t delta = 1;
+    if (action == "activate_buff" || action == "deactivate_buff") {
+        if (!read_u32(body, "territoryId", tid, 0U, parseErr) ||
+            !read_string(body, "buffId", buffId, "", parseErr) ||
+            !read_bool(body, "allSettlements", allSettlements, false, parseErr)) {
+            return message(400, parseErr);
+        }
+    } else if (action == "renew_all_buffs") {
+        if (!read_u32(body, "territoryId", tid, 0U, parseErr) ||
+            !read_string(body, "preset", preset, "", parseErr) ||
+            !read_bool(body, "allSettlements", allSettlements, false, parseErr)) {
+            return message(400, parseErr);
+        }
+    } else if (action == "set_station_tier") {
+        if (!read_u32(body, "territoryId", tid, 0U, parseErr) ||
+            !read_string(body, "stationId", stationId, "", parseErr) ||
+            !read_u32(body, "tier", tier, 5U, parseErr)) {
+            return message(400, parseErr);
+        }
+    } else if (action == "refresh_board") {
+        if (!read_u32(body, "territoryId", tid, 0U, parseErr) ||
+            !read_string(body, "characterId", characterId, "", parseErr)) {
+            return message(400, parseErr);
+        }
+    } else if (action == "start_mission") {
+        if (!read_string(body, "characterId", characterId, "", parseErr) ||
+            !read_u32(body, "territoryId", tid, 0U, parseErr) ||
+            !read_u64(body, "missionId", missionId, 0ULL, parseErr)) {
+            return message(400, parseErr);
+        }
+    } else if (action == "progress_mission") {
+        if (!read_string(body, "characterId", characterId, "", parseErr) ||
+            !read_u64(body, "missionId", missionId, 0ULL, parseErr) ||
+            !read_u32(body, "delta", delta, 1U, parseErr)) {
+            return message(400, parseErr);
+        }
+    } else if (action == "complete_mission") {
+        if (!read_string(body, "characterId", characterId, "", parseErr) ||
+            !read_u64(body, "missionId", missionId, 0ULL, parseErr)) {
+            return message(400, parseErr);
+        }
+    } else {
+        return message(400, "unsupported territory action '" + action + "'");
+    }
+    return in_world(services, [steamId = *steamId, action, tid, buffId, allSettlements, preset, stationId, tier, characterId, missionId, delta](world::World& target) {
+        if (!characterId.empty() && !owns(target, steamId, characterId)) {
+            return message(404, kNoCharacter);
+        }
+        world::TerritoryOpResult res;
+        if (action == "activate_buff") {
+            res = target.territory().activate_buff(tid, buffId, allSettlements);
+        } else if (action == "deactivate_buff") {
+            res = target.territory().deactivate_buff(tid, buffId, allSettlements);
+        } else if (action == "renew_all_buffs") {
+            res = target.territory().renew_all_buffs(tid, preset, allSettlements);
+        } else if (action == "set_station_tier") {
+            res = target.territory().set_station_tier(tid, stationId, tier);
+        } else if (action == "refresh_board") {
+            res = target.territory().refresh_board(tid, characterId);
+        } else if (action == "start_mission") {
+            res = target.territory().start_mission(characterId, tid, missionId);
+        } else if (action == "progress_mission") {
+            res = target.territory().progress_mission(characterId, missionId, delta);
+        } else if (action == "complete_mission") {
+            res = target.territory().complete_mission(characterId, missionId);
+        }
+
+        if (!res.ok()) {
+            const int status = (res.error == world::TerritoryError::storeFailed) ? 500 : 400;
+            return message(status, world::territory_error_text(res.error));
+        }
+
+        json reply{
+            {"ok", true},
+            {"action", action},
+            {"affectedCount", res.affectedCount},
+            {"schemaVersion", target.store().schema_version()},
+        };
+        if (action == "complete_mission") {
+            reply["xpAwarded"] = res.xpAwarded;
+            reply["standingAwarded"] = res.standingAwarded;
+            reply["coinAwarded"] = res.coinAwarded;
+        }
+        if (res.mission.has_value()) {
+            reply["mission"] = {
+                {"id", res.mission->id},
+                {"characterId", res.mission->characterId},
+                {"territoryId", res.mission->territoryId},
+                {"title", res.mission->title},
+                {"category", res.mission->category},
+                {"targetCount", res.mission->targetCount},
+                {"currentCount", res.mission->currentCount},
+                {"status", res.mission->status},
+            };
+        }
+        return json_reply(200, reply.dump());
+    });
+}
+
+json guest_row_json(const state::GuestAccountRow& row) {
+    // NEVER include passwordHash in any API response.
+    return {
+        {"accountId", row.accountId},
+        {"username", row.username},
+        {"steamId", row.steamId},
+        {"displayName", row.displayName},
+        {"enabled", row.enabled},
+        {"createdNs", row.createdNs},
+        {"lastLoginNs", row.lastLoginNs},
+    };
+}
+
+service::HttpResponse get_guests(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    const auto steamId = caller(access, context, refusal);
+    if (!steamId) {
+        return refusal;
+    }
+    const bool requireGuestAuth =
+        services.guestAuth != nullptr && services.guestAuth->require_guest_auth(services.store);
+    const auto rows = services.store.list_guest_accounts();
+    json guests = json::array();
+    for (const auto& row : rows) {
+        guests.push_back(guest_row_json(row));
+    }
+    const json reply = {
+        {"schemaVersion", services.store.schema_version()},
+        {"requireGuestAuth", requireGuestAuth},
+        {"guestCount", guests.size()},
+        {"guests", std::move(guests)},
+    };
+    return json_reply(200, reply.dump());
+}
+
+service::HttpResponse post_guests(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    const auto steamId = caller(access, context, refusal);
+    if (!steamId) {
+        return refusal;
+    }
+    if (services.guestAuth == nullptr) {
+        return json_reply(500, R"({"error":"auth_unavailable"})");
+    }
+    const json body = json::parse(context.request.body, nullptr, false);
+    if (!body.is_object() || !body.contains("action") || !body["action"].is_string()) {
+        return json_reply(400, R"({"error":"invalid_request","message":"Expected JSON object with string action."})");
+    }
+    const std::string action = body["action"].get<std::string>();
+
+    if (action == "create") {
+        if (!body.contains("username") || !body["username"].is_string()
+            || !body.contains("password") || !body["password"].is_string()
+            || (body.contains("displayName") && !body["displayName"].is_string())) {
+            return json_reply(400, R"({"error":"invalid_request","message":"create requires string username, string password, and optional string displayName."})");
+        }
+        const std::string username = body["username"].get<std::string>();
+        const std::string password = body["password"].get<std::string>();
+        const std::string displayName = body.contains("displayName") && !body["displayName"].get<std::string>().empty()
+                                            ? body["displayName"].get<std::string>()
+                                            : username;
+        if (!service::GuestAuth::is_valid_username(username)) {
+            return json_reply(400, R"({"error":"invalid_username","message":"Username must be 2-32 characters matching [A-Za-z0-9._-]."})");
+        }
+        if (!service::GuestAuth::is_valid_password(password)) {
+            return json_reply(400, R"({"error":"invalid_password","message":"Password must be at least 6 characters."})");
+        }
+        const std::string hash = service::GuestAuth::hash_password(password);
+        const std::string guestSteamId = service::GuestAuth::generate_unique_steam_id(services.store);
+        if (hash.empty() || guestSteamId.empty()) {
+            return json_reply(500, R"({"error":"internal_error"})");
+        }
+        bool duplicate = false;
+        const auto created = services.store.create_guest_account(
+            username, hash, guestSteamId, displayName, service::GuestAuth::now_ns(), duplicate);
+        if (duplicate) {
+            return json_reply(409, R"({"error":"duplicate_username","message":"A guest account with that username already exists."})");
+        }
+        if (!created.has_value()) {
+            return json_reply(500, R"({"error":"create_failed"})");
+        }
+        log::write("admin: created guest account '%s' (id=%lld, steamId=%s)",
+                   created->username.c_str(),
+                   static_cast<long long>(created->accountId),
+                   created->steamId.c_str());
+        const json reply = {{"ok", true}, {"guest", guest_row_json(*created)}};
+        return json_reply(200, reply.dump());
+    }
+
+    auto resolve_account = [&]() -> std::optional<state::GuestAccountRow> {
+        if (body.contains("accountId")) {
+            if (!body["accountId"].is_number_integer()) {
+                return std::nullopt;
+            }
+            return services.store.find_guest_by_id(body["accountId"].get<std::int64_t>());
+        }
+        if (body.contains("username")) {
+            if (!body["username"].is_string()) {
+                return std::nullopt;
+            }
+            return services.store.find_guest_by_username(body["username"].get<std::string>());
+        }
+        return std::nullopt;
+    };
+
+    if (action == "reset_password") {
+        if ((!body.contains("accountId") && !body.contains("username"))
+            || (body.contains("accountId") && !body["accountId"].is_number_integer())
+            || (body.contains("username") && !body["username"].is_string())
+            || !body.contains("password") || !body["password"].is_string()) {
+            return json_reply(400, R"({"error":"invalid_request","message":"reset_password requires accountId or username and string password."})");
+        }
+        const std::string password = body["password"].get<std::string>();
+        if (!service::GuestAuth::is_valid_password(password)) {
+            return json_reply(400, R"({"error":"invalid_password","message":"Password must be at least 6 characters."})");
+        }
+        const auto target = resolve_account();
+        if (!target.has_value()) {
+            return json_reply(404, R"({"error":"not_found","message":"Guest account not found."})");
+        }
+        const std::string hash = service::GuestAuth::hash_password(password);
+        if (hash.empty() || !services.store.update_guest_password(target->accountId, hash)) {
+            return json_reply(500, R"({"error":"update_failed"})");
+        }
+        services.guestAuth->revoke_sessions_for_account(target->accountId);
+        log::write("admin: reset password for guest '%s' (id=%lld) and revoked active sessions",
+                   target->username.c_str(),
+                   static_cast<long long>(target->accountId));
+        const json reply = {{"ok", true}, {"accountId", target->accountId}};
+        return json_reply(200, reply.dump());
+    }
+
+    if (action == "set_enabled") {
+        if ((!body.contains("accountId") && !body.contains("username"))
+            || (body.contains("accountId") && !body["accountId"].is_number_integer())
+            || (body.contains("username") && !body["username"].is_string())
+            || !body.contains("enabled") || !body["enabled"].is_boolean()) {
+            return json_reply(400, R"({"error":"invalid_request","message":"set_enabled requires accountId or username and boolean enabled."})");
+        }
+        const auto target = resolve_account();
+        if (!target.has_value()) {
+            return json_reply(404, R"({"error":"not_found","message":"Guest account not found."})");
+        }
+        const bool enabled = body["enabled"].get<bool>();
+        if (!services.store.update_guest_enabled(target->accountId, enabled)) {
+            return json_reply(500, R"({"error":"update_failed"})");
+        }
+        if (!enabled) {
+            services.guestAuth->revoke_sessions_for_account(target->accountId);
+        }
+        const auto updated = services.store.find_guest_by_id(target->accountId);
+        const json reply = {{"ok", true}, {"guest", guest_row_json(updated ? *updated : *target)}};
+        return json_reply(200, reply.dump());
+    }
+
+    if (action == "delete") {
+        if ((!body.contains("accountId") && !body.contains("username"))
+            || (body.contains("accountId") && !body["accountId"].is_number_integer())
+            || (body.contains("username") && !body["username"].is_string())) {
+            return json_reply(400, R"({"error":"invalid_request","message":"delete requires integer accountId or string username."})");
+        }
+        const auto target = resolve_account();
+        if (!target.has_value()) {
+            return json_reply(404, R"({"error":"not_found","message":"Guest account not found."})");
+        }
+        services.guestAuth->revoke_sessions_for_account(target->accountId);
+        if (!services.store.delete_guest_account(target->accountId)) {
+            return json_reply(500, R"({"error":"delete_failed"})");
+        }
+        log::write("admin: deleted guest '%s' (id=%lld)",
+                   target->username.c_str(),
+                   static_cast<long long>(target->accountId));
+        const json reply = {{"ok", true}, {"deletedAccountId", target->accountId}};
+        return json_reply(200, reply.dump());
+    }
+
+    if (action == "set_require_guest_auth") {
+        if (!body.contains("requireGuestAuth") || !body["requireGuestAuth"].is_boolean()) {
+            return json_reply(400, R"({"error":"invalid_request","message":"set_require_guest_auth requires boolean requireGuestAuth."})");
+        }
+        const bool required = body["requireGuestAuth"].get<bool>();
+        if (!services.guestAuth->set_require_guest_auth(services.store, required)) {
+            return json_reply(500, R"({"error":"update_failed"})");
+        }
+        log::write("admin: set requireGuestAuth=%s", required ? "true" : "false");
+        const json reply = {{"ok", true}, {"requireGuestAuth", required}};
+        return json_reply(200, reply.dump());
+    }
+
+    return json_reply(400, R"({"error":"invalid_action","message":"Unknown guest admin action."})");
+}
+
 } // namespace
 
 void register_admin_routes(Router& router, const Services& services, const AdminAccess& access) {
@@ -536,6 +2095,24 @@ void register_admin_routes(Router& router, const Services& services, const Admin
     router.add("GET", "", "/admin/v1/catalog/backstories", "admin.catalog_backstories", bind(list_backstories));
     router.add("GET", "", "/admin/v1/catalog/quest-support", "admin.catalog_quest_support", bind(list_quest_support));
     router.add("GET", "", "/admin/v1/catalog/encounters", "admin.catalog_encounters", bind(list_encounters));
+    router.add("GET", "", "/admin/v1/tuning", "admin.tuning_get", bind(get_tuning));
+    router.add("POST", "", "/admin/v1/tuning", "admin.tuning_set", bind(set_tuning));
+    router.add("GET", "", "/admin/v1/exchange/catalog", "admin.exchange_catalog", bind(exchange_catalog));
+    router.add("POST", "", "/admin/v1/exchange/buy", "admin.exchange_buy", bind(exchange_buy));
+    router.add("GET", "", "/admin/v1/housing", "admin.housing_get", bind(get_housing));
+    router.add("POST", "", "/admin/v1/housing", "admin.housing_post", bind(post_housing));
+    router.add("GET", "", "/admin/v1/fishing", "admin.fishing_get", bind(get_fishing));
+    router.add("POST", "", "/admin/v1/fishing", "admin.fishing_post", bind(post_fishing));
+    router.add("GET", "", "/admin/v1/storage", "admin.storage_get", bind(get_storage));
+    router.add("POST", "", "/admin/v1/storage", "admin.storage_post", bind(post_storage));
+    router.add("GET", "", "/admin/v1/market", "admin.market_get", bind(get_market));
+    router.add("POST", "", "/admin/v1/market", "admin.market_post", bind(post_market));
+    router.add("GET", "", "/admin/v1/backups", "admin.backups_get", bind(get_backups));
+    router.add("POST", "", "/admin/v1/backups", "admin.backups_post", bind(post_backups));
+    router.add("GET", "", "/admin/v1/territory", "admin.territory_get", bind(get_territory));
+    router.add("POST", "", "/admin/v1/territory", "admin.territory_post", bind(post_territory));
+    router.add("GET", "", "/admin/v1/guests", "admin.guests_get", bind(get_guests));
+    router.add("POST", "", "/admin/v1/guests", "admin.guests_post", bind(post_guests));
 }
 
 } // namespace soulwarden::backend::server::http

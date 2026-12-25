@@ -49,11 +49,20 @@ void write_body(std::ofstream& output, const std::string& body) {
 
 /** @return True for a request header whose value must not be in a capture file. */
 bool secret_header(const std::string& name) {
-    static constexpr std::string_view kSecret = "x-soulwarden-admin";
-    return name.size() == kSecret.size()
-           && std::equal(name.begin(), name.end(), kSecret.begin(), [](char left, char right) {
-                  return std::tolower(static_cast<unsigned char>(left)) == right;
-              });
+    static constexpr std::string_view kSecrets[] = {
+        "x-soulwarden-admin",
+        "x-soulwarden-session",
+        "authorization",
+    };
+    for (const std::string_view secret : kSecrets) {
+        if (name.size() == secret.size()
+            && std::equal(name.begin(), name.end(), secret.begin(), [](char left, char right) {
+                   return std::tolower(static_cast<unsigned char>(left)) == right;
+               })) {
+            return true;
+        }
+    }
+    return false;
 }
 
 } // namespace

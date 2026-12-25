@@ -72,6 +72,7 @@ const char* reason(int status) {
     case 401: return "Unauthorized";
     case 403: return "Forbidden";
     case 404: return "Not Found";
+    case 409: return "Conflict";
     case 500: return "Internal Server Error";
     default: return "Status";
     }
@@ -318,7 +319,7 @@ void HttpServer::serve(net::Socket socket) {
             head += key + ": " + value + "\r\n";
         }
         head += "Content-Length: " + std::to_string(response.body.size()) + "\r\nConnection: keep-alive\r\n\r\n";
-        if (!send_all(socket, head + response.body)) {
+        if (!send_all(socket, head) || (!response.body.empty() && !send_all(socket, response.body))) {
             return;
         }
     }

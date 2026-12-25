@@ -161,7 +161,7 @@ public:
      * experience is the experience of the rank or more; the rest stays as experience of the new
      * rank. At the largest rank the experience is 0.
      */
-    SkillResult add_experience(const std::string& characterId, std::string_view id, std::uint64_t amount);
+    SkillResult add_experience(const std::string& characterId, std::string_view id, std::uint64_t amount, bool applyTuning = true);
 
     /**
      * Spends one mastery point on a node of a weapon tree: the request of a client.
@@ -252,12 +252,12 @@ public:
      * Plans a gain of experience of a weapon mastery or a trade skill (stage 3.7b: the trade skill experience of a craft job), with the
      * rules of add_experience, and no write: the craft job writes the rows in its transaction (write) and finishes the plan after the commit.
      */
-    [[nodiscard]] Plan plan_experience(const std::string& characterId, std::string_view id, std::uint64_t amount);
+    [[nodiscard]] Plan plan_experience(const std::string& characterId, std::string_view id, std::uint64_t amount, bool applyTuning = true);
     /**
      * Stage QG5b: adds a gain of experience of a weapon mastery or a trade skill to a plan (the rules of add_experience; the categorical
      * progression reward of a hand-in: the AzothStaff rank). No write.
      */
-    [[nodiscard]] ProgressError add_experience(Plan& plan, std::string_view id, std::uint64_t amount) const;
+    [[nodiscard]] ProgressError add_experience(Plan& plan, std::string_view id, std::uint64_t amount, bool applyTuning = true) const;
     /** @return A plan of a character with no change (stage 3.7c: a craft job with a cost of Azoth and no experience adds its balance). */
     [[nodiscard]] Plan plan_none(const std::string& characterId);
     /**
@@ -327,7 +327,7 @@ private:
     [[nodiscard]] ProgressError trees_into(SkillSet& skills, Touched& touched, const std::vector<TreeBuild>& trees) const;
     /** The experience of add_experience on a skill set. */
     [[nodiscard]] ProgressError experience_into(SkillSet& skills, Touched& touched, SkillResult& result, std::string_view id,
-                                                std::uint64_t amount) const;
+                                                std::uint64_t amount, bool applyTuning = true) const;
     /** The rank of set_rank on a skill set. */
     [[nodiscard]] ProgressError rank_into(SkillSet& skills, Touched& touched, SkillResult& result, std::string_view id,
                                           gamedata::ProgressionKind kind, std::uint32_t rank, std::uint64_t points) const;

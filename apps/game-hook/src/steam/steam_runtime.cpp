@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/config/config.h"
 #include "core/logging/log.h"
 
 // Process-local replacement for the Steam client interfaces that the game uses.
@@ -110,22 +111,20 @@ char g_personaName[kPersonaNameCapacity] = "Soulwarden";
  * only the last 4 digits of the Steam id and the size of the name.
  */
 void read_identity() noexcept {
+    const core::config::Settings& cfg = core::config::settings();
     const char* source = "fallback identity";
-    char digits[32]{};
-    if (GetEnvironmentVariableA("SOULWARDEN_STEAM_ID", digits, sizeof(digits)) == kSteamIdDigits) {
+    if (std::strlen(cfg.steamId) == kSteamIdDigits) {
         char* end = nullptr;
-        const std::uint64_t value = std::strtoull(digits, &end, 10);
+        const std::uint64_t value = std::strtoull(cfg.steamId, &end, 10);
         if (*end == '\0' && (value >> 32) == kIndividualAccountBits) {
             g_steamId = value;
-            source = "launcher";
+            source = "config";
         }
     }
     // The client reads a persona name as UTF-8 text.
-    wchar_t wide[kPersonaNameCapacity]{};
-    const DWORD length = GetEnvironmentVariableW(L"SOULWARDEN_PERSONA_NAME", wide, kPersonaNameCapacity);
     char name[kPersonaNameCapacity]{};
-    if (length != 0 && length < kPersonaNameCapacity
-        && WideCharToMultiByte(CP_UTF8, 0, wide, -1, name, sizeof(name), nullptr, nullptr) > 1) {
+    if (cfg.steamNameWide[0] != L'\0'
+        && WideCharToMultiByte(CP_UTF8, 0, cfg.steamNameWide, -1, name, sizeof(name), nullptr, nullptr) > 1) {
         std::memcpy(g_personaName, name, sizeof(name));
     }
     core::log::write("steam: identity Steam id ...%04u, persona name of %u bytes (%s)",

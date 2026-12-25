@@ -42,7 +42,18 @@ add_custom_command(
     VERBATIM)
 list(APPEND SOULWARDEN_BACKEND_SOURCES "${SOULWARDEN_BEHAVIOR_SOURCE}")
 
+execute_process(
+    COMMAND git rev-parse --short HEAD
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    OUTPUT_VARIABLE SOULWARDEN_GIT_HASH
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET)
+if(NOT SOULWARDEN_GIT_HASH)
+    set(SOULWARDEN_GIT_HASH "unknown")
+endif()
+
 add_library(soulwarden_backend_core STATIC ${SOULWARDEN_BACKEND_SOURCES})
+target_compile_definitions(soulwarden_backend_core PUBLIC SOULWARDEN_GIT_HASH="${SOULWARDEN_GIT_HASH}")
 target_include_directories(soulwarden_backend_core PUBLIC src vendor)
 target_link_libraries(soulwarden_backend_core PUBLIC soulwarden_sqlite soulwarden_mbedtls)
 target_compile_options(soulwarden_backend_core PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter)

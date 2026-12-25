@@ -127,6 +127,9 @@ std::uint8_t Factions::recruitment_faction(const std::string& achievement) const
 }
 
 std::uint64_t Factions::wait_left(const FactionState& state) const {
+    if (m_world.solo_tuning().removeFactionChangeCooldown) {
+        return 0;
+    }
     // GetCooldownEndTime (0x30B1DE0): lastFactionChangeTimepoint plus Faction Change Cooldown Seconds; no branch for the count. A time of 0
     // (the join, a character with no change) ends in 1970: no wait.
     const gamedata::ProgressionTables* data = tables();

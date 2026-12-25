@@ -63,6 +63,13 @@ double g_placesAskedAt = -1.0;
 double g_presetsAskedAt = -1.0;
 std::string g_selectedPreset;
 std::string g_selectedVariant;
+// Solo Exchange & Solo Tuning controls
+char g_exchangeSearch[96] = "";
+bool g_exchangeChanged = true;
+double g_exchangeChangedAt = 0.0;
+int g_exchangeCatIdx = 0;
+int g_exchangeQty = 10;
+double g_tuningAskedAt = -1.0;
 /** The character of an open confirm line: a change of the selected character closes it. */
 std::string g_presetConfirm;
 /** The number of the last result (Snapshot::resultNumber) that refilled the form. A second apply with the same result text is a new
@@ -547,6 +554,144 @@ void draw_travel() {
  * The tab "World" (stage 2.2): the world time of the backend, and the form that sets it. The time is a value of the whole world: the
  * command names the selected character as the sender (rule MP-9), and each player gets the new time.
  */
+void draw_solo_exchange() {
+    const double now = ImGui::GetTime();
+    if (!g_data.tuning.loaded && (g_tuningAskedAt < 0.0 || now - g_tuningAskedAt > 3.0)) {
+        model::load_tuning();
+        g_tuningAskedAt = now;
+    }
+
+    // Compact Solo Tuning preset bar
+    ImGui::Text("Solo Tuning:");
+    ImGui::SameLine();
+    ImGui::TextColored(kDoneColor, "[%s]", g_data.tuning.preset.c_str());
+    ImGui::SameLine();
+    ImGui::BeginDisabled(g_data.busy);
+    if (ImGui::SmallButton("Vanilla 1x")) {
+        model::set_tuning_preset("vanilla");
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Solo Balanced")) {
+        model::set_tuning_preset("solo-balanced");
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Solo Relaxed")) {
+        model::set_tuning_preset("solo-relaxed");
+    }
+    ImGui::SameLine();
+    bool cosmetics = g_data.tuning.unlockAllStoreCosmetics;
+    if (ImGui::Checkbox("All Store Cosmetics", &cosmetics)) {
+        model::set_tuning_cosmetics(cosmetics);
+    }
+    ImGui::EndDisabled();
+    if (g_data.tuning.loaded) {
+        ImGui::TextColored(kDimColor, "XP %.2fx | Mastery %.2fx | Trade %.2fx | Coin %.2fx | Loot %.2fx | Elite HP %.2fx / Dmg %.2fx",
+                           g_data.tuning.characterXp, g_data.tuning.weaponXp, g_data.tuning.tradeXp,
+                           g_data.tuning.coin, g_data.tuning.loot, g_data.tuning.eliteHp, g_data.tuning.eliteDmg);
+    }
+    ImGui::Separator();
+
+    // Balance + Category + Search + Quantity
+    ImGui::Text("Wallet: %llu.%02llu coin",
+                static_cast<unsigned long long>(g_data.coin / 100),
+                static_cast<unsigned long long>(g_data.coin % 100));
+
+    std::vector<std::string> cats;
+    cats.push_back("All");
+    for (const std::string& c : g_data.exchangeCategories) {
+        cats.push_back(c);
+    }
+    if (g_exchangeCatIdx >= static_cast<int>(cats.size())) {
+        g_exchangeCatIdx = 0;
+    }
+
+    ImGui::SetNextItemWidth(220.0F);
+    if (ImGui::BeginCombo("Category##ex", cats[g_exchangeCatIdx].c_str())) {
+        for (int i = 0; i < static_cast<int>(cats.size()); ++i) {
+            if (ImGui::Selectable(cats[i].c_str(), i == g_exchangeCatIdx)) {
+                g_exchangeCatIdx = i;
+                g_exchangeChanged = true;
+                g_exchangeChangedAt = 0.0;
+            }
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(180.0F);
+    if (ImGui::InputText("Search##ex", g_exchangeSearch, sizeof(g_exchangeSearch))) {
+        g_exchangeChanged = true;
+        g_exchangeChangedAt = now;
+    }
+
+    ImGui::SetNextItemWidth(100.0F);
+    if (ImGui::InputInt("Qty##ex", &g_exchangeQty)) {
+        g_exchangeQty = std::clamp(g_exchangeQty, 1, 10000);
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("1##exq")) g_exchangeQty = 1;
+    ImGui::SameLine();
+    if (ImGui::SmallButton("10##exq")) g_exchangeQty = 10;
+    ImGui::SameLine();
+    if (ImGui::SmallButton("50##exq")) g_exchangeQty = 50;
+    ImGui::SameLine();
+    if (ImGui::SmallButton("100##exq")) g_exchangeQty = 100;
+
+    if (g_exchangeChanged && now - g_exchangeChangedAt >= kSearchDelay) {
+        model::load_exchange(cats[g_exchangeCatIdx], g_exchangeSearch);
+        g_exchangeChanged = false;
+    }
+
+    if (!g_data.exchangeDone) {
+        ImGui::TextColored(kDimColor, "Loading Solo Exchange catalog...");
+        return;
+    }
+
+    if (ImGui::BeginTable("solo_exchange_tbl", 5,
+                          ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable,
+                          ImVec2(0.0F, 0.0F))) {
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn("Item", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("Tier", ImGuiTableColumnFlags_WidthFixed, 42.0F);
+        ImGui::TableSetupColumn("Unit", ImGuiTableColumnFlags_WidthFixed, 80.0F);
+        ImGui::TableSetupColumn("Total", ImGuiTableColumnFlags_WidthFixed, 90.0F);
+        ImGui::TableSetupColumn("Action", ImGuiTableColumnFlags_WidthFixed, 68.0F);
+        ImGui::TableHeadersRow();
+
+        for (std::size_t i = 0; i < g_data.exchangeItems.size(); ++i) {
+            const model::ExchangeItem& item = g_data.exchangeItems[i];
+            const std::uint64_t totalCents = item.unitPriceCents * static_cast<std::uint64_t>(g_exchangeQty);
+            const bool canAfford = g_data.coin >= totalCents;
+
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            if (item.name != item.itemId) {
+                ImGui::Text("%s (%s)", item.name.c_str(), item.itemId.c_str());
+            } else {
+                ImGui::Text("%s", item.itemId.c_str());
+            }
+            ImGui::TableNextColumn();
+            ImGui::Text("T%u", item.tier);
+            ImGui::TableNextColumn();
+            ImGui::Text("%llu.%02llu", static_cast<unsigned long long>(item.unitPriceCents / 100),
+                        static_cast<unsigned long long>(item.unitPriceCents % 100));
+            ImGui::TableNextColumn();
+            ImGui::TextColored(canAfford ? kDoneColor : kErrorColor, "%llu.%02llu",
+                               static_cast<unsigned long long>(totalCents / 100),
+                               static_cast<unsigned long long>(totalCents % 100));
+            ImGui::TableNextColumn();
+            ImGui::BeginDisabled(g_data.busy || !canAfford);
+            char btnId[32];
+            std::snprintf(btnId, sizeof(btnId), "Buy##ex%zu", i);
+            if (ImGui::SmallButton(btnId)) {
+                const std::string label = "Buy " + std::to_string(g_exchangeQty) + " " + item.name;
+                model::buy_exchange(g_data.selected, item.itemId, static_cast<unsigned>(g_exchangeQty), label);
+            }
+            ImGui::EndDisabled();
+        }
+        ImGui::EndTable();
+    }
+}
+
 void draw_world() {
     ImGui::SeparatorText("World time");
     if (!g_data.hasWorldTime) {
@@ -972,6 +1117,10 @@ void draw() noexcept {
                         }
                         if (ImGui::BeginTabItem("Travel")) {
                             draw_travel();
+                            ImGui::EndTabItem();
+                        }
+                        if (ImGui::BeginTabItem("Solo Exchange")) {
+                            draw_solo_exchange();
                             ImGui::EndTabItem();
                         }
                         if (ImGui::BeginTabItem("World")) {

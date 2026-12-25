@@ -36,6 +36,10 @@
 #include "gamedata/trigger_data.h"
 #include "gamedata/conversation_data.h"
 #include "gamedata/mission_data.h"
+#include "gamedata/housing_data.h"
+#include "gamedata/fishing_data.h"
+#include "gamedata/territory_data.h"
+#include "gamedata/shop_data.h"
 #include "gamedata/quest_data.h"
 #include "gamedata/slice_ids.h"
 #include "gamedata/chest_data.h"
@@ -50,7 +54,9 @@
 #include "server/http/router.h"
 #include "server/http/routes.h"
 #include "service/dtls_server.h"
+#include "service/guest_auth.h"
 #include "service/http_server.h"
+#include "service/patch_manifest.h"
 #include "service/rep_server.h"
 #include "state/identity.h"
 #include "state/store.h"
@@ -74,6 +80,12 @@ struct Options {
     std::uint16_t httpPort{32200};
     bool capture{false};
     std::string repAddress{"127.0.0.1:32210"};
+    /** Host/IP advertised to clients in gateway responses (RepAddress) and TLS SAN. Empty = follow rep bind host. */
+    std::string advertiseHost;
+    /** Extra TLS Subject Alternative Names (IPs/DNS names, e.g. Tailscale IP + MagicDNS). */
+    std::vector<std::string> tlsSans;
+    /** Directory containing whitelisted Soulwarden patch files (steam_api64.dll, guest-launcher/SoulwardenGuestLauncher.exe). */
+    std::string patchDir{"./release"};
     std::string worldVersion{"[RETAIL].Javelin.1.400.6031.6004151"};
     /** Development aid: an account with no character gets this character at its login. */
     std::string seedCharacter;
@@ -130,6 +142,42 @@ std::string read_admin_access(soulwarden::backend::server::http::AdminAccess& ac
     return "backend: the admin interface is on (routes /admin/v1) for the account of Steam id " + state::masked_steam_id(steamId);
 }
 
+void apply_environment(Options& options) {
+    std::string bindHost = options.httpHost;
+    if (const char* envBind = std::getenv("SOULWARDEN_BIND_HOST"); envBind != nullptr && *envBind != '\0') {
+        bindHost = envBind;
+        options.httpHost = bindHost;
+    }
+    if (const char* envHttpPort = std::getenv("SOULWARDEN_HTTP_PORT"); envHttpPort != nullptr && *envHttpPort != '\0') {
+        const unsigned long parsed = std::strtoul(envHttpPort, nullptr, 10);
+        if (parsed > 0 && parsed <= 65535) {
+            options.httpPort = static_cast<std::uint16_t>(parsed);
+        }
+    }
+    std::uint16_t dtlsPort = 32210;
+    if (const char* envDtlsPort = std::getenv("SOULWARDEN_DTLS_PORT"); envDtlsPort != nullptr && *envDtlsPort != '\0') {
+        const unsigned long parsed = std::strtoul(envDtlsPort, nullptr, 10);
+        if (parsed > 0 && parsed <= 65535) {
+            dtlsPort = static_cast<std::uint16_t>(parsed);
+        }
+    }
+    options.repAddress = bindHost + ":" + std::to_string(dtlsPort);
+    if (const char* envAdvertise = std::getenv("SOULWARDEN_ADVERTISE_HOST");
+        envAdvertise != nullptr && *envAdvertise != '\0') {
+        options.advertiseHost = envAdvertise;
+    }
+    if (const char* envPatchDir = std::getenv("SOULWARDEN_PATCH_DIR");
+        envPatchDir != nullptr && *envPatchDir != '\0') {
+        options.patchDir = envPatchDir;
+    }
+    if (const char* envTlsSans = std::getenv("SOULWARDEN_TLS_SANS");
+        envTlsSans != nullptr && *envTlsSans != '\0') {
+        for (const std::string& entry : soulwarden::backend::service::parse_san_list(envTlsSans)) {
+            options.tlsSans.push_back(entry);
+        }
+    }
+}
+
 bool parse(int argc, char** argv, Options& options) {
     for (int index = 1; index < argc; ++index) {
         const std::string argument = argv[index];
@@ -154,6 +202,20 @@ bool parse(int argc, char** argv, Options& options) {
             const char* text = value();
             if (text == nullptr) return false;
             options.repAddress = text;
+        } else if (argument == "--advertise-host") {
+            const char* text = value();
+            if (text == nullptr) return false;
+            options.advertiseHost = text;
+        } else if (argument == "--tls-san") {
+            const char* text = value();
+            if (text == nullptr) return false;
+            for (const std::string& entry : soulwarden::backend::service::parse_san_list(text)) {
+                options.tlsSans.push_back(entry);
+            }
+        } else if (argument == "--patch-dir") {
+            const char* text = value();
+            if (text == nullptr) return false;
+            options.patchDir = text;
         } else if (argument == "--seed-character") {
             const char* text = value();
             if (text == nullptr) return false;
@@ -202,10 +264,11 @@ int main(int argc, char** argv) {
     using namespace soulwarden::backend;
 
     Options options;
+    apply_environment(options);
     if (!parse(argc, argv, options)) {
         std::fprintf(stderr,
                      "usage: soulwarden-backend --data-dir DIR [--gamedata-dir DIR] [--http-host HOST] [--http-port PORT] "
-                     "[--rep-address HOST:PORT] [--no-rep-listener] [--seed-character NAME] [--world-version TEXT] "
+                     "[--rep-address HOST:PORT] [--advertise-host HOST] [--tls-san HOST] [--no-rep-listener] [--seed-character NAME] [--world-version TEXT] "
                      "[--capture] [--observe-players] [--no-melee-report] [--no-creature-behavior]\n"
                      "only with SOULWARDEN_HARNESS=1 in the environment: --dev-commands, --research-session "
                      "registration-result=N | reject=N | kick=N | kick-delay=SECONDS | refuse-equipment=1\n");
@@ -219,8 +282,9 @@ int main(int argc, char** argv) {
                      "The backend was not started.\n");
         return 2;
     }
-    if (options.httpHost.rfind("127.", 0) != 0) {
-        std::fprintf(stderr, "soulwarden-backend: the listener address must be a loopback address.\n");
+    in_addr parsedHttpHost{};
+    if (inet_pton(AF_INET, options.httpHost.c_str(), &parsedHttpHost) != 1) {
+        std::fprintf(stderr, "soulwarden-backend: --http-host / SOULWARDEN_BIND_HOST must be an IPv4 address.\n");
         return 2;
     }
     const std::filesystem::path dataDirectory = options.dataDirectory;
@@ -720,6 +784,48 @@ int main(int argc, char** argv) {
         log::write("backend: no mission data at %s (%s): a board offers nothing. Make the file with tools/gamedata/missions.sh",
                    missionDataPath.c_str(), missionData.error().c_str());
     }
+    // Phase 3A: Faction Armory & NPC currency-conversion shop data (shop-data.json).
+    const std::string shopDataPath = (gameDataDirectory / gamedata::kShopDataFile).string();
+    gamedata::ShopData shopData;
+    if (shopData.load(shopDataPath)) {
+        log::write("backend: shop data %s: %zu currency conversions", shopDataPath.c_str(), shopData.conversions().size());
+    } else {
+        log::write("backend: no shop data at %s (%s): faction shops disabled. Make the file with tools/gamedata/faction_shop.sh",
+                   shopDataPath.c_str(), shopData.error().c_str());
+    }
+    // Phase 3C: Player Housing, Recall to House & Trophy Buffs data (housing-data.json).
+    const std::string housingDataPath = (gameDataDirectory / gamedata::kHousingDataFile).string();
+    gamedata::HousingData housingData;
+    if (housingData.load(housingDataPath)) {
+        log::write("backend: housing data %s: %zu house tiers, %zu items (%zu trophies, %zu storage chests), %zu settlement plots",
+                   housingDataPath.c_str(), housingData.types().size(), housingData.items().size(),
+                   housingData.trophy_count(), housingData.storage_count(), housingData.plots().size());
+    } else {
+        log::write("backend: no housing data at %s (%s): player housing disabled. Make the file with tools/gamedata/housing.sh",
+                   housingDataPath.c_str(), housingData.error().c_str());
+    }
+    // Phase 3D: Fishing Minigame data (fishing-data.json).
+    const std::string fishingDataPath = (gameDataDirectory / gamedata::kFishingDataFile).string();
+    gamedata::FishingData fishingData;
+    if (fishingData.load(fishingDataPath)) {
+        log::write("backend: fishing data %s: %zu baits, %zu water types, %zu poles, %zu catchables, %zu hotspots",
+                   fishingDataPath.c_str(), fishingData.baits().size(), fishingData.water_types().size(),
+                   fishingData.poles().size(), fishingData.catchables().size(), fishingData.hotspots().size());
+    } else {
+        log::write("backend: no fishing data at %s (%s): fishing minigame disabled. Make the file with tools/gamedata/fishing.sh",
+                   fishingDataPath.c_str(), fishingData.error().c_str());
+    }
+    // Phase 4C: Territory Planning, 3-Day Lifestyle Buffs & Town Project Board data (territory-data.json).
+    const std::string territoryDataPath = (gameDataDirectory / gamedata::kTerritoryDataFile).string();
+    gamedata::TerritoryData territoryData;
+    if (territoryData.load(territoryDataPath)) {
+        log::write("backend: territory data %s: %zu settlements, %zu stations, %zu lifestyle buffs, %zu mission templates",
+                   territoryDataPath.c_str(), territoryData.settlements().size(), territoryData.stations().size(),
+                   territoryData.lifestyle_buffs().size(), territoryData.mission_templates().size());
+    } else {
+        log::write("backend: no territory data at %s (%s): using built-in Phase 4C territory catalog. Make the file with tools/gamedata/territory.sh",
+                   territoryDataPath.c_str(), territoryData.error().c_str());
+    }
     // The points of interest (stage 1.8c): the shapes of the quest tasks of a place. Without the file no task of a place progresses.
     const std::string poiDataPath = (gameDataDirectory / gamedata::kPoiDataFile).string();
     gamedata::PoiData poiData;
@@ -844,6 +950,7 @@ int main(int argc, char** argv) {
     // listener, the world has its own thread, so that a task of an HTTP thread runs.
     world::SystemClock clock;
     world::WorldOptions worldOptions;
+    worldOptions.soloTuningPath = (dataDirectory / "solo-tuning.json").string();
     worldOptions.itemCatalog = &itemCatalog;
     worldOptions.progressionTables = &progressionTables;
     worldOptions.creatureData = &creatureData;
@@ -854,6 +961,10 @@ int main(int argc, char** argv) {
     worldOptions.craftingData = &craftingData;
     worldOptions.questData = &questData;
     worldOptions.missionData = &missionData;
+    worldOptions.shopData = &shopData;
+    worldOptions.housingData = &housingData;
+    worldOptions.fishingData = &fishingData;
+    worldOptions.territoryData = &territoryData;
     worldOptions.poiData = &poiData;
     worldOptions.questObjectData = &questObjectData;
     worldOptions.encounterData = &encounterData;
@@ -890,15 +1001,56 @@ int main(int argc, char** argv) {
     // The build presets (stage B0): the check of each id against the game data, with one log line for each disabled preset. The
     // world thread does not run yet.
     world.presets().check();
+    const std::size_t repColon = options.repAddress.rfind(':');
+    const std::string repBindHost =
+        repColon == std::string::npos ? options.repAddress : options.repAddress.substr(0, repColon);
+    const auto repPort = static_cast<std::uint16_t>(
+        repColon == std::string::npos ? 0 : std::strtoul(options.repAddress.c_str() + repColon + 1, nullptr, 10));
+    const std::string effectiveAdvertiseHost =
+        !options.advertiseHost.empty() ? options.advertiseHost : repBindHost;
+    if (effectiveAdvertiseHost == "0.0.0.0") {
+        log::write("backend: warning: bound to 0.0.0.0 without SOULWARDEN_ADVERTISE_HOST/--advertise-host; "
+                   "remote clients need a routable advertise host");
+    }
+    const std::string advertisedRepAddress = effectiveAdvertiseHost + ":" + std::to_string(repPort);
+
+    std::vector<std::string> tlsSans;
+    if (!effectiveAdvertiseHost.empty() && effectiveAdvertiseHost != "0.0.0.0") {
+        tlsSans.push_back(effectiveAdvertiseHost);
+    }
+    if (!options.httpHost.empty() && options.httpHost != "0.0.0.0" && options.httpHost != effectiveAdvertiseHost) {
+        tlsSans.push_back(options.httpHost);
+    }
+    for (const std::string& entry : options.tlsSans) {
+        tlsSans.push_back(entry);
+    }
+    // The admin interface of the tool window: each start has it when the launcher gave a token.
+    std::string configuredAdminSteamId;
+    if (const char* envAdminSteam = std::getenv("SOULWARDEN_ADMIN_STEAM_ID");
+        envAdminSteam != nullptr && *envAdminSteam != '\0') {
+        configuredAdminSteamId = envAdminSteam;
+    }
+    server::http::AdminAccess adminAccess;
+    const std::string adminAccessMessage = read_admin_access(adminAccess);
+
+    service::GuestAuth guestAuth;
+    const std::string serverVersion =
+        std::string(SOULWARDEN_GIT_HASH) + "-schema" + std::to_string(store.schema_version());
+    service::PatchManifest patchManifest(options.patchDir, serverVersion);
+
     const server::http::Services services{store,
-                                          options.repAddress,
+                                          advertisedRepAddress,
                                           options.worldVersion,
                                           options.seedCharacter,
                                           appearanceTables,
-                                          world};
-
+                                          world,
+                                          tlsSans,
+                                          &guestAuth,
+                                          &adminAccess,
+                                          configuredAdminSteamId,
+                                          &patchManifest};
     service::TlsIdentity identity;
-    if (!service::load_or_create_identity((dataDirectory / "tls").string(), identity)) {
+    if (!service::load_or_create_identity((dataDirectory / "tls").string(), identity, tlsSans)) {
         return 1;
     }
 
@@ -925,6 +1077,7 @@ int main(int argc, char** argv) {
         return server::http::json_reply(200, R"({"status":"stopping"})");
     });
     server::http::register_channel_routes(router);
+    server::http::register_guest_routes(router, services);
     server::http::register_omni_routes(router, services);
     server::http::register_gateway_routes(router, services);
     server::http::register_entitlement_routes(router, services);
@@ -943,9 +1096,7 @@ int main(int argc, char** argv) {
         log::write("backend: DEVELOPMENT COMMANDS are on (routes /v1/dev/world, /v1/dev/items, /v1/dev/progress, and "
                    "/v1/dev/creatures)");
     }
-    // The admin interface of the tool window: each start has it when the launcher gave a token.
-    server::http::AdminAccess adminAccess;
-    log::write("%s", read_admin_access(adminAccess).c_str());
+    log::write("%s", adminAccessMessage.c_str());
     if (adminAccess.enabled()) {
         server::http::register_admin_routes(router, services, adminAccess);
     }
@@ -969,22 +1120,26 @@ int main(int argc, char** argv) {
         log::write("backend: each session observes the other characters near its character");
     }
     service::RepServer repServer(dtlsServer, world, repOptions);
-    const std::size_t repColon = options.repAddress.rfind(':');
-    const std::string repHost = options.repAddress.substr(0, repColon);
-    const auto repPort = static_cast<std::uint16_t>(
-        repColon == std::string::npos ? 0 : std::strtoul(options.repAddress.c_str() + repColon + 1, nullptr, 10));
     if (!options.repListener) {
         log::write("backend: game server listener is off");
         world.start_thread();
-    } else if (repHost.rfind("127.", 0) != 0 || repPort == 0
-               || !dtlsServer.start(repHost, repPort, identity, &repServer)) {
+    } else if (repBindHost.empty() || repPort == 0
+               || !dtlsServer.start(repBindHost, repPort, identity, &repServer)) {
         log::write("backend: game server listener failed on %s", options.repAddress.c_str());
         return 1;
     }
-    log::write("backend: ready on http://%s:%u, game server udp %s",
-               options.httpHost.c_str(),
-               options.httpPort,
-               options.repAddress.c_str());
+    if (advertisedRepAddress == options.repAddress) {
+        log::write("backend: ready on http://%s:%u, game server udp %s",
+                   options.httpHost.c_str(),
+                   options.httpPort,
+                   options.repAddress.c_str());
+    } else {
+        log::write("backend: ready on http://%s:%u, game server udp %s (advertised %s)",
+                   options.httpHost.c_str(),
+                   options.httpPort,
+                   options.repAddress.c_str(),
+                   advertisedRepAddress.c_str());
+    }
 
     std::signal(SIGINT, on_signal);
     std::signal(SIGTERM, on_signal);

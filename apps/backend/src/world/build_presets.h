@@ -73,6 +73,20 @@ struct BuildPreset {
     std::vector<PresetItem> items;
     /** The first variant is the default of a command with no variant. */
     std::vector<PresetVariant> variants;
+    /** Optional faction setup for the preset (faction id 1=Syndicate, 2=Marauder, 3=Covenant). */
+    struct PresetFaction {
+        std::uint8_t faction{0};
+        std::uint32_t rank{0};
+        std::uint64_t reputation{0};
+        std::uint64_t tokens{0};
+    };
+    std::optional<PresetFaction> faction;
+    /** Optional trade skill ranks (progression id -> rank). */
+    std::vector<std::pair<std::string, std::uint32_t>> tradeSkills;
+    /** Optional currencies (coin in hundredths, Azoth balance, Repair Parts note). */
+    std::optional<std::uint64_t> coin;
+    std::optional<std::uint64_t> azoth;
+    std::optional<std::uint64_t> repairParts;
 };
 
 /** @return The build presets of the project (project data). Any thread. */

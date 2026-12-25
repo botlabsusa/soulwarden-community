@@ -343,7 +343,7 @@ WorldCommand add_experience(const std::string& character, const Arguments& argum
         return {};
     }
     return [character, amount = *amount](world::World& target) {
-        return progress_reply(target.progress().add_experience(character, amount));
+        return progress_reply(target.progress().add_experience(character, amount, false));
     };
 }
 
@@ -523,7 +523,7 @@ WorldCommand add_skill_experience(const std::string& character, const Arguments&
     }
     return [character, name = *name, amount = *amount](world::World& target) {
         const std::string id = progression_name(target.options().progressionTables, name);
-        return skill_reply(target.skills().add_experience(character, id, amount));
+        return skill_reply(target.skills().add_experience(character, id, amount, false));
     };
 }
 

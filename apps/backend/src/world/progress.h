@@ -169,7 +169,7 @@ public:
      * of the next level or above it. At the largest level the experience stays at the start of
      * that level.
      */
-    ProgressResult add_experience(const std::string& characterId, std::uint64_t amount);
+    ProgressResult add_experience(const std::string& characterId, std::uint64_t amount, bool applyTuning = true);
 
     /**
      * Sets the value of one attribute (a development command). The value is the minimum of
@@ -240,7 +240,7 @@ public:
      * Stage 1.8b: plans a gain of experience (the rules of add_experience) for one change of more than one system (the hand-in of a quest,
      * world/quests.h). No write.
      */
-    [[nodiscard]] Plan plan_experience(const std::string& characterId, std::uint64_t amount);
+    [[nodiscard]] Plan plan_experience(const std::string& characterId, std::uint64_t amount, bool applyTuning = true);
     /** Writes the row of a plan (in a batch: a savepoint). @return False: the database did not take it. */
     [[nodiscard]] bool write(const Plan& plan);
     /** Changes the entity of a written plan and marks its states. */

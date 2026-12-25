@@ -76,6 +76,10 @@ inline constexpr std::uint32_t kTypeResetObjective = 5600;
 inline constexpr std::uint32_t kTypeCommunityGoalSelection = 3819;
 inline constexpr std::uint32_t kTypeObjectiveSelection = 3816;
 inline constexpr std::uint32_t kTypeObjectiveCompletion = 2461;
+/** Phase 3A: 3741 ObjectiveInteractorComponentServerFacet_OnPurchaseItemRequest (writer 0x3274450): conversionId:u32, quantity:u32. */
+inline constexpr std::uint32_t kTypePurchaseItem = 3741;
+/** Phase 3A: 3818 ObjectiveInteractorComponentServerFacet_OnPvpMissionSelectionRequest (writer 0x26d5260): index:u32. */
+inline constexpr std::uint32_t kTypePvpMissionSelection = 3818;
 inline constexpr const char* kObjectiveInteractorComponentName = "RootPlayer/006554ad-a98d-48e4-a5d6-f8a0ab3e7933";
 /** The TerritoryDetector component of the player slice (entity RootPlayer), by its name in slice-ids.json (live log of stage 1.8c). */
 inline constexpr const char* kTerritoryDetectorComponentName = "RootPlayer/efc5d83c-a790-6a1f-f6f2-150e05d4d093";
@@ -157,5 +161,24 @@ struct ObjectiveSelection {
 
 /** @return The body, or no value (also an index above 99: the reader 0x49493C0 and the constraint 0x495D880). */
 [[nodiscard]] std::optional<ObjectiveSelection> read_objective_selection(std::span<const std::uint8_t> body);
+
+/** Phase 3A: the body of 3741 (OnPurchaseItemRequest): facet, entity, conversionId CRC-32, quantity (1..10000). */
+struct PurchaseItemRequest {
+    std::uint64_t target{0};
+    std::uint64_t entity{0};
+    std::uint32_t conversionId{0};
+    std::uint32_t quantity{0};
+};
+
+[[nodiscard]] std::optional<PurchaseItemRequest> read_purchase_item_request(std::span<const std::uint8_t> body);
+
+/** Phase 3A: the body of 3818 (OnPvpMissionSelectionRequest): facet, entity, offer index/id u32. */
+struct PvpMissionSelection {
+    std::uint64_t target{0};
+    std::uint64_t entity{0};
+    std::uint32_t index{0};
+};
+
+[[nodiscard]] std::optional<PvpMissionSelection> read_pvp_mission_selection(std::span<const std::uint8_t> body);
 
 } // namespace soulwarden::backend::server::rep

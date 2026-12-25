@@ -9,6 +9,8 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "core/config/config.h"
+
 namespace soulwarden::client::network {
 namespace {
 
@@ -36,10 +38,11 @@ bool backend_request(const char* method,
                      const std::string& body,
                      BackendReply& reply) noexcept {
     reply = {};
-    char host[64] = "127.0.0.1";
-    char portText[16] = "32200";
-    GetEnvironmentVariableA("SOULWARDEN_BACKEND_HTTP_HOST", host, sizeof(host));
-    GetEnvironmentVariableA("SOULWARDEN_BACKEND_HTTP_PORT", portText, sizeof(portText));
+    const core::config::Settings& cfg = core::config::settings();
+    char host[128]{};
+    std::strncpy(host, cfg.backendHost, sizeof(host) - 1);
+    char portText[16]{};
+    std::snprintf(portText, sizeof(portText), "%u", static_cast<unsigned>(cfg.httpPort));
 
     WSADATA data{};
     if (WSAStartup(MAKEWORD(2, 2), &data) != 0) {
@@ -53,8 +56,21 @@ bool backend_request(const char* method,
         DWORD timeout = kSocketTimeoutMilliseconds;
         setsockopt(handle, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
         setsockopt(handle, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
-        if (inet_pton(AF_INET, host, &address.sin_addr) == 1
-            && connect(handle, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0) {
+        bool resolved = inet_pton(AF_INET, host, &address.sin_addr) == 1;
+        if (!resolved) {
+            ADDRINFOA hints{};
+            hints.ai_family = AF_INET;
+            hints.ai_socktype = SOCK_STREAM;
+            PADDRINFOA list = nullptr;
+            if (getaddrinfo(host, portText, &hints, &list) == 0 && list != nullptr) {
+                if (list->ai_family == AF_INET && list->ai_addr != nullptr) {
+                    address = *reinterpret_cast<const sockaddr_in*>(list->ai_addr);
+                    resolved = true;
+                }
+                freeaddrinfo(list);
+            }
+        }
+        if (resolved && connect(handle, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0) {
             std::string request = std::string(method) + " " + path + " HTTP/1.1\r\nHost: " + host + ":" + portText
                                   + "\r\nConnection: close\r\n";
             if (header != nullptr) {

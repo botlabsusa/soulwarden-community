@@ -73,6 +73,8 @@ public:
      * that the character did not get, and the bits of the entity. Before its first record.
      */
     void entered(Entity& entity);
+    /** Recomputes entitlement bits for all online player entities (called when unlockAllStoreCosmetics toggles). */
+    void refresh_all_entitlements();
 
     /**
      * Gives a character an achievement of the game data that it earned in play (stage 2.5a: the read of a lore page; the

@@ -153,7 +153,13 @@ void Ownership::set_bits(Entity& entity, const std::vector<std::string>& aliases
     // A row that the game data does not have stays in the store, with no bit on the wire.
     std::set<std::uint32_t> entitlementBits;
     std::set<std::uint32_t> achievementBits;
-    if (tables() != nullptr) {
+    if (m_world.solo_tuning().unlockAllStoreCosmetics) {
+        // Client EntitlementComponentReplicatedState reader (0x3050A50) accepts up to 575 bytes (4,600 entitlement bits).
+        constexpr std::uint32_t kAllEntitlementBits = 575U * 8U;
+        for (std::uint32_t bit = 0; bit < kAllEntitlementBits; ++bit) {
+            entitlementBits.insert(bit);
+        }
+    } else if (tables() != nullptr) {
         for (const std::string& alias : aliases) {
             if (const gamedata::EntitlementRow* row = tables()->entitlement(alias)) {
                 entitlementBits.insert(row->index);
@@ -329,6 +335,18 @@ std::optional<OwnershipView> Ownership::view(const std::string& characterId) {
     view.expansion = tables() != nullptr ? tables()->owned_expansion() : nullptr;
     view.inWorld = m_world.find_character(characterId) != nullptr;
     return view;
+}
+
+
+void Ownership::refresh_all_entitlements() {
+    const std::vector<std::string> policy = policy_aliases();
+    m_world.for_each_character([&](const Entity& ref) {
+        if (Entity* entity = m_world.find(ref.id)) {
+            const std::vector<std::string> aliases = joined(m_store.list_entitlements(entity->personaId), policy);
+            const std::vector<std::string> achievements = joined(m_store.list_achievements(entity->characterId), achievements_of(aliases));
+            set_bits(*entity, aliases, achievements);
+        }
+    });
 }
 
 } // namespace soulwarden::backend::world

@@ -98,8 +98,24 @@ World::World(const WorldClock& clock,
       m_encounters(*this, options.encounterData),
       m_persons(*this, options.conversationData),
       m_missions(*this, store, options.missionData),
+      m_shops(*this, store, options.shopData),
+      m_housing(*this, store, options.housingData),
+      m_fishing(*this, store, options.fishingData),
+      m_storageShed(*this, store, options.itemCatalog, options.housingData),
+      m_tradingPost(*this, store, options.itemCatalog),
+      m_territory(*this, store, options.territoryData),
       m_presets(*this, project_presets()),
       m_instances(*this, store, options.gameModes) {
+    if (!m_options.soloTuningPath.empty()) {
+        std::string tuningError;
+        if (load_solo_tuning(m_options.soloTuningPath, m_soloTuning, tuningError)) {
+            log::write("world: solo tuning loaded from %s (preset=%s)", m_options.soloTuningPath.c_str(), m_soloTuning.preset.c_str());
+        } else {
+            log::write("world: could not load solo tuning from %s (%s): using vanilla defaults",
+                       m_options.soloTuningPath.c_str(), tuningError.c_str());
+            m_soloTuning = solo_tuning_preset("vanilla");
+        }
+    }
     m_random = options.randomSeed;
     m_quests.set_pois(options.poiData);
     m_quests.set_triggers(options.triggerData);
@@ -274,6 +290,7 @@ Entity& World::make_entity(const state::Character& character) {
     entity.appearance = appearance_of(character);
     m_inventory.load(entity);
     m_progress.load(entity);
+    entity.attributes.freeRespec = m_soloTuning.freeFastTravelAndRespec;
     m_skills.load(entity);
     // Stage QG7: the faction, before the quests (their gates read it).
     m_factions.load(entity);
@@ -311,6 +328,9 @@ Entity& World::make_entity(const state::Character& character) {
     m_quests.entered(entity);
     // Stage QG6a: the town entries of the character and the destinations of its missions (after its quests).
     m_missions.entered(entity);
+    m_shops.entered(entity);
+    m_housing.entered(entity);
+    m_fishing.entered(entity);
     log::write("world: entity %016llx (actor %s) of character %s (%s) at %.2f %.2f %.2f",
                static_cast<unsigned long long>(entity.id),
                actor_text(entity.actor).c_str(),
@@ -1468,6 +1488,46 @@ void World::save_due_positions() {
             save_position(*entity, entity->moving ? kPositionSaveDistance : kRestSaveDistance);
         }
     }
+}
+
+
+bool World::set_solo_tuning(const SoloTuning& tuning, std::string* error) {
+    const SoloTuning clamped = clamp_solo_tuning(tuning);
+    if (!m_options.soloTuningPath.empty()) {
+        std::string saveError;
+        if (!save_solo_tuning(m_options.soloTuningPath, clamped, saveError)) {
+            if (error != nullptr) {
+                *error = saveError;
+            }
+            return false;
+        }
+    }
+    const bool respecChanged = m_soloTuning.freeFastTravelAndRespec != clamped.freeFastTravelAndRespec;
+    const bool cosmeticsChanged = m_soloTuning.unlockAllStoreCosmetics != clamped.unlockAllStoreCosmetics;
+    m_soloTuning = clamped;
+    if (respecChanged) {
+        for (auto& [id, entity] : m_entities) {
+            if (entity.kind == EntityKind::player) {
+                entity.attributes.freeRespec = m_soloTuning.freeFastTravelAndRespec;
+                touch(id, ComponentKey::attribute);
+            }
+        }
+    }
+    if (cosmeticsChanged) {
+        m_ownership.refresh_all_entitlements();
+    }
+    log::write("world: solo tuning updated (preset=%s, charXP=%.2f, weaponXP=%.2f, tradeXP=%.2f, coin=%.2f, loot=%.2f, eliteHP=%.2f, eliteDmg=%.2f, noFactionCD=%d, freeRespec=%d)",
+               m_soloTuning.preset.c_str(),
+               static_cast<double>(m_soloTuning.characterXpMultiplier),
+               static_cast<double>(m_soloTuning.weaponMasteryXpMultiplier),
+               static_cast<double>(m_soloTuning.tradeSkillXpMultiplier),
+               static_cast<double>(m_soloTuning.coinMultiplier),
+               static_cast<double>(m_soloTuning.lootDropMultiplier),
+               static_cast<double>(m_soloTuning.eliteBossHpMultiplier),
+               static_cast<double>(m_soloTuning.eliteBossDamageMultiplier),
+               m_soloTuning.removeFactionChangeCooldown ? 1 : 0,
+               m_soloTuning.freeFastTravelAndRespec ? 1 : 0);
+    return true;
 }
 
 } // namespace soulwarden::backend::world

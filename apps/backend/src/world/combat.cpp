@@ -824,6 +824,9 @@ CreatureDamage Combat::creature_damage(const Entity& creature,
     }
     damage.base = data->damage(*creature.creature.kind, creature.creature.level);
     damage.raw = damage.base * contact.factor + contact.added;
+    if (is_elite_or_boss(*creature.creature.kind)) {
+        damage.raw *= m_world.solo_tuning().eliteBossDamageMultiplier;
+    }
     if (m_tables != nullptr) {
         // The level difference: a creature that is some levels above a character does more damage.
         const auto difference = static_cast<std::int64_t>(creature.creature.level)

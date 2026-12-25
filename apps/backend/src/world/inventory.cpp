@@ -1844,4 +1844,57 @@ ItemResult Inventory::set_coin(const std::string& characterId, std::uint64_t amo
     return result;
 }
 
+
+ItemResult Inventory::buy_item(const std::string& characterId,
+                               const std::string& itemId,
+                               std::uint32_t quantity,
+                               std::uint64_t totalCost,
+                               std::uint64_t* newCoin,
+                               std::uint32_t* itemCount,
+                               const GiveOptions& options) {
+    ItemResult result;
+    Entity* entity = m_world.find_character(characterId);
+    result.inWorld = entity != nullptr;
+    std::uint64_t coin = 0;
+    if (entity != nullptr) {
+        coin = entity->wallet.coin;
+    } else if (m_store.find_character(characterId)) {
+        coin = m_store.currency(characterId, state::kCurrencyCoin);
+    } else {
+        result.error = ItemError::unknownCharacter;
+        return result;
+    }
+    if (coin < totalCost) {
+        result.error = ItemError::notEnoughCoin;
+        return result;
+    }
+    const std::uint64_t afterCoin = coin - totalCost;
+    const std::string what = "exchange purchase of " + std::to_string(quantity) + " " + itemId;
+    std::uint32_t totalOwned = 0;
+    result = change(
+        characterId,
+        what.c_str(),
+        [&](Carried& carried, Touched& touched) {
+            const ItemError err = give_into(carried.bag, touched.bag, itemId, quantity, options);
+            if (err == ItemError::none) {
+                for (const BagSlot& slot : carried.bag.slots) {
+                    if (slot.item && slot.item->itemId == itemId) {
+                        totalOwned += slot.item->quantity;
+                    }
+                }
+            }
+            return err;
+        },
+        afterCoin);
+    if (result.ok()) {
+        if (newCoin != nullptr) {
+            *newCoin = afterCoin;
+        }
+        if (itemCount != nullptr) {
+            *itemCount = totalOwned;
+        }
+    }
+    return result;
+}
+
 } // namespace soulwarden::backend::world

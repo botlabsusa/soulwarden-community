@@ -46,6 +46,27 @@ struct LevelPart {
     std::string problem;
 };
 
+/** Phase 4B: one scripted expedition boss encounter loaded from levels/LEVEL/boss-encounters.json. */
+inline constexpr const char* kBossEncountersFile = "boss-encounters.json";
+
+struct LevelBossEncounter {
+    std::string id;
+    std::string spawnId;
+    std::string vitalsId;
+    std::uint32_t vitalsCrc{0};
+    std::string name;
+    std::string role;
+    std::uint32_t level{35};
+    std::string creatureType;
+    float posX{0.0F};
+    float posY{0.0F};
+    float posZ{0.0F};
+    float triggerRadius{28.0F};
+    std::uint64_t coinRewardCents{0};
+    std::uint32_t xpReward{0};
+    std::vector<std::string> requiresBosses;
+};
+
 /** The data set of one own level. The world thread owns it after its load, and it stays until the stop of the backend. */
 class LevelData {
 public:
@@ -144,6 +165,10 @@ public:
         m_encounterPart.loaded = m_encounters.loaded();
     }
 
+    [[nodiscard]] const std::vector<LevelBossEncounter>& boss_encounters() const {
+        return m_bossEncounters;
+    }
+
 private:
     std::string m_level;
     std::string m_terrain;
@@ -159,6 +184,7 @@ private:
     LevelPart m_heightPart;
     LevelPart m_interactionPart;
     LevelPart m_encounterPart;
+    std::vector<LevelBossEncounter> m_bossEncounters;
 };
 
 /** The source of the level data sets (the backend: a folder; a test: sets in the memory). */

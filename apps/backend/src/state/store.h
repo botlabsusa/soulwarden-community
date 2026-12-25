@@ -295,6 +295,111 @@ struct DailyBonusRow {
     std::uint64_t resetNs{0};
 };
 
+/** Phase 3A (table character_shop_cooldowns, schema 22): persisted per-character BuyCooldownSeconds expiry (Unix ns). */
+/** Phase 3C: one owned player house row (schema v23). */
+struct HouseRow {
+    std::uint64_t houseId{0};
+    std::string plotId;
+    std::uint32_t territoryId{0};
+    std::string territoryName;
+    std::uint32_t tier{1};
+    WorldPosition position{};
+    std::uint64_t purchasedAtNs{0};
+    std::uint64_t upkeepPaidUntilNs{0};
+    std::uint64_t recallCooldownUntilNs{0};
+};
+
+/** Phase 3C: one placed furniture / decoration / trophy item in a house (schema v23). */
+struct HouseItemRow {
+    std::uint64_t instanceId{0};
+    std::uint64_t houseId{0};
+    std::string itemId;
+    float posX{0.0F};
+    float posY{0.0F};
+    float posZ{0.0F};
+    float rotX{0.0F};
+    float rotY{0.0F};
+    float rotZ{0.0F};
+    float rotW{1.0F};
+    bool isTrophy{false};
+    std::string trophyGroup;
+    std::string trophyBuffId;
+};
+
+struct StorageItemRow {
+    std::uint64_t storageItemId{0};
+    std::uint32_t settlementId{12};
+    std::string itemId;
+    std::uint32_t quantity{1};
+    std::uint32_t gearScore{0};
+    std::string perks;
+    std::uint32_t slot{0};
+};
+
+struct TradingPostOrderRow {
+    std::uint64_t orderId{0};
+    std::string sellerCharacterId;
+    bool isSynthetic{false};
+    std::string itemId;
+    std::uint32_t quantity{1};
+    std::uint64_t unitPriceCents{100};
+    std::uint64_t listingFeeCents{0};
+    std::uint32_t durationDays{14};
+    std::uint64_t createdNs{0};
+    std::uint64_t expiresNs{0};
+    std::string status{"open"};
+    std::uint32_t settlementId{12};
+    std::uint32_t gearScore{0};
+    std::string perks;
+};
+
+struct SettlementStationRow {
+    std::uint32_t territoryId{0};
+    std::string stationId;
+    std::uint32_t tier{5};
+    std::string updatedAt;
+};
+
+struct SettlementLifestyleBuffRow {
+    std::uint32_t territoryId{0};
+    std::string buffId;
+    bool active{false};
+    std::uint64_t activatedAt{0};
+    std::uint64_t expiresAt{0};
+};
+
+struct TownProjectMissionRow {
+    std::uint64_t id{0};
+    std::string characterId;
+    std::uint32_t territoryId{0};
+    std::string templateId;
+    std::string title;
+    std::string category;
+    std::string objectiveText;
+    std::uint32_t targetCount{1};
+    std::uint32_t currentCount{0};
+    std::string status{"available"};
+    std::uint64_t xpReward{0};
+    std::uint64_t standingReward{0};
+    std::uint64_t coinReward{0};
+    std::string startedAt;
+    std::string completedAt;
+};
+
+/** Phase 4D: persisted per-character fishing personal-best record for a fish species. */
+struct FishingRecordRow {
+    std::string characterId;
+    std::string itemId;
+    std::int64_t bestWeightGrams{0};
+    std::uint32_t catchCount{0};
+    std::int64_t lastCaughtAt{0};
+};
+
+struct ShopCooldownRow {
+    std::uint32_t conversionCrc{0};
+    std::uint64_t expiresNs{0};
+};
+
 /**
  * One grant of a quest of a source that comes one time (stage 1.8a, table `character_quest_grants`): the start objective of a territory
  * (source "territory", key the territory id) or of a backstory template (source "backstory", key the template id). `state` is "pending"
@@ -651,6 +756,62 @@ public:
     [[nodiscard]] std::vector<DailyBonusRow> list_daily_bonuses(const std::string& characterId);
     /** Stage QG6b: writes (inserts or replaces) the daily bonus row of a character for its modifier. In a batch: a savepoint. */
     [[nodiscard]] bool write_daily_bonus(const std::string& characterId, const DailyBonusRow& row);
+    /** Phase 3A: @return The shop purchase cooldown rows of a character, ordered by conversion CRC. */
+    [[nodiscard]] std::vector<ShopCooldownRow> list_shop_cooldowns(const std::string& characterId);
+    /** Phase 3A: writes (inserts or replaces) a shop purchase cooldown row. In a batch: a savepoint. */
+    [[nodiscard]] bool write_shop_cooldown(const std::string& characterId, const ShopCooldownRow& row);
+    // Phase 3C: player housing & placed decorations/trophies (schema v23).
+    [[nodiscard]] std::vector<HouseRow> list_houses(const std::string& characterId);
+    [[nodiscard]] bool insert_house(const std::string& characterId, const HouseRow& row, std::uint64_t* outHouseId = nullptr);
+    [[nodiscard]] bool update_house(const std::string& characterId, const HouseRow& row);
+    [[nodiscard]] bool delete_house(const std::string& characterId, std::uint64_t houseId);
+    [[nodiscard]] std::vector<HouseItemRow> list_house_items(const std::string& characterId, std::uint64_t houseId);
+    [[nodiscard]] std::vector<HouseItemRow> list_all_house_items(const std::string& characterId);
+    [[nodiscard]] bool insert_house_item(const std::string& characterId, const HouseItemRow& row, std::uint64_t* outInstanceId = nullptr);
+    [[nodiscard]] bool update_house_item_transform(const std::string& characterId, std::uint64_t instanceId,
+                                                   float posX, float posY, float posZ,
+                                                   float rotX, float rotY, float rotZ, float rotW);
+    [[nodiscard]] bool delete_house_item(const std::string& characterId, std::uint64_t instanceId);
+    [[nodiscard]] bool delete_all_house_items(const std::string& characterId, std::uint64_t houseId);
+    /** Phase 4A: Global Cross-Town Storage Shed items (schema version 24). */
+    [[nodiscard]] std::vector<StorageItemRow> list_storage_items(const std::string& characterId,
+                                                                 std::optional<std::uint32_t> settlementId = std::nullopt);
+    [[nodiscard]] std::optional<StorageItemRow> find_storage_item(const std::string& characterId, std::uint64_t storageItemId);
+    [[nodiscard]] bool insert_storage_item(const std::string& characterId, const StorageItemRow& row, std::uint64_t* outId = nullptr);
+    [[nodiscard]] bool update_storage_item(const std::string& characterId, const StorageItemRow& row);
+    [[nodiscard]] bool delete_storage_item(const std::string& characterId, std::uint64_t storageItemId);
+    /** Phase 4A: Solo Trading Post orders (schema version 24). */
+    [[nodiscard]] std::vector<TradingPostOrderRow> list_trading_orders(std::optional<std::string_view> status = std::nullopt,
+                                                                       std::optional<std::string_view> sellerCharacterId = std::nullopt,
+                                                                       std::optional<std::string_view> itemId = std::nullopt);
+    [[nodiscard]] std::optional<TradingPostOrderRow> find_trading_order(std::uint64_t orderId);
+    [[nodiscard]] bool insert_trading_order(const TradingPostOrderRow& row, std::uint64_t* outOrderId = nullptr);
+    [[nodiscard]] bool update_trading_order(const TradingPostOrderRow& row);
+    [[nodiscard]] bool delete_trading_order(std::uint64_t orderId);
+    /** Phase 4C: Territory Planning stations, 3-day Lifestyle Buffs & Town Project Board missions (schema version 25). */
+    [[nodiscard]] std::vector<SettlementStationRow> list_settlement_stations(
+        std::optional<std::uint32_t> territoryId = std::nullopt);
+    [[nodiscard]] bool upsert_settlement_station(const SettlementStationRow& row);
+    [[nodiscard]] std::vector<SettlementLifestyleBuffRow> list_settlement_lifestyle_buffs(
+        std::optional<std::uint32_t> territoryId = std::nullopt);
+    [[nodiscard]] bool upsert_settlement_lifestyle_buff(const SettlementLifestyleBuffRow& row);
+    [[nodiscard]] std::vector<TownProjectMissionRow> list_town_project_missions(
+        std::optional<std::string_view> characterId = std::nullopt,
+        std::optional<std::uint32_t> territoryId = std::nullopt);
+    [[nodiscard]] std::optional<TownProjectMissionRow> find_town_project_mission(std::uint64_t missionId);
+    [[nodiscard]] bool insert_town_project_mission(const TownProjectMissionRow& row, std::uint64_t* outId = nullptr);
+    [[nodiscard]] bool update_town_project_mission(const TownProjectMissionRow& row);
+    [[nodiscard]] bool delete_available_town_project_missions(
+        std::uint32_t territoryId,
+        std::optional<std::string_view> characterId = std::nullopt);
+    /** Phase 4D: lists persisted fishing personal-best records (filtered by characterId if provided), ordered by best_weight_grams DESC. */
+    [[nodiscard]] std::vector<FishingRecordRow> list_fishing_records(
+        std::optional<std::string_view> characterId = std::nullopt);
+    /** Phase 4D: upserts a per-character fishing personal-best record. */
+    [[nodiscard]] bool upsert_fishing_record(const FishingRecordRow& row);
+    /** Phase 4D: counts persisted fishing personal-best rows (optionally filtered by characterId). */
+    [[nodiscard]] std::uint64_t count_fishing_records(
+        std::optional<std::string_view> characterId = std::nullopt);
     /** Stage DG1: @return Each member row of the instances (all characters), in the order of the character ids. */
     [[nodiscard]] std::vector<InstanceMemberRow> list_instance_members();
     /** Stage DG1: writes (inserts or replaces) the member row of a character. In a batch: a savepoint of its transaction. */
@@ -665,12 +826,40 @@ public:
     [[nodiscard]] std::vector<CraftCooldownRow> list_craft_cooldowns(const std::string& characterId);
     /** Writes (inserts or replaces) the cooldown of a recipe of a character. In a batch: a savepoint of its transaction. */
     [[nodiscard]] bool write_craft_cooldown(const std::string& characterId, const CraftCooldownRow& row);
+    /** Phase 4B: returns the current SQLite schema version (kSchemaVersion). */
+    [[nodiscard]] int schema_version() const;
+    /**
+     * Phase 4B: creates a hot, online-consistent SQLite snapshot at destPath using sqlite3_backup_*
+     * and verifies PRAGMA integrity_check == "ok" on the snapshot.
+     */
+    [[nodiscard]] bool backup_to(const std::string& destPath, std::string& error);
+
     /** @return The depleted gathering nodes of the world (stage 3.6a, table `gathering_nodes`), in the sequence of their keys. */
     [[nodiscard]] std::vector<GatheringNodeRow> list_gathering_nodes();
     /** Writes the row of a depleted node (in a batch: a savepoint; the items and the experience of a gather commit with it). */
     [[nodiscard]] bool write_gathering_node(const GatheringNodeRow& row);
     /** Removes the row of a node (its respawn). @return False: no change. */
     [[nodiscard]] bool delete_gathering_node(const std::string& key);
+
+    /** Schema v28: key-value metadata persisted in backend_metadata. */
+    [[nodiscard]] std::optional<std::string> get_metadata(const std::string& key);
+    [[nodiscard]] bool set_metadata(const std::string& key, const std::string& value);
+
+    /** Schema v28: guest accounts table CRUD. */
+    [[nodiscard]] std::vector<struct GuestAccountRow> list_guest_accounts();
+    [[nodiscard]] std::optional<struct GuestAccountRow> find_guest_by_id(std::int64_t accountId);
+    [[nodiscard]] std::optional<struct GuestAccountRow> find_guest_by_username(const std::string& username);
+    [[nodiscard]] std::optional<struct GuestAccountRow> find_guest_by_steam_id(const std::string& steamId);
+    [[nodiscard]] std::optional<struct GuestAccountRow> create_guest_account(const std::string& username,
+                                                                             const std::string& passwordHash,
+                                                                             const std::string& steamId,
+                                                                             const std::string& displayName,
+                                                                             std::int64_t createdNs,
+                                                                             bool& duplicateUsername);
+    [[nodiscard]] bool update_guest_password(std::int64_t accountId, const std::string& passwordHash);
+    [[nodiscard]] bool update_guest_enabled(std::int64_t accountId, bool enabled);
+    [[nodiscard]] bool update_guest_last_login(std::int64_t accountId, std::int64_t lastLoginNs);
+    [[nodiscard]] bool delete_guest_account(std::int64_t accountId);
 
 private:
     /** @return The first column of each row of a query with one parameter (the owner key). */
@@ -701,6 +890,17 @@ private:
     unsigned m_batch{0};
     sqlite3* m_database{nullptr};
     std::atomic<std::uint64_t> m_itemQueries{0};
+};
+
+struct GuestAccountRow {
+    std::int64_t accountId{0};
+    std::string username;
+    std::string passwordHash;
+    std::string steamId;
+    std::string displayName;
+    bool enabled{true};
+    std::int64_t createdNs{0};
+    std::int64_t lastLoginNs{0};
 };
 
 /** @return A random version-4 UUID in lower-case text. */

@@ -22,6 +22,8 @@
 #include "server/rep/instance_messages.h"
 #include "server/rep/replication.h"
 #include "server/rep/time_messages.h"
+#include "server/rep/housing_messages.h"
+#include "server/rep/fishing_messages.h"
 #include "server/rep/travel_messages.h"
 #include "state/identity.h"
 
@@ -424,6 +426,28 @@ void RepSession::on_message(std::uint8_t channel, std::span<const std::uint8_t> 
         check_route(route, type, body, firstOfType);
         handle_cutscene_ended(body);
         break;
+    case kTypeBuyHome:
+    case kTypeAbandonHome:
+    case kTypeEnterPlot:
+    case kTypeExitPlot:
+    case kTypeFastTravelHome:
+    case kTypeResetHouseCooldown:
+    case kTypePayTaxes:
+    case kTypeTaxesDue:
+    case kTypePlaceNewHouseItem:
+    case kTypeMoveHouseItem:
+    case kTypeRemoveHouseItem:
+    case kTypeRemoveAllFurniture:
+        check_route(route, type, body, firstOfType);
+        handle_housing_request(body, type);
+        break;
+    case kTypeOpenBaitBox:
+    case kTypeCloseBaitBox:
+    case kTypeApplyBait:
+    case kTypeFishingStateReceived:
+        check_route(route, type, body, firstOfType);
+        handle_fishing_request(body, type);
+        break;
     case kTypeRequestLeaveGameMode:
     case kTypeGameModeClientEvent:
     case kTypeTeleportIntoDungeon:
@@ -509,6 +533,8 @@ void RepSession::on_message(std::uint8_t channel, std::span<const std::uint8_t> 
     case kTypeCommunityGoalSelection:
     case kTypeObjectiveSelection:
     case kTypeObjectiveCompletion:
+    case kTypePurchaseItem:
+    case kTypePvpMissionSelection:
         check_route(route, type, body, firstOfType);
         // Code review of stage QG6a, finding QG6AR-R5 (the rule of QG7R-R7): the route of a board request is the actor of the character of
         // the session (its ObjectiveInteractor facet); a request on another actor changes nothing, and the owner gets its states again.
@@ -3013,6 +3039,44 @@ void RepSession::handle_board_request(std::span<const std::uint8_t> body, std::u
         }
         return;
     }
+    if (type == kTypePvpMissionSelection) {
+        // Phase 3A: 3818 OnPvpMissionSelectionRequest (writer 0x26d5260: index:u32).
+        const std::optional<PvpMissionSelection> message = read_pvp_mission_selection(body);
+        if (!message) {
+            log::write("rep: faction PvP mission accept (type %u, %zu bytes) does not have the form of the message: no change", type, body.size());
+            m_world.touch(own->id, world::ComponentKey::objectiveInteractor);
+            return;
+        }
+        if (!own_facet(*own, message->target, message->entity, kObjectiveInteractorComponentName, type, "faction PvP mission accept")) {
+            return;
+        }
+        const world::MissionResult result = m_world.missions().select(*own, static_cast<std::uint8_t>(message->index));
+        log::write("rep: the client accepts the faction PvP offer %u (message %u): %s%s", message->index, type,
+                   world::mission_error_text(result.error), result.ok() ? (", instance " + std::to_string(result.instance)).c_str() : "");
+        if (!result.ok()) {
+            m_world.touch(own->id, world::ComponentKey::objectiveInteractor);
+        }
+        return;
+    }
+    if (type == kTypePurchaseItem) {
+        // Phase 3A: 3741 OnPurchaseItemRequest (writer 0x3274450: conversionId:u32, quantity:u32).
+        const std::optional<PurchaseItemRequest> message = read_purchase_item_request(body);
+        if (!message) {
+            log::write("rep: shop purchase (type %u, %zu bytes) does not have the form of the message: no change", type, body.size());
+            return;
+        }
+        if (!own_facet(*own, message->target, message->entity, kObjectiveInteractorComponentName, type, "shop purchase")) {
+            return;
+        }
+        const world::ShopPurchaseResult result = m_world.shops().purchase(*own, message->conversionId, message->quantity);
+        log::write("rep: shop purchase %08x (%s) x%u (message %u): %s", message->conversionId, result.conversionId.c_str(),
+                   message->quantity, type, world::shop_error_text(result.error));
+        if (!result.ok()) {
+            m_world.touch(own->id, world::ComponentKey::currency);
+            m_world.touch(own->id, world::ComponentKey::categorical);
+        }
+        return;
+    }
     const std::optional<ObjectiveCall> message = read_objective_call(body, true);
     if (!message) {
         log::write("rep: mission hand-in (type %u, %zu bytes) does not have the form of the message: no change", type, body.size());
@@ -3109,7 +3173,8 @@ void RepSession::handle_storage_search(std::uint32_t type, std::span<const std::
     }
     // The empty result: the crafting takes the bag and the quick slots only (no storage of stage 5.2; live check L2).
     send_message(kTypeStorageSearchResults, storage_search_result_body(m_storageSearchTarget, own->id, *m_storageSearch));
-    log::write("rep: storage search (type %u): the empty result sent (type %u)", type, kTypeStorageSearchResults);
+    const std::size_t shedCount = m_world.storage_shed().search(own->characterId, {}).size();
+    log::write("rep: storage search (type %u): sent result (type %u; cross-town shed stacks=%zu)", type, kTypeStorageSearchResults, shedCount);
 }
 
 void RepSession::send_craft_progress(const world::Entity& own) {
@@ -3902,6 +3967,243 @@ void RepSession::send_state_bundle(std::span<const std::uint8_t> payload, std::s
     body.size(static_cast<std::uint32_t>(payload.size()));
     body.raw(payload);
     send_message(kTypeReplicatedStateBundle, body.data());
+}
+
+
+void RepSession::handle_housing_request(std::span<const std::uint8_t> body, std::uint32_t type) {
+    world::Entity* own = m_world.find(m_observer.own());
+    if (own == nullptr || own->characterId.empty()) {
+        return;
+    }
+
+    if (type == kTypeBuyHome) {
+        const auto hdr = read_housing_header(body);
+        if (!hdr) {
+            return;
+        }
+        const std::string plotId = "plot_" + std::to_string(static_cast<int>(own->position.x)) + "_"
+                                   + std::to_string(static_cast<int>(own->position.y));
+        const world::BuyHouseResult res = m_world.housing().buy_house(*own, plotId, 0, "", 1, own->position);
+        log::write("rep: housing BuyHome (type %u): %s (houseId=%llu, coin=%llu)", type,
+                   world::housing_error_text(res.error),
+                   static_cast<unsigned long long>(res.house.houseId),
+                   static_cast<unsigned long long>(res.coinSpent));
+        return;
+    }
+
+    if (type == kTypeAbandonHome) {
+        const auto hdr = read_housing_header(body);
+        if (!hdr) {
+            return;
+        }
+        const world::HousingError err = m_world.housing().abandon_house(*own, 0);
+        log::write("rep: housing AbandonHome (type %u): %s", type, world::housing_error_text(err));
+        return;
+    }
+
+    if (type == kTypeEnterPlot) {
+        const auto req = read_housing_plot_request(body, false);
+        if (!req) {
+            return;
+        }
+        const world::HousingError err = m_world.housing().enter_house(*own, req->houseId);
+        log::write("rep: housing EnterPlot (type %u, house=%llu): %s", type,
+                   static_cast<unsigned long long>(req->houseId), world::housing_error_text(err));
+        return;
+    }
+
+    if (type == kTypeExitPlot) {
+        const auto req = read_housing_plot_request(body, true);
+        if (!req) {
+            return;
+        }
+        m_world.housing().exit_house(*own);
+        log::write("rep: housing ExitPlot (type %u): ok", type);
+        return;
+    }
+
+    if (type == kTypeFastTravelHome) {
+        const auto req = read_housing_plot_request(body, true);
+        if (!req) {
+            return;
+        }
+        const world::RecallHouseResult res = m_world.housing().recall_to_house(*own, req->houseId);
+        log::write("rep: housing RecallToHouse (type %u, house=%llu): %s", type,
+                   static_cast<unsigned long long>(req->houseId), world::housing_error_text(res.error));
+        return;
+    }
+
+    if (type == kTypeResetHouseCooldown) {
+        const auto req = read_housing_plot_request(body, true);
+        if (!req) {
+            return;
+        }
+        const world::HousingError err = m_world.housing().reset_recall_cooldown(*own, req->houseId);
+        log::write("rep: housing ResetCooldown (type %u, house=%llu): %s", type,
+                   static_cast<unsigned long long>(req->houseId), world::housing_error_text(err));
+        return;
+    }
+
+    if (type == kTypeTaxesDue) {
+        const auto req = read_housing_plot_request(body, true);
+        if (!req) {
+            return;
+        }
+        const std::uint64_t due = m_world.housing().taxes_due(*own, req->houseId);
+        send_message(kTypeReceiveTaxesDue,
+                     receive_taxes_due_body(req->target, req->entity, static_cast<std::uint32_t>(due)));
+        return;
+    }
+
+    if (type == kTypePayTaxes) {
+        const auto req = read_housing_plot_request(body, true);
+        if (!req) {
+            return;
+        }
+        const world::PayUpkeepResult res = m_world.housing().pay_upkeep(*own, req->houseId);
+        log::write("rep: housing PayTaxes (type %u, house=%llu): %s (coin=%llu)", type,
+                   static_cast<unsigned long long>(req->houseId), world::housing_error_text(res.error),
+                   static_cast<unsigned long long>(res.coinSpent));
+        send_message(kTypePayTaxFinished, pay_tax_finished_body(req->target, req->entity, res.ok()));
+        return;
+    }
+
+    if (type == kTypePlaceNewHouseItem) {
+        const auto req = read_place_house_item_request(body);
+        if (!req) {
+            return;
+        }
+        const world::PlaceHouseItemResult res = m_world.housing().place_item_from_slot(
+            *own, 0, req->bagSlot, req->posX, req->posY, req->posZ, req->rotX, req->rotY, req->rotZ, req->rotW);
+        log::write("rep: housing PlaceNewItem (type %u, slot=%u): %s (instance=%llu, trophies=%zu)", type, req->bagSlot,
+                   world::housing_error_text(res.error), static_cast<unsigned long long>(res.item.instanceId),
+                   res.activeTrophyBuffCount);
+        send_message(kTypePlaceHouseItemResult,
+                     house_item_result_body(req->target, req->entity, res.ok() ? 0 : 1,
+                                            static_cast<std::uint16_t>(res.item.instanceId)));
+        return;
+    }
+
+    if (type == kTypeMoveHouseItem) {
+        const auto req = read_move_house_item_request(body);
+        if (!req) {
+            return;
+        }
+        const world::HousingError err = m_world.housing().move_item(
+            *own, 0, req->placedId, req->posX, req->posY, req->posZ, req->rotX, req->rotY, req->rotZ, req->rotW);
+        log::write("rep: housing MoveItem (type %u, id=%u): %s", type, req->placedId, world::housing_error_text(err));
+        send_message(kTypeMoveHouseItemResult,
+                     house_item_result_body(req->target, req->entity, err == world::HousingError::none ? 0 : 1,
+                                            req->placedId));
+        return;
+    }
+
+    if (type == kTypeRemoveHouseItem) {
+        const auto req = read_remove_house_item_request(body);
+        if (!req) {
+            return;
+        }
+        const world::RemoveHouseItemResult res = m_world.housing().remove_item(*own, 0, req->placedId);
+        log::write("rep: housing RemoveItem (type %u, id=%u): %s (trophies=%zu)", type, req->placedId,
+                   world::housing_error_text(res.error), res.activeTrophyBuffCount);
+        send_message(kTypeRemoveHouseItemResult,
+                     house_item_result_body(req->target, req->entity, res.ok() ? 0 : 1, req->placedId));
+        return;
+    }
+
+    if (type == kTypeRemoveAllFurniture) {
+        const auto hdr = read_housing_header(body);
+        if (!hdr) {
+            return;
+        }
+        const world::HousingError err = m_world.housing().remove_all_furniture(*own, 0);
+        log::write("rep: housing RemoveAllFurniture (type %u): %s", type, world::housing_error_text(err));
+        return;
+    }
+}
+
+
+void RepSession::handle_fishing_request(std::span<const std::uint8_t> body, std::uint32_t type) {
+    world::Entity* own = m_world.find(m_observer.own());
+    if (own == nullptr) {
+        return;
+    }
+
+    if (type == kTypeOpenBaitBox) {
+        const auto hdr = read_fishing_header(body);
+        if (!hdr) return;
+        const auto err = m_world.fishing().open_bait_box(*own);
+        log::write("rep: fishing OpenBaitBox (type %u): %s", type, world::fishing_error_text(err));
+        const auto* st = m_world.fishing().session(own->characterId);
+        send_message(kTypeBaitDataReceived,
+                     bait_data_received_body(hdr->target, hdr->entity, st != nullptr ? st->equippedBaitCrc : 0U));
+        return;
+    }
+
+    if (type == kTypeCloseBaitBox) {
+        const auto hdr = read_fishing_header(body);
+        if (!hdr) return;
+        m_world.fishing().close_bait_box(*own);
+        log::write("rep: fishing CloseBaitBox (type %u): ok", type);
+        return;
+    }
+
+    if (type == kTypeApplyBait) {
+        const auto req = read_apply_bait_request(body);
+        if (!req) return;
+        const auto res = m_world.fishing().apply_bait_by_crc(*own, req->baitCrc);
+        log::write("rep: fishing ApplyBait (type %u, crc=%u): %s (bait=%s)", type, req->baitCrc,
+                   world::fishing_error_text(res.error), res.baitId.c_str());
+        const auto* st = m_world.fishing().session(own->characterId);
+        send_message(kTypeBaitDataReceived,
+                     bait_data_received_body(req->target, req->entity, st != nullptr ? st->equippedBaitCrc : 0U));
+        return;
+    }
+
+    if (type == kTypeFishingStateReceived) {
+        const auto req = read_fishing_state_request(body);
+        if (!req) return;
+        world::FishingCastResult castRes;
+        world::FishingHookResult hookRes;
+        world::FishingCatchResult catchRes;
+        const auto err = m_world.fishing().handle_client_state(*own, req->fishingState, &castRes, &hookRes, &catchRes);
+        log::write("rep: fishing OnFishingStateReceived (type %u, state=%u): %s", type, req->fishingState,
+                   world::fishing_error_text(err));
+        if (err != world::FishingError::none) {
+            return;
+        }
+        const auto phase = static_cast<world::FishingPhase>(req->fishingState);
+        if (phase == world::FishingPhase::casting || phase == world::FishingPhase::waitingForBite) {
+            BobberPositionMessage msg;
+            msg.target = req->target;
+            msg.entity = req->entity;
+            msg.bobberX = castRes.bobberPosition.x;
+            msg.bobberY = castRes.bobberPosition.y;
+            msg.bobberZ = castRes.bobberPosition.z;
+            msg.waterTypeCrc = castRes.waterTypeCrc;
+            send_message(kTypeBobberPositionReceived, bobber_position_body(msg));
+        } else if (phase == world::FishingPhase::hooked && !hookRes.catchableId.empty()) {
+            FishingCatchDataMessage msg;
+            msg.target = req->target;
+            msg.entity = req->entity;
+            msg.catchableIdCrc = hookRes.catchableCrc;
+            msg.behaviorIdCrc = hookRes.behaviorCrc;
+            msg.flags = 0;
+            msg.weightLbs = hookRes.weightLbs;
+            msg.lengthIn = hookRes.lengthIn;
+            msg.extraCount = 0;
+            send_message(kTypeFishingCatchDataReceived, fishing_catch_data_body(msg));
+        } else if (phase == world::FishingPhase::caught && !catchRes.catchableId.empty()) {
+            if (catchRes.isPersonalBest) {
+                send_message(kTypeNotifyPersonalBest,
+                             notify_personal_best_body(req->target, req->entity, catchRes.catchableCrc));
+            }
+            const auto* st = m_world.fishing().session(own->characterId);
+            send_message(kTypeBaitDataReceived,
+                         bait_data_received_body(req->target, req->entity, st != nullptr ? st->equippedBaitCrc : 0U));
+        }
+        return;
+    }
 }
 
 } // namespace soulwarden::backend::server::rep

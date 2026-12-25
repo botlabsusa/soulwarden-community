@@ -5,7 +5,9 @@
 
 #include "core/logging/log.h"
 #include "middleware/steam/local_ticket.h"
+#include "server/http/admin_access.h"
 #include "server/http/routes.h"
+#include "service/guest_auth.h"
 #include "server/http/session.h"
 #include "state/character_name.h"
 #include "state/creation_data.h"
@@ -206,11 +208,40 @@ json character_json(const Services& services, const state::Character& character)
     return document;
 }
 
+bool is_guest_authorized(const Services& services,
+                         const service::HttpRequest& request,
+                         const std::string& steamId) {
+    if (services.guestAuth == nullptr || !services.guestAuth->require_guest_auth(services.store)) {
+        return true;
+    }
+    if (services.adminAccess != nullptr && services.adminAccess->steam_id(request).has_value()) {
+        return true;
+    }
+    if (!services.adminSteamId.empty() && steamId == services.adminSteamId) {
+        return true;
+    }
+    const std::string token = service::GuestAuth::extract_session_token(request);
+    if (!token.empty()) {
+        const auto session = services.guestAuth->lookup_session(token);
+        if (session.has_value() && session->steamId == steamId) {
+            return true;
+        }
+    }
+    return services.guestAuth->has_active_session_for_steam_id(steamId);
+}
+
+service::HttpResponse guest_auth_required() {
+    return json_reply(401, R"({"error":"guest_auth_required","message":"Guest authentication is required. Please sign in with the Soulwarden Guest Launcher."})");
+}
+
 /** GET /prod/game/getlogininfo: worlds, and the characters of the account of the request. */
 service::HttpResponse get_login_info(const Services& services, const RouteContext& context) {
     const auto account = request_account(services, context.request);
     if (!account) {
         return unauthorized();
+    }
+    if (!is_guest_authorized(services, context.request, account->steamId)) {
+        return guest_auth_required();
     }
     json characters = json::array();
     for (const state::Character& character : services.store.list_characters(account->personaId)) {
@@ -458,7 +489,66 @@ service::HttpResponse delete_character(const Services& services, const RouteCont
     return json_reply(200, "{}");
 }
 
+std::string trim_and_lower_host(std::string_view raw) {
+    auto is_ws = [](char c) { return static_cast<unsigned char>(c) <= 0x20U; };
+    std::size_t start = 0;
+    while (start < raw.size() && is_ws(raw[start])) {
+        ++start;
+    }
+    std::size_t end = raw.size();
+    while (end > start && is_ws(raw[end - 1])) {
+        --end;
+    }
+    std::string_view trimmed = raw.substr(start, end - start);
+    if (trimmed.empty()) {
+        return {};
+    }
+    std::string_view hostPart = trimmed;
+    if (trimmed.front() == '[') {
+        const std::size_t close = trimmed.find(']');
+        if (close == std::string_view::npos || close <= 1) {
+            return {};
+        }
+        hostPart = trimmed.substr(1, close - 1);
+    } else {
+        const std::size_t colon = trimmed.find(':');
+        if (colon != std::string_view::npos) {
+            hostPart = trimmed.substr(0, colon);
+        }
+    }
+    std::string out(hostPart);
+    for (char& ch : out) {
+        if (ch >= 'A' && ch <= 'Z') {
+            ch = static_cast<char>(ch - 'A' + 'a');
+        }
+    }
+    return out;
+}
+
+std::string resolve_rep_address(const Services& services, const service::HttpRequest& request) {
+    const std::size_t colon = services.repAddress.rfind(':');
+    if (colon == std::string::npos || colon + 1 >= services.repAddress.size()) {
+        return services.repAddress;
+    }
+    const std::string port = services.repAddress.substr(colon + 1);
+    const std::string reqHost = trim_and_lower_host(request.header("Host"));
+    if (reqHost.empty() || reqHost == "0.0.0.0") {
+        return services.repAddress;
+    }
+    for (const std::string& allowedRaw : services.allowedRepHosts) {
+        const std::string allowed = trim_and_lower_host(allowedRaw);
+        if (!allowed.empty() && allowed != "0.0.0.0" && allowed == reqHost) {
+            if (allowed.find(':') != std::string::npos) {
+                return "[" + allowed + "]:" + port;
+            }
+            return allowed + ":" + port;
+        }
+    }
+    return services.repAddress;
+}
+
 json login_token(const Services& services,
+                 const service::HttpRequest& request,
                  const state::Account& account,
                  const state::Character& character,
                  const std::string& ticketId,
@@ -474,7 +564,7 @@ json login_token(const Services& services,
         {"SteamAppId", 1063730},
         {"SteamUserId", account.steamId},
         {"ClientCapabilities", ""},
-        {"RepAddress", services.repAddress},
+        {"RepAddress", resolve_rep_address(services, request)},
         {"HostHash", ""},
         {"LocationGroupId", ""},
         {"LocationId", ""},
@@ -495,6 +585,9 @@ service::HttpResponse queue_login(const Services& services, const RouteContext& 
     if (!account) {
         return unauthorized();
     }
+    if (!is_guest_authorized(services, context.request, account->steamId)) {
+        return guest_auth_required();
+    }
     const json body = request_body(context.request);
     const std::string characterId = text_member(body, "CharacterId");
     const auto character = services.store.find_character(characterId);
@@ -514,6 +607,7 @@ service::HttpResponse queue_login(const Services& services, const RouteContext& 
              {"RefreshInterval", 5},
              {"Token",
               login_token(services,
+                          context.request,
                           *account,
                           *character,
                           state::new_uuid(),

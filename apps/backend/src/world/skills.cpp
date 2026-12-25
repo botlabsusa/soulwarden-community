@@ -368,27 +368,27 @@ ProgressError Skills::rank_into(SkillSet& skills,
     return ProgressError::none;
 }
 
-SkillResult Skills::add_experience(const std::string& characterId, std::string_view id, std::uint64_t amount) {
+SkillResult Skills::add_experience(const std::string& characterId, std::string_view id, std::uint64_t amount, bool applyTuning) {
     const std::string what = "gain of " + std::to_string(amount) + " experience of " + std::string(id);
     return change(characterId, what.c_str(), [&](SkillSet& skills, Touched& touched, SkillResult& result) {
-        return experience_into(skills, touched, result, id, amount);
+        return experience_into(skills, touched, result, id, amount, applyTuning);
     });
 }
 
-Skills::Plan Skills::plan_experience(const std::string& characterId, std::string_view id, std::uint64_t amount) {
+Skills::Plan Skills::plan_experience(const std::string& characterId, std::string_view id, std::uint64_t amount, bool applyTuning) {
     return stage(characterId, [&](SkillSet& skills, Touched& touched, SkillResult& result) {
-        return experience_into(skills, touched, result, id, amount);
+        return experience_into(skills, touched, result, id, amount, applyTuning);
     });
 }
 
-ProgressError Skills::add_experience(Plan& plan, std::string_view id, std::uint64_t amount) const {
+ProgressError Skills::add_experience(Plan& plan, std::string_view id, std::uint64_t amount, bool applyTuning) const {
     if (!plan.ok()) {
         return plan.error;
     }
     if (tables() == nullptr) {
         return ProgressError::noTables;
     }
-    return experience_into(plan.skills, plan.touched, plan.result, id, amount);
+    return experience_into(plan.skills, plan.touched, plan.result, id, amount, applyTuning);
 }
 
 Skills::Plan Skills::plan_none(const std::string& characterId) {
@@ -752,13 +752,19 @@ std::uint64_t Skills::balance(const SkillSet& skills, std::string_view id) {
 }
 
 ProgressError Skills::experience_into(SkillSet& skills, Touched& touched, SkillResult& result, std::string_view id,
-                                      std::uint64_t amount) const {
+                                      std::uint64_t amount, bool applyTuning) const {
     const gamedata::ProgressionRow* row = tables()->progression(id);
     if (row == nullptr) {
         return ProgressError::unknownProgression;
     }
     if (amount == 0 || amount > kSkillExperienceLimit) {
         return ProgressError::badAmount;
+    }
+    if (applyTuning) {
+        const float mult = row->kind == gamedata::ProgressionKind::weapon
+                               ? m_world.solo_tuning().weaponMasteryXpMultiplier
+                               : m_world.solo_tuning().tradeSkillXpMultiplier;
+        amount = scale_solo_amount(amount, mult, kSkillExperienceLimit);
     }
     const auto found = skills.progressions.find(row->wireId);
     ProgressionRank value = found == skills.progressions.end() ? ProgressionRank{} : found->second;
@@ -976,7 +982,8 @@ SkillResult Skills::reset_tree(const std::string& characterId, std::uint32_t tab
         // The cost is in the currency "Azoth", which the backend does not have.
         // A rank with no cost row has a cost that is not known: the reset is refused too.
         const std::uint32_t rank = skills.rank(table);
-        if (rank >= weapon->ranks.resetCost.size() || weapon->ranks.resetCost[rank] != 0) {
+        if (!m_world.solo_tuning().freeFastTravelAndRespec
+            && (rank >= weapon->ranks.resetCost.size() || weapon->ranks.resetCost[rank] != 0)) {
             return ProgressError::costNotPaid;
         }
         clear_tree(skills, table, touched);

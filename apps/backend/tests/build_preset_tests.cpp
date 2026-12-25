@@ -670,7 +670,7 @@ void start_check(const Options&) {
         ServerHost host;
         host.tick();
         const auto& list = host.world.presets().presets();
-        check(list.size() == 1 && list.front().preset.name == "bow-boltcaster" && !list.front().enabled
+        check(list.size() >= 2 && list.front().preset.name == "bow-boltcaster" && !list.front().enabled
                   && list.front().cause.find("item catalog") != std::string::npos,
               "with no game data the project preset is disabled: " + (list.empty() ? std::string() : list.front().cause));
         check(host.world.presets().apply(kCharacterA, "bow-boltcaster", "pve").error == world::PresetError::disabled,
@@ -704,7 +704,7 @@ void start_check(const Options&) {
 
     // The content of the project preset (project data: no game data needed).
     const std::vector<world::BuildPreset> project = world::project_presets();
-    check(project.size() == 1 && project[0].name == "bow-boltcaster" && project[0].level == 70 && project[0].variants.size() == 2
+    check(project.size() >= 2 && project[0].name == "bow-boltcaster" && project[0].level == 70 && project[0].variants.size() == 2
               && project[0].variants[0].name == "pve" && project[0].variants[1].name == "pvp",
           "the project preset bow-boltcaster: level 70, the variants pve (the first: the default) and pvp");
     const auto& attributes = project[0].attributes;

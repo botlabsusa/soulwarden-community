@@ -952,6 +952,38 @@ bool InteractionData::load(const std::string& path) {
         }
     }
     m_checkpoints = std::move(checkpoints);
+    // Phase 3B: server-spawned exit portals of the mode roots of an own level (optional; files of before have none).
+    std::vector<ModeExitPortal> exitPortals;
+    if (document.contains("exitPortals")) {
+        const json& list = document["exitPortals"];
+        if (!list.is_array()) {
+            *this = InteractionData{};
+            m_error = "the member exitPortals is not a list";
+            return false;
+        }
+        Reader reader;
+        for (const json& entry : list) {
+            ModeExitPortal portal;
+            std::uint64_t index = 0;
+            bool onInit = false;
+            const bool read = entry.is_object() && reader.text(entry, "mode", portal.mode) && reader.text(entry, "map", portal.map)
+                              && reader.text(entry, "spawner", portal.spawner) && reader.text(entry, "slice", portal.slice)
+                              && reader.unsigned_number(entry, "template", 0xFFFFFFFFULL, index)
+                              && reader.position(entry, "position", portal.position) && reader.real(entry, "yaw", portal.yaw)
+                              && (!entry.contains("onInit") || reader.flag(entry, "onInit", onInit));
+            if (!read || index >= m_templates.size() || m_templates[index].kind != InteractionKind::dungeonExit || portal.spawner.empty()) {
+                const std::string cause = reader.error.empty() ? "a template that the file does not have or is not dungeonExit, or an empty spawner"
+                                                               : reader.error;
+                *this = InteractionData{};
+                m_error = "an exit portal is not correct: " + cause;
+                return false;
+            }
+            portal.templateIndex = static_cast<std::uint32_t>(index);
+            portal.onInit = onInit;
+            exitPortals.push_back(std::move(portal));
+        }
+    }
+    m_exitPortals = std::move(exitPortals);
     return true;
 }
 

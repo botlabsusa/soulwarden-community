@@ -455,12 +455,12 @@ void older_schemas(const Options& options) {
                              && store.list_quest_undo(kCharacterA).empty() && store.list_quest_awards(kCharacterA).empty()
                              && store.list_quest_repeats(kCharacterA).empty() && store.faction(kCharacterA).faction == 0
                              && store.list_mission_offers(kCharacterA).empty() && store.list_faction_offers(kCharacterA).empty()
-                             && store.list_daily_bonuses(kCharacterA).empty() && store.list_instance_members().empty();
-        check(made && opened && schema_version(path) == 21 && kept && owned && written && oldItem && progressed && owns && claimed && bagged
+                             && store.list_daily_bonuses(kCharacterA).empty() && store.list_instance_members().empty() && store.list_shop_cooldowns(kCharacterA).empty() && store.list_houses(kCharacterA).empty() && store.list_all_house_items(kCharacterA).empty() && store.list_storage_items(kCharacterA).empty() && store.list_trading_orders(std::nullopt, kCharacterA).empty();
+        check(made && opened && schema_version(path) == 28 && kept && owned && written && oldItem && progressed && owns && claimed && bagged
                   && timed && gathered && cooled && quested && awarded && repeated && factioned && missioned && factionBoards && instanced
                   && deleted,
               "a database of schema version " + std::to_string(version)
-                  + " opens and gets version 21: its character row and its item stay (the item with no perk), its persona has an account, "
+                  + " opens and gets version 24: its character row and its item stay (the item with no perk), its persona has an account, "
                     "the tables take an item of the bag, an item of the paperdoll with its five perk places, the coin, the level with the "
                     "attribute points, the skills, an entitlement of the account, an achievement and a reward of the character, a loot "
                     "claim with a kept item (stage 3.5b.1), the part of a loot bag with a stored instance (stage 3.5b.2) and its fast end, the world time (stage 2.2), "

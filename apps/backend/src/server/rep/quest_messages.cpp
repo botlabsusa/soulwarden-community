@@ -130,4 +130,29 @@ std::optional<ObjectiveSelection> read_objective_selection(std::span<const std::
     return message;
 }
 
+std::optional<PurchaseItemRequest> read_purchase_item_request(std::span<const std::uint8_t> body) {
+    hub::Reader reader(body);
+    PurchaseItemRequest message;
+    message.target = reader.u64();
+    message.entity = reader.u64();
+    message.conversionId = reader.u32();
+    message.quantity = reader.u32();
+    if (!reader.ok() || reader.left() != 0 || message.quantity == 0 || message.quantity > 10000) {
+        return std::nullopt;
+    }
+    return message;
+}
+
+std::optional<PvpMissionSelection> read_pvp_mission_selection(std::span<const std::uint8_t> body) {
+    hub::Reader reader(body);
+    PvpMissionSelection message;
+    message.target = reader.u64();
+    message.entity = reader.u64();
+    message.index = reader.u32();
+    if (!reader.ok() || reader.left() != 0 || message.index > 99) {
+        return std::nullopt;
+    }
+    return message;
+}
+
 } // namespace soulwarden::backend::server::rep

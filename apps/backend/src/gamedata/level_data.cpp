@@ -125,6 +125,54 @@ void LevelData::load(const std::string& directory) {
     } else {
         m_encounterPart.problem = m_encounters.error();
     }
+    // Phase 4B: optional scripted expedition boss encounters (levels/LEVEL/boss-encounters.json).
+    m_bossEncounters.clear();
+    const std::filesystem::path bossesPath = folder / kBossEncountersFile;
+    if (path_exists(bossesPath)) {
+        std::ifstream bossIn(bossesPath);
+        if (bossIn.is_open()) {
+            try {
+                nlohmann::json bossDoc;
+                bossIn >> bossDoc;
+                if (bossDoc.is_object() && bossDoc.contains("bosses") && bossDoc["bosses"].is_array()) {
+                    for (const auto& entry : bossDoc["bosses"]) {
+                        if (!entry.is_object()) {
+                            continue;
+                        }
+                        LevelBossEncounter b;
+                        b.id = entry.value("id", std::string{});
+                        b.spawnId = entry.value("spawnId", std::string{});
+                        b.vitalsId = entry.value("vitalsId", std::string{});
+                        b.vitalsCrc = entry.value("vitalsCrc", 0U);
+                        b.name = entry.value("name", std::string{});
+                        b.role = entry.value("role", std::string{});
+                        b.level = entry.value("level", 35U);
+                        b.creatureType = entry.value("creatureType", std::string{});
+                        if (entry.contains("position") && entry["position"].is_array() && entry["position"].size() == 3) {
+                            b.posX = entry["position"][0].get<float>();
+                            b.posY = entry["position"][1].get<float>();
+                            b.posZ = entry["position"][2].get<float>();
+                        }
+                        b.triggerRadius = entry.value("triggerRadius", 28.0F);
+                        b.coinRewardCents = entry.value("coinRewardCents", std::uint64_t{0});
+                        b.xpReward = entry.value("xpReward", 0U);
+                        if (entry.contains("requires") && entry["requires"].is_array()) {
+                            for (const auto& req : entry["requires"]) {
+                                if (req.is_string()) {
+                                    b.requiresBosses.push_back(req.get<std::string>());
+                                }
+                            }
+                        }
+                        if (!b.id.empty() && !b.vitalsId.empty()) {
+                            m_bossEncounters.push_back(std::move(b));
+                        }
+                    }
+                }
+            } catch (const std::exception&) {
+                m_bossEncounters.clear();
+            }
+        }
+    }
 }
 
 std::unique_ptr<LevelData> LevelFolder::open(const std::string& level) const {

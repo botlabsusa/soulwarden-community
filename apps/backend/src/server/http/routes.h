@@ -75,4 +75,7 @@ inline constexpr const char* kAdminPresetCatalogRoute = "admin.catalog_presets";
  */
 void register_admin_routes(Router& router, const Services& services, const AdminAccess& access);
 
+/// Public guest auth (/v1/auth/...) and whitelisted Soulwarden client manifest/patcher (/v1/client/...).
+void register_guest_routes(Router& router, const Services& services);
+
 } // namespace soulwarden::backend::server::http

@@ -15,7 +15,20 @@
 namespace soulwarden::backend::state {
 namespace {
 
-constexpr int kSchemaVersion = 21;
+constexpr int kSchemaVersion = 28;
+
+constexpr const char* kMigration28GuestAccounts = R"sql(
+CREATE TABLE IF NOT EXISTS guest_accounts(
+    account_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    password_hash TEXT NOT NULL,
+    steam_id TEXT NOT NULL UNIQUE,
+    display_name TEXT NOT NULL DEFAULT '',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_ns INTEGER NOT NULL DEFAULT 0,
+    last_login_ns INTEGER NOT NULL DEFAULT 0
+);
+)sql";
 
 constexpr const char* kMigration1 = R"sql(
 CREATE TABLE IF NOT EXISTS backend_metadata(
@@ -474,6 +487,135 @@ CREATE TABLE IF NOT EXISTS character_instances(
 );
 )sql";
 
+/** Version 22 (Phase 3A: Faction Armory & NPC shops): per-character purchase cooldown expiry (Unix ns) by ConversionID CRC-32. */
+constexpr const char* kMigration22ShopCooldowns = R"sql(
+CREATE TABLE IF NOT EXISTS character_shop_cooldowns(
+    character_id TEXT NOT NULL,
+    conversion_crc INTEGER NOT NULL,
+    expires_ns INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(character_id, conversion_crc)
+);
+)sql";
+
+/** Version 23 (Phase 3C: Player Housing, Recall to House & Trophy Buffs): owned houses and placed furniture/trophies. */
+constexpr const char* kMigration23Housing = R"sql(
+CREATE TABLE IF NOT EXISTS character_houses(
+    house_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    character_id TEXT NOT NULL,
+    plot_id TEXT NOT NULL,
+    territory_id INTEGER NOT NULL DEFAULT 0,
+    territory_name TEXT NOT NULL DEFAULT '',
+    tier INTEGER NOT NULL DEFAULT 1,
+    pos_x REAL NOT NULL DEFAULT 0.0,
+    pos_y REAL NOT NULL DEFAULT 0.0,
+    pos_z REAL NOT NULL DEFAULT 0.0,
+    purchased_at_ns INTEGER NOT NULL DEFAULT 0,
+    upkeep_paid_until_ns INTEGER NOT NULL DEFAULT 0,
+    recall_cooldown_until_ns INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(character_id, plot_id)
+);
+CREATE TABLE IF NOT EXISTS character_house_items(
+    instance_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    character_id TEXT NOT NULL,
+    house_id INTEGER NOT NULL,
+    item_id TEXT NOT NULL,
+    pos_x REAL NOT NULL DEFAULT 0.0,
+    pos_y REAL NOT NULL DEFAULT 0.0,
+    pos_z REAL NOT NULL DEFAULT 0.0,
+    rot_x REAL NOT NULL DEFAULT 0.0,
+    rot_y REAL NOT NULL DEFAULT 0.0,
+    rot_z REAL NOT NULL DEFAULT 0.0,
+    rot_w REAL NOT NULL DEFAULT 1.0,
+    is_trophy INTEGER NOT NULL DEFAULT 0,
+    trophy_group TEXT NOT NULL DEFAULT '',
+    trophy_buff_id TEXT NOT NULL DEFAULT ''
+);
+)sql";
+
+constexpr const char* kMigration24TradingPostAndStorage = R"sql(
+CREATE TABLE IF NOT EXISTS character_storage_items (
+    storage_item_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    character_id TEXT NOT NULL,
+    settlement_id INTEGER NOT NULL,
+    item_id TEXT NOT NULL,
+    quantity INTEGER NOT NULL DEFAULT 1,
+    gear_score INTEGER NOT NULL DEFAULT 0,
+    perks TEXT NOT NULL DEFAULT '',
+    slot INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_character_storage_items_char_settlement
+    ON character_storage_items(character_id, settlement_id);
+
+CREATE TABLE IF NOT EXISTS trading_post_orders (
+    order_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    seller_character_id TEXT NOT NULL DEFAULT '',
+    is_synthetic INTEGER NOT NULL DEFAULT 0,
+    item_id TEXT NOT NULL,
+    quantity INTEGER NOT NULL DEFAULT 1,
+    unit_price_cents INTEGER NOT NULL DEFAULT 100,
+    listing_fee_cents INTEGER NOT NULL DEFAULT 0,
+    duration_days INTEGER NOT NULL DEFAULT 14,
+    created_ns INTEGER NOT NULL DEFAULT 0,
+    expires_ns INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'open',
+    settlement_id INTEGER NOT NULL DEFAULT 12
+);
+CREATE INDEX IF NOT EXISTS idx_trading_post_orders_status_item
+    ON trading_post_orders(status, item_id);
+)sql";
+
+constexpr const char* kMigration25TerritoryAndTownProjects = R"sql(
+CREATE TABLE IF NOT EXISTS settlement_stations (
+    territory_id INTEGER NOT NULL,
+    station_id TEXT NOT NULL,
+    tier INTEGER NOT NULL DEFAULT 5,
+    updated_at TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (territory_id, station_id)
+);
+
+CREATE TABLE IF NOT EXISTS settlement_lifestyle_buffs (
+    territory_id INTEGER NOT NULL,
+    buff_id TEXT NOT NULL,
+    active INTEGER NOT NULL DEFAULT 0,
+    activated_at INTEGER NOT NULL DEFAULT 0,
+    expires_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (territory_id, buff_id)
+);
+
+CREATE TABLE IF NOT EXISTS town_project_missions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    character_id TEXT NOT NULL DEFAULT '',
+    territory_id INTEGER NOT NULL,
+    template_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    category TEXT NOT NULL,
+    objective_text TEXT NOT NULL,
+    target_count INTEGER NOT NULL DEFAULT 1,
+    current_count INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'available',
+    xp_reward INTEGER NOT NULL DEFAULT 0,
+    standing_reward INTEGER NOT NULL DEFAULT 0,
+    coin_reward INTEGER NOT NULL DEFAULT 0,
+    started_at TEXT NOT NULL DEFAULT '',
+    completed_at TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_town_project_missions_char_territory_status
+    ON town_project_missions(character_id, territory_id, status);
+)sql";
+
+constexpr const char* kMigration26FishingPersonalBests = R"sql(
+CREATE TABLE IF NOT EXISTS character_fishing_records (
+    character_id TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    best_weight_grams INTEGER NOT NULL DEFAULT 0,
+    catch_count INTEGER NOT NULL DEFAULT 0,
+    last_caught_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (character_id, item_id)
+);
+CREATE INDEX IF NOT EXISTS idx_character_fishing_records_weight
+    ON character_fishing_records(best_weight_grams DESC);
+)sql";
+
 /** The tables whose rows have a character id as the owner key: the rows go with the character. */
 constexpr const char* kCharacterTables[] = {"items",        "currencies",          "character_progress", "progressions",
                                             "ability_nodes", "ability_bars",        "achievements",       "entitlement_rewards",
@@ -481,7 +623,7 @@ constexpr const char* kCharacterTables[] = {"items",        "currencies",       
                                             "craft_cooldowns", "character_quests",  "character_quest_tasks", "character_quest_pins",
                                             "character_quest_grants", "character_quest_undo", "character_quest_awards",
                                             "character_quest_repeats", "character_factions", "character_mission_offers",
-                                            "character_faction_offers", "character_daily_bonuses", "character_instances"};
+                                            "character_faction_offers", "character_daily_bonuses", "character_instances", "character_shop_cooldowns", "character_houses", "character_house_items", "character_storage_items", "town_project_missions", "character_fishing_records"};
 
 struct Statement {
     sqlite3_stmt* handle{nullptr};
@@ -814,6 +956,74 @@ bool Store::migrate() {
             return false;
         }
     }
+    if (version < 22) {
+        // Phase 3A: per-character shop purchase cooldowns.
+        if (!execute("BEGIN IMMEDIATE") || !execute(kMigration22ShopCooldowns) || !execute("PRAGMA user_version=22") || !execute("COMMIT")) {
+            (void)execute("ROLLBACK");
+            return false;
+        }
+    }
+    if (version < 23) {
+        // Phase 3C: player houses and placed furniture/trophy items.
+        if (!execute("BEGIN IMMEDIATE") || !execute(kMigration23Housing) || !execute("PRAGMA user_version=23") || !execute("COMMIT")) {
+            (void)execute("ROLLBACK");
+            return false;
+        }
+    }
+    if (version < 24) {
+        // Phase 4A: global cross-town storage shed items and solo trading post orders.
+        if (!execute("BEGIN IMMEDIATE") || !execute(kMigration24TradingPostAndStorage) || !execute("PRAGMA user_version=24") || !execute("COMMIT")) {
+            (void)execute("ROLLBACK");
+            return false;
+        }
+    }
+    if (version < 25) {
+        // Phase 4C: Territory Planning stations, 3-day Lifestyle Buffs & Town Project Board missions.
+        if (!execute("BEGIN IMMEDIATE") || !execute(kMigration25TerritoryAndTownProjects) || !execute("PRAGMA user_version=25") || !execute("COMMIT")) {
+            (void)execute("ROLLBACK");
+            return false;
+        }
+    }
+    if (version < 26) {
+        // Phase 4D: SQLite-persisted per-character fishing personal-best catch weights/records.
+        if (!execute("BEGIN IMMEDIATE") || !execute(kMigration26FishingPersonalBests) || !execute("PRAGMA user_version=26") || !execute("COMMIT")) {
+            (void)execute("ROLLBACK");
+            return false;
+        }
+    }
+    if (version < 27) {
+        // Code review High #3: preserve gear_score and perks on Trading Post orders (idempotent column checks).
+        bool hasGearScore = false;
+        bool hasPerks = false;
+        {
+            Statement info(m_database, "PRAGMA table_info(trading_post_orders)");
+            while (sqlite3_step(info.handle) == SQLITE_ROW) {
+                if (const unsigned char* col = sqlite3_column_text(info.handle, 1)) {
+                    const std::string name = reinterpret_cast<const char*>(col);
+                    if (name == "gear_score") hasGearScore = true;
+                    if (name == "perks") hasPerks = true;
+                }
+            }
+        }
+        bool ok = execute("BEGIN IMMEDIATE");
+        if (ok && !hasGearScore) {
+            ok = execute("ALTER TABLE trading_post_orders ADD COLUMN gear_score INTEGER NOT NULL DEFAULT 0;");
+        }
+        if (ok && !hasPerks) {
+            ok = execute("ALTER TABLE trading_post_orders ADD COLUMN perks TEXT NOT NULL DEFAULT '';");
+        }
+        if (!ok || !execute("PRAGMA user_version=27") || !execute("COMMIT")) {
+            (void)execute("ROLLBACK");
+            return false;
+        }
+    }
+    if (version < 28) {
+        if (!execute("BEGIN IMMEDIATE") || !execute(kMigration28GuestAccounts) || !execute("PRAGMA user_version=28")
+            || !execute("COMMIT")) {
+            (void)execute("ROLLBACK");
+            return false;
+        }
+    }
     if (version < kSchemaVersion) {
         log::write("store: database schema changed from version %d to version %d", version, kSchemaVersion);
     }
@@ -1053,6 +1263,13 @@ DeleteResult Store::delete_character(const std::string& characterId) {
         }
         const std::string sql = std::string("DELETE FROM ") + table + " WHERE character_id=?1";
         Statement statement(m_database, sql.c_str());
+        statement.bind(1, characterId);
+        if (sqlite3_step(statement.handle) != SQLITE_DONE) {
+            result = DeleteResult::failed;
+        }
+    }
+    if (result == DeleteResult::deleted) {
+        Statement statement(m_database, "DELETE FROM trading_post_orders WHERE seller_character_id=?1");
         statement.bind(1, characterId);
         if (sqlite3_step(statement.handle) != SQLITE_DONE) {
             result = DeleteResult::failed;
@@ -2527,6 +2744,1186 @@ std::string now_iso8601() {
     char text[48];
     std::snprintf(text, sizeof(text), "%s.%03dZ", date, static_cast<int>(millis));
     return text;
+}
+
+std::vector<ShopCooldownRow> Store::list_shop_cooldowns(const std::string& characterId) {
+    std::lock_guard lock(m_mutex);
+    std::vector<ShopCooldownRow> rows;
+    Statement statement(m_database,
+                        "SELECT conversion_crc, expires_ns FROM character_shop_cooldowns WHERE character_id=?1 ORDER BY conversion_crc");
+    statement.bind(1, characterId);
+    while (sqlite3_step(statement.handle) == SQLITE_ROW) {
+        ShopCooldownRow row;
+        row.conversionCrc = static_cast<std::uint32_t>(sqlite3_column_int64(statement.handle, 0));
+        row.expiresNs = static_cast<std::uint64_t>(sqlite3_column_int64(statement.handle, 1));
+        rows.push_back(row);
+    }
+    return rows;
+}
+
+bool Store::write_shop_cooldown(const std::string& characterId, const ShopCooldownRow& row) {
+    std::lock_guard lock(m_mutex);
+    if (!begin_write()) {
+        return false;
+    }
+    Statement statement(m_database, "INSERT INTO character_shop_cooldowns(character_id, conversion_crc, expires_ns) VALUES(?1, ?2, ?3) "
+                                    "ON CONFLICT(character_id, conversion_crc) DO UPDATE SET expires_ns=excluded.expires_ns");
+    statement.bind(1, characterId);
+    sqlite3_bind_int64(statement.handle, 2, static_cast<sqlite3_int64>(row.conversionCrc));
+    sqlite3_bind_int64(statement.handle, 3, static_cast<sqlite3_int64>(row.expiresNs));
+    return end_write(sqlite3_step(statement.handle) == SQLITE_DONE);
+}
+
+
+std::vector<HouseRow> Store::list_houses(const std::string& characterId) {
+    std::lock_guard lock(m_mutex);
+    std::vector<HouseRow> rows;
+    Statement st(m_database,
+                 "SELECT house_id, plot_id, territory_id, territory_name, tier, pos_x, pos_y, pos_z, "
+                 "purchased_at_ns, upkeep_paid_until_ns, recall_cooldown_until_ns "
+                 "FROM character_houses WHERE character_id=?1 ORDER BY house_id");
+    st.bind(1, characterId);
+    while (sqlite3_step(st.handle) == SQLITE_ROW) {
+        HouseRow row;
+        row.houseId = static_cast<std::uint64_t>(sqlite3_column_int64(st.handle, 0));
+        if (const unsigned char* t = sqlite3_column_text(st.handle, 1)) {
+            row.plotId = reinterpret_cast<const char*>(t);
+        }
+        row.territoryId = static_cast<std::uint32_t>(sqlite3_column_int64(st.handle, 2));
+        if (const unsigned char* t = sqlite3_column_text(st.handle, 3)) {
+            row.territoryName = reinterpret_cast<const char*>(t);
+        }
+        row.tier = static_cast<std::uint32_t>(sqlite3_column_int64(st.handle, 4));
+        row.position.x = static_cast<float>(sqlite3_column_double(st.handle, 5));
+        row.position.y = static_cast<float>(sqlite3_column_double(st.handle, 6));
+        row.position.z = static_cast<float>(sqlite3_column_double(st.handle, 7));
+        row.purchasedAtNs = static_cast<std::uint64_t>(sqlite3_column_int64(st.handle, 8));
+        row.upkeepPaidUntilNs = static_cast<std::uint64_t>(sqlite3_column_int64(st.handle, 9));
+        row.recallCooldownUntilNs = static_cast<std::uint64_t>(sqlite3_column_int64(st.handle, 10));
+        rows.push_back(std::move(row));
+    }
+    return rows;
+}
+
+bool Store::insert_house(const std::string& characterId, const HouseRow& row, std::uint64_t* outHouseId) {
+    std::lock_guard lock(m_mutex);
+    if (!begin_write()) {
+        return false;
+    }
+    Statement st(m_database,
+                 "INSERT INTO character_houses(character_id, plot_id, territory_id, territory_name, tier, "
+                 "pos_x, pos_y, pos_z, purchased_at_ns, upkeep_paid_until_ns, recall_cooldown_until_ns) "
+                 "VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)");
+    st.bind(1, characterId);
+    st.bind(2, row.plotId);
+    sqlite3_bind_int64(st.handle, 3, static_cast<sqlite3_int64>(row.territoryId));
+    st.bind(4, row.territoryName);
+    sqlite3_bind_int64(st.handle, 5, static_cast<sqlite3_int64>(row.tier));
+    sqlite3_bind_double(st.handle, 6, row.position.x);
+    sqlite3_bind_double(st.handle, 7, row.position.y);
+    sqlite3_bind_double(st.handle, 8, row.position.z);
+    sqlite3_bind_int64(st.handle, 9, static_cast<sqlite3_int64>(row.purchasedAtNs));
+    sqlite3_bind_int64(st.handle, 10, static_cast<sqlite3_int64>(row.upkeepPaidUntilNs));
+    sqlite3_bind_int64(st.handle, 11, static_cast<sqlite3_int64>(row.recallCooldownUntilNs));
+    const bool ok = sqlite3_step(st.handle) == SQLITE_DONE;
+    if (ok && outHouseId != nullptr) {
+        *outHouseId = static_cast<std::uint64_t>(sqlite3_last_insert_rowid(m_database));
+    }
+    return end_write(ok);
+}
+
+bool Store::update_house(const std::string& characterId, const HouseRow& row) {
+    std::lock_guard lock(m_mutex);
+    if (!begin_write()) {
+        return false;
+    }
+    Statement st(m_database,
+                 "UPDATE character_houses SET territory_id=?1, territory_name=?2, tier=?3, "
+                 "pos_x=?4, pos_y=?5, pos_z=?6, upkeep_paid_until_ns=?7, recall_cooldown_until_ns=?8 "
+                 "WHERE character_id=?9 AND house_id=?10");
+    sqlite3_bind_int64(st.handle, 1, static_cast<sqlite3_int64>(row.territoryId));
+    st.bind(2, row.territoryName);
+    sqlite3_bind_int64(st.handle, 3, static_cast<sqlite3_int64>(row.tier));
+    sqlite3_bind_double(st.handle, 4, row.position.x);
+    sqlite3_bind_double(st.handle, 5, row.position.y);
+    sqlite3_bind_double(st.handle, 6, row.position.z);
+    sqlite3_bind_int64(st.handle, 7, static_cast<sqlite3_int64>(row.upkeepPaidUntilNs));
+    sqlite3_bind_int64(st.handle, 8, static_cast<sqlite3_int64>(row.recallCooldownUntilNs));
+    st.bind(9, characterId);
+    sqlite3_bind_int64(st.handle, 10, static_cast<sqlite3_int64>(row.houseId));
+    return end_write(sqlite3_step(st.handle) == SQLITE_DONE);
+}
+
+bool Store::delete_house(const std::string& characterId, std::uint64_t houseId) {
+    std::lock_guard lock(m_mutex);
+    if (!begin_write()) {
+        return false;
+    }
+    bool ok = true;
+    {
+        Statement delItems(m_database, "DELETE FROM character_house_items WHERE character_id=?1 AND house_id=?2");
+        delItems.bind(1, characterId);
+        sqlite3_bind_int64(delItems.handle, 2, static_cast<sqlite3_int64>(houseId));
+        ok = sqlite3_step(delItems.handle) == SQLITE_DONE;
+    }
+    if (ok) {
+        Statement delHouse(m_database, "DELETE FROM character_houses WHERE character_id=?1 AND house_id=?2");
+        delHouse.bind(1, characterId);
+        sqlite3_bind_int64(delHouse.handle, 2, static_cast<sqlite3_int64>(houseId));
+        ok = sqlite3_step(delHouse.handle) == SQLITE_DONE;
+    }
+    return end_write(ok);
+}
+
+std::vector<HouseItemRow> Store::list_house_items(const std::string& characterId, std::uint64_t houseId) {
+    std::lock_guard lock(m_mutex);
+    std::vector<HouseItemRow> rows;
+    Statement st(m_database,
+                 "SELECT instance_id, house_id, item_id, pos_x, pos_y, pos_z, rot_x, rot_y, rot_z, rot_w, "
+                 "is_trophy, trophy_group, trophy_buff_id "
+                 "FROM character_house_items WHERE character_id=?1 AND house_id=?2 ORDER BY instance_id");
+    st.bind(1, characterId);
+    sqlite3_bind_int64(st.handle, 2, static_cast<sqlite3_int64>(houseId));
+    while (sqlite3_step(st.handle) == SQLITE_ROW) {
+        HouseItemRow row;
+        row.instanceId = static_cast<std::uint64_t>(sqlite3_column_int64(st.handle, 0));
+        row.houseId = static_cast<std::uint64_t>(sqlite3_column_int64(st.handle, 1));
+        if (const unsigned char* t = sqlite3_column_text(st.handle, 2)) {
+            row.itemId = reinterpret_cast<const char*>(t);
+        }
+        row.posX = static_cast<float>(sqlite3_column_double(st.handle, 3));
+        row.posY = static_cast<float>(sqlite3_column_double(st.handle, 4));
+        row.posZ = static_cast<float>(sqlite3_column_double(st.handle, 5));
+        row.rotX = static_cast<float>(sqlite3_column_double(st.handle, 6));
+        row.rotY = static_cast<float>(sqlite3_column_double(st.handle, 7));
+        row.rotZ = static_cast<float>(sqlite3_column_double(st.handle, 8));
+        row.rotW = static_cast<float>(sqlite3_column_double(st.handle, 9));
+        row.isTrophy = sqlite3_column_int(st.handle, 10) != 0;
+        if (const unsigned char* t = sqlite3_column_text(st.handle, 11)) {
+            row.trophyGroup = reinterpret_cast<const char*>(t);
+        }
+        if (const unsigned char* t = sqlite3_column_text(st.handle, 12)) {
+            row.trophyBuffId = reinterpret_cast<const char*>(t);
+        }
+        rows.push_back(std::move(row));
+    }
+    return rows;
+}
+
+std::vector<HouseItemRow> Store::list_all_house_items(const std::string& characterId) {
+    std::lock_guard lock(m_mutex);
+    std::vector<HouseItemRow> rows;
+    Statement st(m_database,
+                 "SELECT instance_id, house_id, item_id, pos_x, pos_y, pos_z, rot_x, rot_y, rot_z, rot_w, "
+                 "is_trophy, trophy_group, trophy_buff_id "
+                 "FROM character_house_items WHERE character_id=?1 ORDER BY instance_id");
+    st.bind(1, characterId);
+    while (sqlite3_step(st.handle) == SQLITE_ROW) {
+        HouseItemRow row;
+        row.instanceId = static_cast<std::uint64_t>(sqlite3_column_int64(st.handle, 0));
+        row.houseId = static_cast<std::uint64_t>(sqlite3_column_int64(st.handle, 1));
+        if (const unsigned char* t = sqlite3_column_text(st.handle, 2)) {
+            row.itemId = reinterpret_cast<const char*>(t);
+        }
+        row.posX = static_cast<float>(sqlite3_column_double(st.handle, 3));
+        row.posY = static_cast<float>(sqlite3_column_double(st.handle, 4));
+        row.posZ = static_cast<float>(sqlite3_column_double(st.handle, 5));
+        row.rotX = static_cast<float>(sqlite3_column_double(st.handle, 6));
+        row.rotY = static_cast<float>(sqlite3_column_double(st.handle, 7));
+        row.rotZ = static_cast<float>(sqlite3_column_double(st.handle, 8));
+        row.rotW = static_cast<float>(sqlite3_column_double(st.handle, 9));
+        row.isTrophy = sqlite3_column_int(st.handle, 10) != 0;
+        if (const unsigned char* t = sqlite3_column_text(st.handle, 11)) {
+            row.trophyGroup = reinterpret_cast<const char*>(t);
+        }
+        if (const unsigned char* t = sqlite3_column_text(st.handle, 12)) {
+            row.trophyBuffId = reinterpret_cast<const char*>(t);
+        }
+        rows.push_back(std::move(row));
+    }
+    return rows;
+}
+
+bool Store::insert_house_item(const std::string& characterId, const HouseItemRow& row, std::uint64_t* outInstanceId) {
+    std::lock_guard lock(m_mutex);
+    if (!begin_write()) {
+        return false;
+    }
+    Statement st(m_database,
+                 "INSERT INTO character_house_items(character_id, house_id, item_id, pos_x, pos_y, pos_z, "
+                 "rot_x, rot_y, rot_z, rot_w, is_trophy, trophy_group, trophy_buff_id) "
+                 "VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)");
+    st.bind(1, characterId);
+    sqlite3_bind_int64(st.handle, 2, static_cast<sqlite3_int64>(row.houseId));
+    st.bind(3, row.itemId);
+    sqlite3_bind_double(st.handle, 4, row.posX);
+    sqlite3_bind_double(st.handle, 5, row.posY);
+    sqlite3_bind_double(st.handle, 6, row.posZ);
+    sqlite3_bind_double(st.handle, 7, row.rotX);
+    sqlite3_bind_double(st.handle, 8, row.rotY);
+    sqlite3_bind_double(st.handle, 9, row.rotZ);
+    sqlite3_bind_double(st.handle, 10, row.rotW);
+    sqlite3_bind_int(st.handle, 11, row.isTrophy ? 1 : 0);
+    st.bind(12, row.trophyGroup);
+    st.bind(13, row.trophyBuffId);
+    const bool ok = sqlite3_step(st.handle) == SQLITE_DONE;
+    if (ok && outInstanceId != nullptr) {
+        *outInstanceId = static_cast<std::uint64_t>(sqlite3_last_insert_rowid(m_database));
+    }
+    return end_write(ok);
+}
+
+bool Store::update_house_item_transform(const std::string& characterId, std::uint64_t instanceId,
+                                        float posX, float posY, float posZ,
+                                        float rotX, float rotY, float rotZ, float rotW) {
+    std::lock_guard lock(m_mutex);
+    if (!begin_write()) {
+        return false;
+    }
+    Statement st(m_database,
+                 "UPDATE character_house_items SET pos_x=?1, pos_y=?2, pos_z=?3, rot_x=?4, rot_y=?5, rot_z=?6, rot_w=?7 "
+                 "WHERE character_id=?8 AND instance_id=?9");
+    sqlite3_bind_double(st.handle, 1, posX);
+    sqlite3_bind_double(st.handle, 2, posY);
+    sqlite3_bind_double(st.handle, 3, posZ);
+    sqlite3_bind_double(st.handle, 4, rotX);
+    sqlite3_bind_double(st.handle, 5, rotY);
+    sqlite3_bind_double(st.handle, 6, rotZ);
+    sqlite3_bind_double(st.handle, 7, rotW);
+    st.bind(8, characterId);
+    sqlite3_bind_int64(st.handle, 9, static_cast<sqlite3_int64>(instanceId));
+    return end_write(sqlite3_step(st.handle) == SQLITE_DONE);
+}
+
+bool Store::delete_house_item(const std::string& characterId, std::uint64_t instanceId) {
+    std::lock_guard lock(m_mutex);
+    if (!begin_write()) {
+        return false;
+    }
+    Statement st(m_database, "DELETE FROM character_house_items WHERE character_id=?1 AND instance_id=?2");
+    st.bind(1, characterId);
+    sqlite3_bind_int64(st.handle, 2, static_cast<sqlite3_int64>(instanceId));
+    return end_write(sqlite3_step(st.handle) == SQLITE_DONE);
+}
+
+bool Store::delete_all_house_items(const std::string& characterId, std::uint64_t houseId) {
+    std::lock_guard lock(m_mutex);
+    if (!begin_write()) {
+        return false;
+    }
+    Statement st(m_database, "DELETE FROM character_house_items WHERE character_id=?1 AND house_id=?2");
+    st.bind(1, characterId);
+    sqlite3_bind_int64(st.handle, 2, static_cast<sqlite3_int64>(houseId));
+    return end_write(sqlite3_step(st.handle) == SQLITE_DONE);
+}
+
+
+std::vector<StorageItemRow> Store::list_storage_items(const std::string& characterId,
+                                                      std::optional<std::uint32_t> settlementId) {
+    std::lock_guard lock(m_mutex);
+    std::vector<StorageItemRow> rows;
+    const char* sql = settlementId
+                          ? "SELECT storage_item_id, settlement_id, item_id, quantity, gear_score, perks, slot "
+                            "FROM character_storage_items WHERE character_id=?1 AND settlement_id=?2 "
+                            "ORDER BY slot ASC, storage_item_id ASC"
+                          : "SELECT storage_item_id, settlement_id, item_id, quantity, gear_score, perks, slot "
+                            "FROM character_storage_items WHERE character_id=?1 "
+                            "ORDER BY settlement_id ASC, slot ASC, storage_item_id ASC";
+    Statement st(m_database, sql);
+    st.bind(1, characterId);
+    if (settlementId) {
+        sqlite3_bind_int64(st.handle, 2, static_cast<sqlite3_int64>(*settlementId));
+    }
+    while (sqlite3_step(st.handle) == SQLITE_ROW) {
+        StorageItemRow row;
+        row.storageItemId = static_cast<std::uint64_t>(sqlite3_column_int64(st.handle, 0));
+        row.settlementId = static_cast<std::uint32_t>(sqlite3_column_int64(st.handle, 1));
+        if (const unsigned char* s = sqlite3_column_text(st.handle, 2)) {
+            row.itemId = reinterpret_cast<const char*>(s);
+        }
+        row.quantity = static_cast<std::uint32_t>(sqlite3_column_int64(st.handle, 3));
+        row.gearScore = static_cast<std::uint32_t>(sqlite3_column_int64(st.handle, 4));
+        if (const unsigned char* s = sqlite3_column_text(st.handle, 5)) {
+            row.perks = reinterpret_cast<const char*>(s);
+        }
+        row.slot = static_cast<std::uint32_t>(sqlite3_column_int64(st.handle, 6));
+        rows.push_back(std::move(row));
+    }
+    return rows;
+}
+
+std::optional<StorageItemRow> Store::find_storage_item(const std::string& characterId, std::uint64_t storageItemId) {
+    std::lock_guard lock(m_mutex);
+    Statement st(m_database,
+                 "SELECT storage_item_id, settlement_id, item_id, quantity, gear_score, perks, slot "
+                 "FROM character_storage_items WHERE character_id=?1 AND storage_item_id=?2");
+    st.bind(1, characterId);
+    sqlite3_bind_int64(st.handle, 2, static_cast<sqlite3_int64>(storageItemId));
+    if (sqlite3_step(st.handle) != SQLITE_ROW) {
+        return std::nullopt;
+    }
+    StorageItemRow row;
+    row.storageItemId = static_cast<std::uint64_t>(sqlite3_column_int64(st.handle, 0));
+    row.settlementId = static_cast<std::uint32_t>(sqlite3_column_int64(st.handle, 1));
+    if (const unsigned char* s = sqlite3_column_text(st.handle, 2)) {
+        row.itemId = reinterpret_cast<const char*>(s);
+    }
+    row.quantity = static_cast<std::uint32_t>(sqlite3_column_int64(st.handle, 3));
+    row.gearScore = static_cast<std::uint32_t>(sqlite3_column_int64(st.handle, 4));
+    if (const unsigned char* s = sqlite3_column_text(st.handle, 5)) {
+        row.perks = reinterpret_cast<const char*>(s);
+    }
+    row.slot = static_cast<std::uint32_t>(sqlite3_column_int64(st.handle, 6));
+    return row;
+}
+
+bool Store::insert_storage_item(const std::string& characterId, const StorageItemRow& row, std::uint64_t* outId) {
+    std::lock_guard lock(m_mutex);
+    if (!begin_write()) {
+        return false;
+    }
+    Statement st(m_database,
+                 "INSERT INTO character_storage_items(character_id, settlement_id, item_id, quantity, gear_score, perks, slot) "
+                 "VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)");
+    st.bind(1, characterId);
+    sqlite3_bind_int64(st.handle, 2, static_cast<sqlite3_int64>(row.settlementId));
+    st.bind(3, row.itemId);
+    sqlite3_bind_int64(st.handle, 4, static_cast<sqlite3_int64>(row.quantity));
+    sqlite3_bind_int64(st.handle, 5, static_cast<sqlite3_int64>(row.gearScore));
+    st.bind(6, row.perks);
+    sqlite3_bind_int64(st.handle, 7, static_cast<sqlite3_int64>(row.slot));
+    const bool ok = sqlite3_step(st.handle) == SQLITE_DONE;
+    if (ok && outId != nullptr) {
+        *outId = static_cast<std::uint64_t>(sqlite3_last_insert_rowid(m_database));
+    }
+    return end_write(ok);
+}
+
+bool Store::update_storage_item(const std::string& characterId, const StorageItemRow& row) {
+    std::lock_guard lock(m_mutex);
+    if (!begin_write()) {
+        return false;
+    }
+    Statement st(m_database,
+                 "UPDATE character_storage_items SET settlement_id=?1, item_id=?2, quantity=?3, gear_score=?4, perks=?5, slot=?6 "
+                 "WHERE character_id=?7 AND storage_item_id=?8");
+    sqlite3_bind_int64(st.handle, 1, static_cast<sqlite3_int64>(row.settlementId));
+    st.bind(2, row.itemId);
+    sqlite3_bind_int64(st.handle, 3, static_cast<sqlite3_int64>(row.quantity));
+    sqlite3_bind_int64(st.handle, 4, static_cast<sqlite3_int64>(row.gearScore));
+    st.bind(5, row.perks);
+    sqlite3_bind_int64(st.handle, 6, static_cast<sqlite3_int64>(row.slot));
+    st.bind(7, characterId);
+    sqlite3_bind_int64(st.handle, 8, static_cast<sqlite3_int64>(row.storageItemId));
+    return end_write(sqlite3_step(st.handle) == SQLITE_DONE);
+}
+
+bool Store::delete_storage_item(const std::string& characterId, std::uint64_t storageItemId) {
+    std::lock_guard lock(m_mutex);
+    if (!begin_write()) {
+        return false;
+    }
+    Statement st(m_database, "DELETE FROM character_storage_items WHERE character_id=?1 AND storage_item_id=?2");
+    st.bind(1, characterId);
+    sqlite3_bind_int64(st.handle, 2, static_cast<sqlite3_int64>(storageItemId));
+    return end_write(sqlite3_step(st.handle) == SQLITE_DONE);
+}
+
+std::vector<TradingPostOrderRow> Store::list_trading_orders(std::optional<std::string_view> status,
+                                                            std::optional<std::string_view> sellerCharacterId,
+                                                            std::optional<std::string_view> itemId) {
+    std::lock_guard lock(m_mutex);
+    std::string sql =
+        "SELECT order_id, seller_character_id, is_synthetic, item_id, quantity, unit_price_cents, "
+        "listing_fee_cents, duration_days, created_ns, expires_ns, status, settlement_id, gear_score, perks "
+        "FROM trading_post_orders WHERE 1=1";
+    if (status) {
+        sql += " AND status=?1";
+    }
+    if (sellerCharacterId) {
+        sql += " AND seller_character_id=?2";
+    }
+    if (itemId) {
+        sql += " AND item_id=?3";
+    }
+    sql += " ORDER BY unit_price_cents ASC, order_id ASC";
+    Statement st(m_database, sql.c_str());
+    if (status) {
+        st.bind(1, std::string(*status));
+    }
+    if (sellerCharacterId) {
+        st.bind(2, std::string(*sellerCharacterId));
+    }
+    if (itemId) {
+        st.bind(3, std::string(*itemId));
+    }
+    std::vector<TradingPostOrderRow> rows;
+    while (sqlite3_step(st.handle) == SQLITE_ROW) {
+        TradingPostOrderRow row;
+        row.orderId = static_cast<std::uint64_t>(sqlite3_column_int64(st.handle, 0));
+        if (const unsigned char* s = sqlite3_column_text(st.handle, 1)) {
+            row.sellerCharacterId = reinterpret_cast<const char*>(s);
+        }
+        row.isSynthetic = sqlite3_column_int(st.handle, 2) != 0;
+        if (const unsigned char* s = sqlite3_column_text(st.handle, 3)) {
+            row.itemId = reinterpret_cast<const char*>(s);
+        }
+        row.quantity = static_cast<std::uint32_t>(sqlite3_column_int64(st.handle, 4));
+        row.unitPriceCents = static_cast<std::uint64_t>(sqlite3_column_int64(st.handle, 5));
+        row.listingFeeCents = static_cast<std::uint64_t>(sqlite3_column_int64(st.handle, 6));
+        row.durationDays = static_cast<std::uint32_t>(sqlite3_column_int64(st.handle, 7));
+        row.createdNs = static_cast<std::uint64_t>(sqlite3_column_int64(st.handle, 8));
+        row.expiresNs = static_cast<std::uint64_t>(sqlite3_column_int64(st.handle, 9));
+        if (const unsigned char* s = sqlite3_column_text(st.handle, 10)) {
+            row.status = reinterpret_cast<const char*>(s);
+        }
+        row.settlementId = static_cast<std::uint32_t>(sqlite3_column_int64(st.handle, 11));
+        row.gearScore = static_cast<std::uint32_t>(sqlite3_column_int64(st.handle, 12));
+        if (const unsigned char* s = sqlite3_column_text(st.handle, 13)) {
+            row.perks = reinterpret_cast<const char*>(s);
+        }
+        rows.push_back(std::move(row));
+    }
+    return rows;
+}
+
+std::optional<TradingPostOrderRow> Store::find_trading_order(std::uint64_t orderId) {
+    std::lock_guard lock(m_mutex);
+    Statement st(m_database,
+                 "SELECT order_id, seller_character_id, is_synthetic, item_id, quantity, unit_price_cents, "
+                 "listing_fee_cents, duration_days, created_ns, expires_ns, status, settlement_id, gear_score, perks "
+                 "FROM trading_post_orders WHERE order_id=?1");
+    sqlite3_bind_int64(st.handle, 1, static_cast<sqlite3_int64>(orderId));
+    if (sqlite3_step(st.handle) != SQLITE_ROW) {
+        return std::nullopt;
+    }
+    TradingPostOrderRow row;
+    row.orderId = static_cast<std::uint64_t>(sqlite3_column_int64(st.handle, 0));
+    if (const unsigned char* s = sqlite3_column_text(st.handle, 1)) {
+        row.sellerCharacterId = reinterpret_cast<const char*>(s);
+    }
+    row.isSynthetic = sqlite3_column_int(st.handle, 2) != 0;
+    if (const unsigned char* s = sqlite3_column_text(st.handle, 3)) {
+        row.itemId = reinterpret_cast<const char*>(s);
+    }
+    row.quantity = static_cast<std::uint32_t>(sqlite3_column_int64(st.handle, 4));
+    row.unitPriceCents = static_cast<std::uint64_t>(sqlite3_column_int64(st.handle, 5));
+    row.listingFeeCents = static_cast<std::uint64_t>(sqlite3_column_int64(st.handle, 6));
+    row.durationDays = static_cast<std::uint32_t>(sqlite3_column_int64(st.handle, 7));
+    row.createdNs = static_cast<std::uint64_t>(sqlite3_column_int64(st.handle, 8));
+    row.expiresNs = static_cast<std::uint64_t>(sqlite3_column_int64(st.handle, 9));
+    if (const unsigned char* s = sqlite3_column_text(st.handle, 10)) {
+        row.status = reinterpret_cast<const char*>(s);
+    }
+    row.settlementId = static_cast<std::uint32_t>(sqlite3_column_int64(st.handle, 11));
+    row.gearScore = static_cast<std::uint32_t>(sqlite3_column_int64(st.handle, 12));
+    if (const unsigned char* s = sqlite3_column_text(st.handle, 13)) {
+        row.perks = reinterpret_cast<const char*>(s);
+    }
+    return row;
+}
+
+bool Store::insert_trading_order(const TradingPostOrderRow& row, std::uint64_t* outOrderId) {
+    std::lock_guard lock(m_mutex);
+    if (!begin_write()) {
+        return false;
+    }
+    Statement st(m_database,
+                 "INSERT INTO trading_post_orders(seller_character_id, is_synthetic, item_id, quantity, "
+                 "unit_price_cents, listing_fee_cents, duration_days, created_ns, expires_ns, status, settlement_id, gear_score, perks) "
+                 "VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)");
+    st.bind(1, row.sellerCharacterId);
+    sqlite3_bind_int(st.handle, 2, row.isSynthetic ? 1 : 0);
+    st.bind(3, row.itemId);
+    sqlite3_bind_int64(st.handle, 4, static_cast<sqlite3_int64>(row.quantity));
+    sqlite3_bind_int64(st.handle, 5, static_cast<sqlite3_int64>(row.unitPriceCents));
+    sqlite3_bind_int64(st.handle, 6, static_cast<sqlite3_int64>(row.listingFeeCents));
+    sqlite3_bind_int64(st.handle, 7, static_cast<sqlite3_int64>(row.durationDays));
+    sqlite3_bind_int64(st.handle, 8, static_cast<sqlite3_int64>(row.createdNs));
+    sqlite3_bind_int64(st.handle, 9, static_cast<sqlite3_int64>(row.expiresNs));
+    st.bind(10, row.status);
+    sqlite3_bind_int64(st.handle, 11, static_cast<sqlite3_int64>(row.settlementId));
+    sqlite3_bind_int64(st.handle, 12, static_cast<sqlite3_int64>(row.gearScore));
+    st.bind(13, row.perks);
+    const bool ok = sqlite3_step(st.handle) == SQLITE_DONE;
+    if (ok && outOrderId != nullptr) {
+        *outOrderId = static_cast<std::uint64_t>(sqlite3_last_insert_rowid(m_database));
+    }
+    return end_write(ok);
+}
+
+bool Store::update_trading_order(const TradingPostOrderRow& row) {
+    std::lock_guard lock(m_mutex);
+    if (!begin_write()) {
+        return false;
+    }
+    Statement st(m_database,
+                 "UPDATE trading_post_orders SET quantity=?1, unit_price_cents=?2, listing_fee_cents=?3, "
+                 "duration_days=?4, expires_ns=?5, status=?6, settlement_id=?7, gear_score=?8, perks=?9 WHERE order_id=?10");
+    sqlite3_bind_int64(st.handle, 1, static_cast<sqlite3_int64>(row.quantity));
+    sqlite3_bind_int64(st.handle, 2, static_cast<sqlite3_int64>(row.unitPriceCents));
+    sqlite3_bind_int64(st.handle, 3, static_cast<sqlite3_int64>(row.listingFeeCents));
+    sqlite3_bind_int64(st.handle, 4, static_cast<sqlite3_int64>(row.durationDays));
+    sqlite3_bind_int64(st.handle, 5, static_cast<sqlite3_int64>(row.expiresNs));
+    st.bind(6, row.status);
+    sqlite3_bind_int64(st.handle, 7, static_cast<sqlite3_int64>(row.settlementId));
+    sqlite3_bind_int64(st.handle, 8, static_cast<sqlite3_int64>(row.gearScore));
+    st.bind(9, row.perks);
+    sqlite3_bind_int64(st.handle, 10, static_cast<sqlite3_int64>(row.orderId));
+    return end_write(sqlite3_step(st.handle) == SQLITE_DONE);
+}
+
+bool Store::delete_trading_order(std::uint64_t orderId) {
+    std::lock_guard lock(m_mutex);
+    if (!begin_write()) {
+        return false;
+    }
+    Statement st(m_database, "DELETE FROM trading_post_orders WHERE order_id=?1");
+    sqlite3_bind_int64(st.handle, 1, static_cast<sqlite3_int64>(orderId));
+    return end_write(sqlite3_step(st.handle) == SQLITE_DONE);
+}
+
+
+int Store::schema_version() const {
+    return kSchemaVersion;
+}
+
+bool Store::backup_to(const std::string& destPath, std::string& error) {
+    error.clear();
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (m_database == nullptr) {
+        error = "database is not open";
+        return false;
+    }
+    if (destPath.empty()) {
+        error = "empty backup destination path";
+        return false;
+    }
+
+    sqlite3* dest = nullptr;
+    const int openRc = sqlite3_open_v2(destPath.c_str(), &dest, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr);
+    if (openRc != SQLITE_OK || dest == nullptr) {
+        error = dest != nullptr ? sqlite3_errmsg(dest) : "sqlite3_open_v2 failed";
+        if (dest != nullptr) {
+            sqlite3_close(dest);
+        }
+        std::remove(destPath.c_str());
+        return false;
+    }
+
+    sqlite3_backup* backup = sqlite3_backup_init(dest, "main", m_database, "main");
+    if (backup == nullptr) {
+        error = sqlite3_errmsg(dest);
+        sqlite3_close(dest);
+        std::remove(destPath.c_str());
+        return false;
+    }
+
+    const int stepRc = sqlite3_backup_step(backup, -1);
+    const int finishRc = sqlite3_backup_finish(backup);
+    if (stepRc != SQLITE_DONE || finishRc != SQLITE_OK) {
+        error = sqlite3_errmsg(dest);
+        sqlite3_close(dest);
+        std::remove(destPath.c_str());
+        return false;
+    }
+
+    // Verify snapshot integrity with PRAGMA integrity_check.
+    sqlite3_stmt* stmt = nullptr;
+    bool integrityOk = false;
+    if (sqlite3_prepare_v2(dest, "PRAGMA integrity_check;", -1, &stmt, nullptr) == SQLITE_OK && stmt != nullptr) {
+        if (sqlite3_step(stmt) == SQLITE_ROW) {
+            const unsigned char* txt = sqlite3_column_text(stmt, 0);
+            if (txt != nullptr && std::string(reinterpret_cast<const char*>(txt)) == "ok") {
+                integrityOk = true;
+            } else if (txt != nullptr) {
+                error = std::string("integrity_check failed: ") + reinterpret_cast<const char*>(txt);
+            }
+        }
+        sqlite3_finalize(stmt);
+    } else {
+        error = sqlite3_errmsg(dest);
+    }
+
+    sqlite3_close(dest);
+    if (!integrityOk) {
+        if (error.empty()) {
+            error = "integrity_check did not return ok";
+        }
+        std::remove(destPath.c_str());
+        return false;
+    }
+    return true;
+}
+
+std::vector<SettlementStationRow> Store::list_settlement_stations(std::optional<std::uint32_t> territoryId) {
+    std::lock_guard lock(m_mutex);
+    std::vector<SettlementStationRow> rows;
+    const char* sql = territoryId.has_value()
+        ? "SELECT territory_id, station_id, tier, updated_at FROM settlement_stations WHERE territory_id=?1 ORDER BY station_id"
+        : "SELECT territory_id, station_id, tier, updated_at FROM settlement_stations ORDER BY territory_id, station_id";
+    Statement st(m_database, sql);
+    if (!st.handle) {
+        return rows;
+    }
+    if (territoryId.has_value()) {
+        sqlite3_bind_int64(st.handle, 1, static_cast<sqlite3_int64>(*territoryId));
+    }
+    while (sqlite3_step(st.handle) == SQLITE_ROW) {
+        SettlementStationRow row;
+        row.territoryId = static_cast<std::uint32_t>(sqlite3_column_int64(st.handle, 0));
+        row.stationId = column_text(st.handle, 1);
+        row.tier = static_cast<std::uint32_t>(sqlite3_column_int64(st.handle, 2));
+        row.updatedAt = column_text(st.handle, 3);
+        rows.push_back(std::move(row));
+    }
+    return rows;
+}
+
+bool Store::upsert_settlement_station(const SettlementStationRow& row) {
+    std::lock_guard lock(m_mutex);
+    if (!begin_write()) {
+        return false;
+    }
+    Statement st(m_database,
+                 "INSERT INTO settlement_stations(territory_id, station_id, tier, updated_at) "
+                 "VALUES(?1,?2,?3,?4) "
+                 "ON CONFLICT(territory_id, station_id) DO UPDATE SET tier=excluded.tier, updated_at=excluded.updated_at");
+    if (!st.handle) {
+        return end_write(false);
+    }
+    sqlite3_bind_int64(st.handle, 1, static_cast<sqlite3_int64>(row.territoryId));
+    st.bind(2, row.stationId);
+    sqlite3_bind_int64(st.handle, 3, static_cast<sqlite3_int64>(row.tier));
+    st.bind(4, row.updatedAt);
+    return end_write(sqlite3_step(st.handle) == SQLITE_DONE);
+}
+
+std::vector<SettlementLifestyleBuffRow> Store::list_settlement_lifestyle_buffs(
+    std::optional<std::uint32_t> territoryId) {
+    std::lock_guard lock(m_mutex);
+    std::vector<SettlementLifestyleBuffRow> rows;
+    const char* sql = territoryId.has_value()
+        ? "SELECT territory_id, buff_id, active, activated_at, expires_at FROM settlement_lifestyle_buffs WHERE territory_id=?1 ORDER BY buff_id"
+        : "SELECT territory_id, buff_id, active, activated_at, expires_at FROM settlement_lifestyle_buffs ORDER BY territory_id, buff_id";
+    Statement st(m_database, sql);
+    if (!st.handle) {
+        return rows;
+    }
+    if (territoryId.has_value()) {
+        sqlite3_bind_int64(st.handle, 1, static_cast<sqlite3_int64>(*territoryId));
+    }
+    while (sqlite3_step(st.handle) == SQLITE_ROW) {
+        SettlementLifestyleBuffRow row;
+        row.territoryId = static_cast<std::uint32_t>(sqlite3_column_int64(st.handle, 0));
+        row.buffId = column_text(st.handle, 1);
+        row.active = sqlite3_column_int64(st.handle, 2) != 0;
+        row.activatedAt = static_cast<std::uint64_t>(sqlite3_column_int64(st.handle, 3));
+        row.expiresAt = static_cast<std::uint64_t>(sqlite3_column_int64(st.handle, 4));
+        rows.push_back(std::move(row));
+    }
+    return rows;
+}
+
+bool Store::upsert_settlement_lifestyle_buff(const SettlementLifestyleBuffRow& row) {
+    std::lock_guard lock(m_mutex);
+    if (!begin_write()) {
+        return false;
+    }
+    Statement st(m_database,
+                 "INSERT INTO settlement_lifestyle_buffs(territory_id, buff_id, active, activated_at, expires_at) "
+                 "VALUES(?1,?2,?3,?4,?5) "
+                 "ON CONFLICT(territory_id, buff_id) DO UPDATE SET "
+                 "active=excluded.active, activated_at=excluded.activated_at, expires_at=excluded.expires_at");
+    if (!st.handle) {
+        return end_write(false);
+    }
+    sqlite3_bind_int64(st.handle, 1, static_cast<sqlite3_int64>(row.territoryId));
+    st.bind(2, row.buffId);
+    sqlite3_bind_int64(st.handle, 3, row.active ? 1 : 0);
+    sqlite3_bind_int64(st.handle, 4, static_cast<sqlite3_int64>(row.activatedAt));
+    sqlite3_bind_int64(st.handle, 5, static_cast<sqlite3_int64>(row.expiresAt));
+    return end_write(sqlite3_step(st.handle) == SQLITE_DONE);
+}
+
+std::vector<TownProjectMissionRow> Store::list_town_project_missions(
+    std::optional<std::string_view> characterId,
+    std::optional<std::uint32_t> territoryId) {
+    std::lock_guard lock(m_mutex);
+    std::vector<TownProjectMissionRow> rows;
+    std::string sql =
+        "SELECT id, character_id, territory_id, template_id, title, category, objective_text, "
+        "target_count, current_count, status, xp_reward, standing_reward, coin_reward, started_at, completed_at "
+        "FROM town_project_missions WHERE 1=1";
+    if (characterId.has_value() && !characterId->empty()) {
+        sql += " AND (character_id=?1 OR character_id='')";
+    }
+    if (territoryId.has_value() && *territoryId != 0) {
+        sql += (characterId.has_value() && !characterId->empty()) ? " AND territory_id=?2" : " AND territory_id=?1";
+    }
+    sql += " ORDER BY id ASC";
+    Statement st(m_database, sql.c_str());
+    if (!st.handle) {
+        return rows;
+    }
+    int bindIdx = 1;
+    std::string charStr;
+    if (characterId.has_value() && !characterId->empty()) {
+        charStr = std::string(*characterId);
+        st.bind(bindIdx++, charStr);
+    }
+    if (territoryId.has_value() && *territoryId != 0) {
+        sqlite3_bind_int64(st.handle, bindIdx++, static_cast<sqlite3_int64>(*territoryId));
+    }
+    while (sqlite3_step(st.handle) == SQLITE_ROW) {
+        TownProjectMissionRow row;
+        row.id = static_cast<std::uint64_t>(sqlite3_column_int64(st.handle, 0));
+        row.characterId = column_text(st.handle, 1);
+        row.territoryId = static_cast<std::uint32_t>(sqlite3_column_int64(st.handle, 2));
+        row.templateId = column_text(st.handle, 3);
+        row.title = column_text(st.handle, 4);
+        row.category = column_text(st.handle, 5);
+        row.objectiveText = column_text(st.handle, 6);
+        row.targetCount = static_cast<std::uint32_t>(sqlite3_column_int64(st.handle, 7));
+        row.currentCount = static_cast<std::uint32_t>(sqlite3_column_int64(st.handle, 8));
+        row.status = column_text(st.handle, 9);
+        row.xpReward = static_cast<std::uint64_t>(sqlite3_column_int64(st.handle, 10));
+        row.standingReward = static_cast<std::uint64_t>(sqlite3_column_int64(st.handle, 11));
+        row.coinReward = static_cast<std::uint64_t>(sqlite3_column_int64(st.handle, 12));
+        row.startedAt = column_text(st.handle, 13);
+        row.completedAt = column_text(st.handle, 14);
+        rows.push_back(std::move(row));
+    }
+    return rows;
+}
+
+std::optional<TownProjectMissionRow> Store::find_town_project_mission(std::uint64_t missionId) {
+    std::lock_guard lock(m_mutex);
+    Statement st(m_database,
+                 "SELECT id, character_id, territory_id, template_id, title, category, objective_text, "
+                 "target_count, current_count, status, xp_reward, standing_reward, coin_reward, started_at, completed_at "
+                 "FROM town_project_missions WHERE id=?1");
+    if (!st.handle) {
+        return std::nullopt;
+    }
+    sqlite3_bind_int64(st.handle, 1, static_cast<sqlite3_int64>(missionId));
+    if (sqlite3_step(st.handle) != SQLITE_ROW) {
+        return std::nullopt;
+    }
+    TownProjectMissionRow row;
+    row.id = static_cast<std::uint64_t>(sqlite3_column_int64(st.handle, 0));
+    row.characterId = column_text(st.handle, 1);
+    row.territoryId = static_cast<std::uint32_t>(sqlite3_column_int64(st.handle, 2));
+    row.templateId = column_text(st.handle, 3);
+    row.title = column_text(st.handle, 4);
+    row.category = column_text(st.handle, 5);
+    row.objectiveText = column_text(st.handle, 6);
+    row.targetCount = static_cast<std::uint32_t>(sqlite3_column_int64(st.handle, 7));
+    row.currentCount = static_cast<std::uint32_t>(sqlite3_column_int64(st.handle, 8));
+    row.status = column_text(st.handle, 9);
+    row.xpReward = static_cast<std::uint64_t>(sqlite3_column_int64(st.handle, 10));
+    row.standingReward = static_cast<std::uint64_t>(sqlite3_column_int64(st.handle, 11));
+    row.coinReward = static_cast<std::uint64_t>(sqlite3_column_int64(st.handle, 12));
+    row.startedAt = column_text(st.handle, 13);
+    row.completedAt = column_text(st.handle, 14);
+    return row;
+}
+
+bool Store::insert_town_project_mission(const TownProjectMissionRow& row, std::uint64_t* outId) {
+    std::lock_guard lock(m_mutex);
+    if (!begin_write()) {
+        return false;
+    }
+    Statement st(m_database,
+                 "INSERT INTO town_project_missions("
+                 "character_id, territory_id, template_id, title, category, objective_text, "
+                 "target_count, current_count, status, xp_reward, standing_reward, coin_reward, started_at, completed_at) "
+                 "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)");
+    if (!st.handle) {
+        return end_write(false);
+    }
+    st.bind(1, row.characterId);
+    sqlite3_bind_int64(st.handle, 2, static_cast<sqlite3_int64>(row.territoryId));
+    st.bind(3, row.templateId);
+    st.bind(4, row.title);
+    st.bind(5, row.category);
+    st.bind(6, row.objectiveText);
+    sqlite3_bind_int64(st.handle, 7, static_cast<sqlite3_int64>(row.targetCount));
+    sqlite3_bind_int64(st.handle, 8, static_cast<sqlite3_int64>(row.currentCount));
+    st.bind(9, row.status);
+    sqlite3_bind_int64(st.handle, 10, static_cast<sqlite3_int64>(row.xpReward));
+    sqlite3_bind_int64(st.handle, 11, static_cast<sqlite3_int64>(row.standingReward));
+    sqlite3_bind_int64(st.handle, 12, static_cast<sqlite3_int64>(row.coinReward));
+    st.bind(13, row.startedAt);
+    st.bind(14, row.completedAt);
+    const bool ok = sqlite3_step(st.handle) == SQLITE_DONE;
+    if (ok && outId != nullptr) {
+        *outId = static_cast<std::uint64_t>(sqlite3_last_insert_rowid(m_database));
+    }
+    return end_write(ok);
+}
+
+bool Store::update_town_project_mission(const TownProjectMissionRow& row) {
+    std::lock_guard lock(m_mutex);
+    if (!begin_write()) {
+        return false;
+    }
+    Statement st(m_database,
+                 "UPDATE town_project_missions SET character_id=?1, current_count=?2, status=?3, "
+                 "started_at=?4, completed_at=?5 WHERE id=?6");
+    if (!st.handle) {
+        return end_write(false);
+    }
+    st.bind(1, row.characterId);
+    sqlite3_bind_int64(st.handle, 2, static_cast<sqlite3_int64>(row.currentCount));
+    st.bind(3, row.status);
+    st.bind(4, row.startedAt);
+    st.bind(5, row.completedAt);
+    sqlite3_bind_int64(st.handle, 6, static_cast<sqlite3_int64>(row.id));
+    return end_write(sqlite3_step(st.handle) == SQLITE_DONE);
+}
+
+bool Store::delete_available_town_project_missions(std::uint32_t territoryId,
+                                                   std::optional<std::string_view> characterId) {
+    std::lock_guard lock(m_mutex);
+    if (!begin_write()) {
+        return false;
+    }
+    const char* sql = characterId.has_value()
+        ? "DELETE FROM town_project_missions WHERE territory_id=?1 AND status='available' AND character_id=?2"
+        : "DELETE FROM town_project_missions WHERE territory_id=?1 AND status='available'";
+    Statement st(m_database, sql);
+    if (!st.handle) {
+        return end_write(false);
+    }
+    sqlite3_bind_int64(st.handle, 1, static_cast<sqlite3_int64>(territoryId));
+    std::string charStr;
+    if (characterId.has_value()) {
+        charStr = std::string(*characterId);
+        st.bind(2, charStr);
+    }
+    return end_write(sqlite3_step(st.handle) == SQLITE_DONE);
+}
+
+std::vector<FishingRecordRow> Store::list_fishing_records(std::optional<std::string_view> characterId) {
+    std::lock_guard lock(m_mutex);
+    std::vector<FishingRecordRow> rows;
+    if (m_database == nullptr) {
+        return rows;
+    }
+    const char* sql = characterId.has_value()
+        ? "SELECT character_id, item_id, best_weight_grams, catch_count, last_caught_at "
+          "FROM character_fishing_records WHERE character_id=?1 ORDER BY best_weight_grams DESC, item_id ASC"
+        : "SELECT character_id, item_id, best_weight_grams, catch_count, last_caught_at "
+          "FROM character_fishing_records ORDER BY best_weight_grams DESC, character_id ASC, item_id ASC";
+    Statement st(m_database, sql);
+    if (!st.handle) {
+        return rows;
+    }
+    std::string charStr;
+    if (characterId.has_value()) {
+        charStr = std::string(*characterId);
+        st.bind(1, charStr);
+    }
+    while (sqlite3_step(st.handle) == SQLITE_ROW) {
+        FishingRecordRow r;
+        const auto* c0 = reinterpret_cast<const char*>(sqlite3_column_text(st.handle, 0));
+        const auto* c1 = reinterpret_cast<const char*>(sqlite3_column_text(st.handle, 1));
+        r.characterId = c0 != nullptr ? c0 : "";
+        r.itemId = c1 != nullptr ? c1 : "";
+        r.bestWeightGrams = static_cast<std::int64_t>(sqlite3_column_int64(st.handle, 2));
+        r.catchCount = static_cast<std::uint32_t>(sqlite3_column_int64(st.handle, 3));
+        r.lastCaughtAt = static_cast<std::int64_t>(sqlite3_column_int64(st.handle, 4));
+        rows.push_back(std::move(r));
+    }
+    return rows;
+}
+
+bool Store::upsert_fishing_record(const FishingRecordRow& row) {
+    std::lock_guard lock(m_mutex);
+    if (row.characterId.empty() || row.itemId.empty()) {
+        return false;
+    }
+    if (!begin_write()) {
+        return false;
+    }
+    Statement st(m_database,
+                 "INSERT INTO character_fishing_records(character_id, item_id, best_weight_grams, catch_count, last_caught_at) "
+                 "VALUES(?1, ?2, ?3, ?4, ?5) "
+                 "ON CONFLICT(character_id, item_id) DO UPDATE SET "
+                 "best_weight_grams = MAX(character_fishing_records.best_weight_grams, excluded.best_weight_grams), "
+                 "catch_count = excluded.catch_count, "
+                 "last_caught_at = excluded.last_caught_at");
+    if (!st.handle) {
+        return end_write(false);
+    }
+    st.bind(1, row.characterId);
+    st.bind(2, row.itemId);
+    sqlite3_bind_int64(st.handle, 3, static_cast<sqlite3_int64>(row.bestWeightGrams));
+    sqlite3_bind_int64(st.handle, 4, static_cast<sqlite3_int64>(row.catchCount));
+    sqlite3_bind_int64(st.handle, 5, static_cast<sqlite3_int64>(row.lastCaughtAt));
+    return end_write(sqlite3_step(st.handle) == SQLITE_DONE);
+}
+
+std::uint64_t Store::count_fishing_records(std::optional<std::string_view> characterId) {
+    std::lock_guard lock(m_mutex);
+    if (m_database == nullptr) {
+        return 0;
+    }
+    const char* sql = characterId.has_value()
+        ? "SELECT COUNT(*) FROM character_fishing_records WHERE character_id=?1"
+        : "SELECT COUNT(*) FROM character_fishing_records";
+    Statement st(m_database, sql);
+    if (!st.handle) {
+        return 0;
+    }
+    std::string charStr;
+    if (characterId.has_value()) {
+        charStr = std::string(*characterId);
+        st.bind(1, charStr);
+    }
+    if (sqlite3_step(st.handle) == SQLITE_ROW) {
+        return static_cast<std::uint64_t>(sqlite3_column_int64(st.handle, 0));
+    }
+    return 0;
+}
+
+std::optional<std::string> Store::get_metadata(const std::string& key) {
+    std::lock_guard lock(m_mutex);
+    if (m_database == nullptr || key.empty()) {
+        return std::nullopt;
+    }
+    Statement st(m_database, "SELECT value FROM backend_metadata WHERE key=?1");
+    if (!st.handle) {
+        return std::nullopt;
+    }
+    st.bind(1, key);
+    if (sqlite3_step(st.handle) == SQLITE_ROW) {
+        return column_text(st.handle, 0);
+    }
+    return std::nullopt;
+}
+
+bool Store::set_metadata(const std::string& key, const std::string& value) {
+    std::lock_guard lock(m_mutex);
+    if (m_database == nullptr || key.empty()) {
+        return false;
+    }
+    if (!begin_write()) {
+        return false;
+    }
+    Statement st(m_database,
+                 "INSERT INTO backend_metadata(key, value) VALUES(?1, ?2) "
+                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value");
+    if (!st.handle) {
+        return end_write(false);
+    }
+    st.bind(1, key);
+    st.bind(2, value);
+    return end_write(sqlite3_step(st.handle) == SQLITE_DONE);
+}
+
+namespace {
+GuestAccountRow read_guest_row(sqlite3_stmt* st) {
+    GuestAccountRow row;
+    row.accountId = sqlite3_column_int64(st, 0);
+    row.username = column_text(st, 1);
+    row.passwordHash = column_text(st, 2);
+    row.steamId = column_text(st, 3);
+    row.displayName = column_text(st, 4);
+    row.enabled = sqlite3_column_int(st, 5) != 0;
+    row.createdNs = sqlite3_column_int64(st, 6);
+    row.lastLoginNs = sqlite3_column_int64(st, 7);
+    return row;
+}
+} // namespace
+
+std::vector<GuestAccountRow> Store::list_guest_accounts() {
+    std::lock_guard lock(m_mutex);
+    std::vector<GuestAccountRow> rows;
+    if (m_database == nullptr) {
+        return rows;
+    }
+    Statement st(m_database,
+                 "SELECT account_id, username, password_hash, steam_id, display_name, enabled, created_ns, last_login_ns "
+                 "FROM guest_accounts ORDER BY account_id ASC");
+    if (!st.handle) {
+        return rows;
+    }
+    while (sqlite3_step(st.handle) == SQLITE_ROW) {
+        rows.push_back(read_guest_row(st.handle));
+    }
+    return rows;
+}
+
+std::optional<GuestAccountRow> Store::find_guest_by_id(std::int64_t accountId) {
+    std::lock_guard lock(m_mutex);
+    if (m_database == nullptr || accountId <= 0) {
+        return std::nullopt;
+    }
+    Statement st(m_database,
+                 "SELECT account_id, username, password_hash, steam_id, display_name, enabled, created_ns, last_login_ns "
+                 "FROM guest_accounts WHERE account_id=?1");
+    if (!st.handle) {
+        return std::nullopt;
+    }
+    sqlite3_bind_int64(st.handle, 1, accountId);
+    if (sqlite3_step(st.handle) == SQLITE_ROW) {
+        return read_guest_row(st.handle);
+    }
+    return std::nullopt;
+}
+
+std::optional<GuestAccountRow> Store::find_guest_by_username(const std::string& username) {
+    std::lock_guard lock(m_mutex);
+    if (m_database == nullptr || username.empty()) {
+        return std::nullopt;
+    }
+    Statement st(m_database,
+                 "SELECT account_id, username, password_hash, steam_id, display_name, enabled, created_ns, last_login_ns "
+                 "FROM guest_accounts WHERE username=?1 COLLATE NOCASE");
+    if (!st.handle) {
+        return std::nullopt;
+    }
+    st.bind(1, username);
+    if (sqlite3_step(st.handle) == SQLITE_ROW) {
+        return read_guest_row(st.handle);
+    }
+    return std::nullopt;
+}
+
+std::optional<GuestAccountRow> Store::find_guest_by_steam_id(const std::string& steamId) {
+    std::lock_guard lock(m_mutex);
+    if (m_database == nullptr || steamId.empty()) {
+        return std::nullopt;
+    }
+    Statement st(m_database,
+                 "SELECT account_id, username, password_hash, steam_id, display_name, enabled, created_ns, last_login_ns "
+                 "FROM guest_accounts WHERE steam_id=?1");
+    if (!st.handle) {
+        return std::nullopt;
+    }
+    st.bind(1, steamId);
+    if (sqlite3_step(st.handle) == SQLITE_ROW) {
+        return read_guest_row(st.handle);
+    }
+    return std::nullopt;
+}
+
+std::optional<GuestAccountRow> Store::create_guest_account(const std::string& username,
+                                                           const std::string& passwordHash,
+                                                           const std::string& steamId,
+                                                           const std::string& displayName,
+                                                           std::int64_t createdNs,
+                                                           bool& duplicateUsername) {
+    duplicateUsername = false;
+    std::lock_guard lock(m_mutex);
+    if (m_database == nullptr || username.empty() || passwordHash.empty() || steamId.empty()) {
+        return std::nullopt;
+    }
+    if (find_guest_by_username(username).has_value()) {
+        duplicateUsername = true;
+        return std::nullopt;
+    }
+    if (!begin_write()) {
+        return std::nullopt;
+    }
+    Statement st(m_database,
+                 "INSERT INTO guest_accounts(username, password_hash, steam_id, display_name, enabled, created_ns, last_login_ns) "
+                 "VALUES(?1, ?2, ?3, ?4, 1, ?5, 0)");
+    if (!st.handle) {
+        (void)end_write(false);
+        return std::nullopt;
+    }
+    st.bind(1, username);
+    st.bind(2, passwordHash);
+    st.bind(3, steamId);
+    st.bind(4, displayName);
+    sqlite3_bind_int64(st.handle, 5, createdNs);
+    const int rc = sqlite3_step(st.handle);
+    if (rc != SQLITE_DONE) {
+        if (rc == SQLITE_CONSTRAINT || rc == SQLITE_CONSTRAINT_UNIQUE) {
+            duplicateUsername = true;
+        }
+        (void)end_write(false);
+        return std::nullopt;
+    }
+    const std::int64_t id = sqlite3_last_insert_rowid(m_database);
+    if (!end_write(true)) {
+        return std::nullopt;
+    }
+    return find_guest_by_id(id);
+}
+
+bool Store::update_guest_password(std::int64_t accountId, const std::string& passwordHash) {
+    std::lock_guard lock(m_mutex);
+    if (m_database == nullptr || accountId <= 0 || passwordHash.empty()) {
+        return false;
+    }
+    if (!begin_write()) {
+        return false;
+    }
+    Statement st(m_database, "UPDATE guest_accounts SET password_hash=?2 WHERE account_id=?1");
+    if (!st.handle) {
+        return end_write(false);
+    }
+    sqlite3_bind_int64(st.handle, 1, accountId);
+    st.bind(2, passwordHash);
+    const bool ok = sqlite3_step(st.handle) == SQLITE_DONE && sqlite3_changes(m_database) > 0;
+    return end_write(ok);
+}
+
+bool Store::update_guest_enabled(std::int64_t accountId, bool enabled) {
+    std::lock_guard lock(m_mutex);
+    if (m_database == nullptr || accountId <= 0) {
+        return false;
+    }
+    if (!begin_write()) {
+        return false;
+    }
+    Statement st(m_database, "UPDATE guest_accounts SET enabled=?2 WHERE account_id=?1");
+    if (!st.handle) {
+        return end_write(false);
+    }
+    sqlite3_bind_int64(st.handle, 1, accountId);
+    sqlite3_bind_int(st.handle, 2, enabled ? 1 : 0);
+    const bool ok = sqlite3_step(st.handle) == SQLITE_DONE && sqlite3_changes(m_database) > 0;
+    return end_write(ok);
+}
+
+bool Store::update_guest_last_login(std::int64_t accountId, std::int64_t lastLoginNs) {
+    std::lock_guard lock(m_mutex);
+    if (m_database == nullptr || accountId <= 0) {
+        return false;
+    }
+    if (!begin_write()) {
+        return false;
+    }
+    Statement st(m_database, "UPDATE guest_accounts SET last_login_ns=?2 WHERE account_id=?1");
+    if (!st.handle) {
+        return end_write(false);
+    }
+    sqlite3_bind_int64(st.handle, 1, accountId);
+    sqlite3_bind_int64(st.handle, 2, lastLoginNs);
+    const bool ok = sqlite3_step(st.handle) == SQLITE_DONE && sqlite3_changes(m_database) > 0;
+    return end_write(ok);
+}
+
+bool Store::delete_guest_account(std::int64_t accountId) {
+    std::lock_guard lock(m_mutex);
+    if (m_database == nullptr || accountId <= 0) {
+        return false;
+    }
+    if (!begin_write()) {
+        return false;
+    }
+    Statement st(m_database, "DELETE FROM guest_accounts WHERE account_id=?1");
+    if (!st.handle) {
+        return end_write(false);
+    }
+    sqlite3_bind_int64(st.handle, 1, accountId);
+    const bool ok = sqlite3_step(st.handle) == SQLITE_DONE && sqlite3_changes(m_database) > 0;
+    return end_write(ok);
 }
 
 } // namespace soulwarden::backend::state

@@ -78,7 +78,7 @@ hub::Bytes encode_attribute_state(const world::Entity& entity, View view, const 
     hub::Writer& persistent = state.field(0, kPersistentData);
     persistent.u32(attributes.unspent);
     persistent.u8(0); // ignoreBackstoryPoints: the client does not read it.
-    persistent.u8(0); // hasRespec: no reset without its cost.
+    persistent.u8(attributes.freeRespec ? 1 : 0); // hasRespec: free reset when solo tuning enables it.
     // The spent points: an entry only for an attribute with points.
     persistent.size(spentTypes);
     for (unsigned type = 0; type < world::attribute::kCount; ++type) {

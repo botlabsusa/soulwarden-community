@@ -158,6 +158,8 @@ std::vector<LootDrop> Rewards::roll(const gamedata::LootVitals& vitals, const Lo
             chance *= type->lootDrop;
         }
     }
+    const float lootMult = m_world.solo_tuning().lootDropMultiplier;
+    chance *= lootMult;
     if (!forced && !(m_world.random_unit() < chance)) {
         return drops;
     }
@@ -165,6 +167,15 @@ std::vector<LootDrop> Rewards::roll(const gamedata::LootVitals& vitals, const Lo
     ++m_counts.rolls;
     std::vector<std::uint32_t> path;
     roll_table(*vitals.table, context, Inherited{}, path, drops);
+    if (lootMult > 1.0F) {
+        if (const gamedata::ItemCatalog* catalog = m_world.options().itemCatalog) {
+            for (LootDrop& drop : drops) {
+                if (const gamedata::ItemDefinition* def = catalog->find(drop.itemId); def != nullptr && def->maxStack > 1) {
+                    drop.quantity = static_cast<std::uint32_t>(scale_solo_amount(drop.quantity, lootMult, def->maxStack));
+                }
+            }
+        }
+    }
     return drops;
 }
 
@@ -176,6 +187,16 @@ std::vector<LootDrop> Rewards::roll_root(std::uint32_t table, const LootContext&
     ++m_counts.rolls;
     std::vector<std::uint32_t> path;
     roll_table(table, context, Inherited{}, path, drops);
+    const float lootMult = m_world.solo_tuning().lootDropMultiplier;
+    if (lootMult > 1.0F) {
+        if (const gamedata::ItemCatalog* catalog = m_world.options().itemCatalog) {
+            for (LootDrop& drop : drops) {
+                if (const gamedata::ItemDefinition* def = catalog->find(drop.itemId); def != nullptr && def->maxStack > 1) {
+                    drop.quantity = static_cast<std::uint32_t>(scale_solo_amount(drop.quantity, lootMult, def->maxStack));
+                }
+            }
+        }
+    }
     return drops;
 }
 
@@ -486,7 +507,7 @@ std::vector<KillReward> Rewards::killed(Entity& creature) {
             const float chance = type != nullptr && type->coinChance > 0.0F ? type->coinChance
                                                                              : m_tables->coin_chance(vitals != nullptr ? vitals->event : "");
             if (forced || m_world.random_unit() < chance) {
-                const float coin = static_cast<float>(row.coin) * (type != nullptr ? type->coin : 1.0F) * share.coin;
+                const float coin = static_cast<float>(row.coin) * (type != nullptr ? type->coin : 1.0F) * share.coin * m_world.solo_tuning().coinMultiplier;
                 reward.coin = static_cast<std::uint64_t>(std::max(coin, 0.0F));
             }
         }

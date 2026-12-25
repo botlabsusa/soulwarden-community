@@ -8,6 +8,7 @@
 #include <nlohmann/json.hpp>
 
 #include "client/network/backend_http.h"
+#include "core/config/config.h"
 #include "core/logging/log.h"
 
 namespace soulwarden::client::toolwindow::model {
@@ -33,6 +34,21 @@ std::string g_wantedKindSearch;
 bool g_kindSearchPending = false;
 bool g_placesPending = false;
 bool g_presetsPending = false;
+bool g_tuningPending = false;
+bool g_tuningPostPending = false;
+std::string g_tuningPostBody;
+std::string g_tuningPostLabel;
+bool g_exchangePending = false;
+std::string g_exchangeCategory;
+std::string g_exchangeQuery;
+struct PendingBuy {
+    std::string character;
+    std::string itemId;
+    unsigned quantity{1};
+    std::string label;
+};
+bool g_buyPending = false;
+PendingBuy g_buy;
 struct PendingCommand {
     /** The character that the window showed when the user gave the command. */
     std::string character;
@@ -390,6 +406,143 @@ void run_presets() {
     ++g_version;
 }
 
+void parse_tuning_doc(const json& doc) {
+    const json& t = member_of(doc, "tuning");
+    if (!t.is_object()) {
+        return;
+    }
+    const auto fval = [&](const char* key, float def) -> float {
+        const json& m = member_of(t, key);
+        return m.is_number() ? m.get<float>() : def;
+    };
+    const auto bval = [&](const char* key, bool def) -> bool {
+        const json& m = member_of(t, key);
+        return m.is_boolean() ? m.get<bool>() : def;
+    };
+    g_snapshot.tuning.loaded = true;
+    g_snapshot.tuning.preset = text_of(t, "preset");
+    if (g_snapshot.tuning.preset.empty()) {
+        g_snapshot.tuning.preset = "vanilla";
+    }
+    g_snapshot.tuning.characterXp = fval("characterXpMultiplier", 1.0F);
+    g_snapshot.tuning.weaponXp = fval("weaponMasteryXpMultiplier", 1.0F);
+    g_snapshot.tuning.tradeXp = fval("tradeSkillXpMultiplier", 1.0F);
+    g_snapshot.tuning.coin = fval("coinMultiplier", 1.0F);
+    g_snapshot.tuning.loot = fval("lootDropMultiplier", 1.0F);
+    g_snapshot.tuning.eliteHp = fval("eliteBossHpMultiplier", 1.0F);
+    g_snapshot.tuning.eliteDmg = fval("eliteBossDamageMultiplier", 1.0F);
+    g_snapshot.tuning.noFactionCooldown = bval("removeFactionChangeCooldown", false);
+    g_snapshot.tuning.freeRespec = bval("freeFastTravelAndRespec", false);
+    g_snapshot.tuning.unlockAllStoreCosmetics = bval("unlockAllStoreCosmetics", false);
+}
+
+void run_tuning_get() {
+    const network::BackendReply reply = request("GET", "/admin/v1/tuning", {});
+    if (reply.status != 200) {
+        return;
+    }
+    const json doc = json::parse(reply.body, nullptr, false);
+    if (!doc.is_object()) {
+        return;
+    }
+    const Guard guard;
+    parse_tuning_doc(doc);
+    ++g_version;
+}
+
+void run_tuning_post(const std::string& body, const std::string& label) {
+    const network::BackendReply reply = request("POST", "/admin/v1/tuning", body);
+    const json doc = json::parse(reply.body, nullptr, false);
+    const Guard guard;
+    g_snapshot.busy = false;
+    if (reply.status == 200 && doc.is_object()) {
+        parse_tuning_doc(doc);
+        g_snapshot.result = label + ": applied (" + g_snapshot.tuning.preset + ")";
+        g_snapshot.resultIsError = false;
+    } else {
+        const std::string msg = text_of(doc, "message");
+        g_snapshot.result = label + ": " + (msg.empty() ? ("HTTP " + std::to_string(reply.status)) : msg);
+        g_snapshot.resultIsError = true;
+    }
+    ++g_snapshot.resultNumber;
+    ++g_version;
+}
+
+void run_exchange_catalog(const std::string& category, const std::string& query) {
+    std::string path = "/admin/v1/exchange/catalog?limit=100";
+    if (!category.empty() && category != "All") {
+        path += "&category=" + network::url_encode(category);
+    }
+    if (!query.empty()) {
+        path += "&q=" + network::url_encode(query);
+    }
+    const network::BackendReply reply = request("GET", path, {});
+    if (reply.status != 200) {
+        return;
+    }
+    const json doc = json::parse(reply.body, nullptr, false);
+    if (!doc.is_object()) {
+        return;
+    }
+    const Guard guard;
+    g_snapshot.exchangeDone = true;
+    g_snapshot.exchangeTotal = number_of(doc, "total");
+    g_snapshot.exchangeCategories.clear();
+    const json& cats = member_of(doc, "categories");
+    if (cats.is_array()) {
+        for (const json& c : cats) {
+            if (c.is_string()) {
+                g_snapshot.exchangeCategories.push_back(c.get<std::string>());
+            }
+        }
+    }
+    g_snapshot.exchangeItems.clear();
+    const json& items = member_of(doc, "items");
+    if (items.is_array()) {
+        for (const json& entry : items) {
+            ExchangeItem it;
+            it.itemId = text_of(entry, "itemId");
+            it.name = text_of(entry, "name");
+            it.category = text_of(entry, "category");
+            it.tier = number_of(entry, "tier");
+            it.maxStack = number_of(entry, "maxStack", 1);
+            const json& price = member_of(entry, "unitPriceCents");
+            it.unitPriceCents = price.is_number_unsigned() ? price.get<std::uint64_t>() : 0;
+            const json& cur = member_of(entry, "curated");
+            it.curated = cur.is_boolean() && cur.get<bool>();
+            if (!it.itemId.empty()) {
+                g_snapshot.exchangeItems.push_back(std::move(it));
+            }
+        }
+    }
+    ++g_version;
+}
+
+void run_exchange_buy(const PendingBuy& buy) {
+    const json body = {{"character", buy.character}, {"itemId", buy.itemId}, {"quantity", buy.quantity}};
+    const network::BackendReply reply = request("POST", "/admin/v1/exchange/buy", body.dump());
+    const json doc = json::parse(reply.body, nullptr, false);
+    refresh_state();
+    const Guard guard;
+    g_snapshot.busy = false;
+    if (reply.status == 200 && doc.is_object()) {
+        const json& spent = member_of(doc, "totalCostCents");
+        const std::uint64_t cents = spent.is_number_unsigned() ? spent.get<std::uint64_t>() : 0;
+        char buf[96];
+        std::snprintf(buf, sizeof(buf), "bought for %llu.%02llu coin",
+                      static_cast<unsigned long long>(cents / 100),
+                      static_cast<unsigned long long>(cents % 100));
+        g_snapshot.result = buy.label + ": " + buf;
+        g_snapshot.resultIsError = false;
+    } else {
+        const std::string msg = text_of(doc, "message");
+        g_snapshot.result = buy.label + ": " + (msg.empty() ? ("HTTP " + std::to_string(reply.status)) : msg);
+        g_snapshot.resultIsError = true;
+    }
+    ++g_snapshot.resultNumber;
+    ++g_version;
+}
+
 void run_command(const PendingCommand& command) {
     // The character is the character of the command, not the selected character of this
     // moment: a state reply for a different character can come while the command waits.
@@ -437,6 +590,15 @@ DWORD WINAPI worker(LPVOID) noexcept {
             bool hasKindSearch = false;
             bool hasPlaces = false;
             bool hasPresets = false;
+            bool hasTuning = false;
+            bool hasTuningPost = false;
+            std::string tuningPostBody;
+            std::string tuningPostLabel;
+            bool hasExchange = false;
+            std::string exchangeCat;
+            std::string exchangeQ;
+            bool hasBuy = false;
+            PendingBuy buy;
             {
                 const Guard guard;
                 hasCommand = std::exchange(g_commandPending, false);
@@ -453,6 +615,21 @@ DWORD WINAPI worker(LPVOID) noexcept {
                 }
                 hasPlaces = std::exchange(g_placesPending, false);
                 hasPresets = std::exchange(g_presetsPending, false);
+                hasTuning = std::exchange(g_tuningPending, false);
+                hasTuningPost = std::exchange(g_tuningPostPending, false);
+                if (hasTuningPost) {
+                    tuningPostBody = g_tuningPostBody;
+                    tuningPostLabel = g_tuningPostLabel;
+                }
+                hasExchange = std::exchange(g_exchangePending, false);
+                if (hasExchange) {
+                    exchangeCat = g_exchangeCategory;
+                    exchangeQ = g_exchangeQuery;
+                }
+                hasBuy = std::exchange(g_buyPending, false);
+                if (hasBuy) {
+                    buy = g_buy;
+                }
             }
             if (hasCommand) {
                 run_command(command);
@@ -468,6 +645,18 @@ DWORD WINAPI worker(LPVOID) noexcept {
             }
             if (hasPresets) {
                 run_presets();
+            }
+            if (hasTuning) {
+                run_tuning_get();
+            }
+            if (hasTuningPost) {
+                run_tuning_post(tuningPostBody, tuningPostLabel);
+            }
+            if (hasExchange) {
+                run_exchange_catalog(exchangeCat, exchangeQ);
+            }
+            if (hasBuy) {
+                run_exchange_buy(buy);
             }
             if (g_active.load() || hasCommand) {
                 refresh_state();
@@ -485,9 +674,14 @@ DWORD WINAPI worker(LPVOID) noexcept {
 
 void start() noexcept {
     char token[256]{};
-    const DWORD length = GetEnvironmentVariableA("SOULWARDEN_ADMIN_TOKEN", token, sizeof(token));
+    DWORD length = GetEnvironmentVariableA("SOULWARDEN_ADMIN_TOKEN", token, sizeof(token));
     // The token stays only in the memory of the hook: a process that the game starts does not get it.
     SetEnvironmentVariableA("SOULWARDEN_ADMIN_TOKEN", nullptr);
+    if (length == 0 && core::config::settings().adminToken[0] != '\0') {
+        std::strncpy(token, core::config::settings().adminToken, sizeof(token) - 1);
+        token[sizeof(token) - 1] = '\0';
+        length = static_cast<DWORD>(std::strlen(token));
+    }
     {
         const Guard guard;
         g_snapshot.configured = length >= kTokenMinimum && length < sizeof(token);
@@ -593,6 +787,72 @@ void command(const std::string& character,
         g_snapshot.busy = true;
         g_command = {character, name, arguments, label};
         g_commandPending = true;
+        ++g_version;
+    }
+    SetEvent(g_wake);
+}
+
+void load_tuning() noexcept {
+    {
+        const Guard guard;
+        g_tuningPending = true;
+    }
+    if (g_wake != nullptr) {
+        SetEvent(g_wake);
+    }
+}
+
+void set_tuning_preset(const std::string& preset) noexcept {
+    {
+        const Guard guard;
+        if (g_snapshot.busy || g_wake == nullptr) {
+            return;
+        }
+        g_snapshot.busy = true;
+        g_tuningPostBody = json{{"preset", preset}}.dump();
+        g_tuningPostLabel = "Solo Tuning (" + preset + ")";
+        g_tuningPostPending = true;
+        ++g_version;
+    }
+    SetEvent(g_wake);
+}
+
+void set_tuning_cosmetics(bool enabled) noexcept {
+    {
+        const Guard guard;
+        if (g_snapshot.busy || g_wake == nullptr) {
+            return;
+        }
+        g_snapshot.busy = true;
+        g_tuningPostBody = json{{"unlockAllStoreCosmetics", enabled}}.dump();
+        g_tuningPostLabel = enabled ? "Unlock All Store Cosmetics" : "Restore Vanilla Cosmetics";
+        g_tuningPostPending = true;
+        ++g_version;
+    }
+    SetEvent(g_wake);
+}
+
+void load_exchange(const std::string& category, const std::string& query) noexcept {
+    {
+        const Guard guard;
+        g_exchangeCategory = category;
+        g_exchangeQuery = query;
+        g_exchangePending = true;
+    }
+    if (g_wake != nullptr) {
+        SetEvent(g_wake);
+    }
+}
+
+void buy_exchange(const std::string& character, const std::string& itemId, unsigned quantity, const std::string& label) noexcept {
+    {
+        const Guard guard;
+        if (g_snapshot.busy || character.empty() || g_wake == nullptr) {
+            return;
+        }
+        g_snapshot.busy = true;
+        g_buy = {character, itemId, quantity, label};
+        g_buyPending = true;
         ++g_version;
     }
     SetEvent(g_wake);

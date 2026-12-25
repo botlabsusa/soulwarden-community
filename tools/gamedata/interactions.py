@@ -1696,6 +1696,7 @@ def build_document(sources: Sources, regions: list[str] | None = None, center: t
     level_roots = level_mode_roots(sources, f"coatlicue/{WORLD}") if not other_worlds else {}
     mode_objects: list[dict] = []
     checkpoints: list[dict] = []
+    exit_portals: list[dict] = []
     counts.update({"persons": 0, "personsDirect": 0, "personsUnresolved": 0, "personSlotsWithTwoIds": 0, "personsFromTemplate": 0,
                    "personsAlsoOnTrigger": 0, "personsOfLevelScripts": 0, "personSwapStateDiffers": 0, "personsObjectiveFlow": 0})
     # The asset id of each slice path (the catalog of the game): the metadata state of a fixture.
@@ -2061,6 +2062,15 @@ def build_document(sources: Sources, regions: list[str] | None = None, center: t
                 continue
             point = checkpoint_of(child_path, sources.stream(child_path) or [])
             if point is None or point["type"] != DUNGEON_RESPAWN:
+                try:
+                    child_template = load_template(child_path, child=True)
+                except Failure:
+                    child_template = None
+                if child_template is not None and kind_of(child_template.bounds) == "dungeonExit":
+                    yaw = math.degrees(math.atan2(world[4], world[0])) % 360.0
+                    exit_portals.append({"mode": root["mode"], "map": root["map"], "spawner": spawner["name"], "slice": child_path,
+                                         "template": template_entry(child_path, spawner["asset"]), "position": place,
+                                         "yaw": round(yaw, 3), "onInit": spawner["onInit"]})
                 continue
             spawner_name = checkpoint_id(checkpoints, root["mode"], root["map"], spawner["name"], identifier)
             respawn = apply(world, point["respawn"])
@@ -2440,7 +2450,8 @@ def build_document(sources: Sources, regions: list[str] | None = None, center: t
     counts["unresolvedNames"] = len(unresolved)
     counts["modeObjects"] = len(mode_objects)
     counts["checkpoints"] = len(checkpoints)
-    level_members = {"modeObjects": mode_objects, "checkpoints": checkpoints} if not other_worlds else {}
+    counts["exitPortals"] = len(exit_portals)
+    level_members = {"modeObjects": mode_objects, "checkpoints": checkpoints, "exitPortals": exit_portals} if not other_worlds else {}
     return {"format": FORMAT, "world": WORLD, "counts": counts, "excluded": dict(sorted(excluded.items())), **level_members,
             "unresolved": dict(sorted(unresolved.items())), "options": option_list, "achievements": achievement_list,
             "templates": template_list, "spawned": spawned, "fixtures": fixtures, "lootContainers": loot_containers, "objects": objects,

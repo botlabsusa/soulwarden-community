@@ -2,12 +2,20 @@
 
 #include <chrono>
 #include <string>
+#include <vector>
 
 #include "gamedata/appearance_tables.h"
 #include "state/store.h"
 #include "world/world.h"
 
+namespace soulwarden::backend::service {
+class GuestAuth;
+class PatchManifest;
+} // namespace soulwarden::backend::service
+
 namespace soulwarden::backend::server::http {
+
+class AdminAccess;
 
 /** A route waits this long for a task of the world. */
 inline constexpr std::chrono::milliseconds kWorldCallLimit{2000};
@@ -28,6 +36,16 @@ struct Services {
      * gives the world a task (World::call) and waits for the result.
      */
     world::World& world;
+    /** Allowed TLS SAN hostnames/IPs that may override the host part of repAddress from the HTTP Host header. */
+    std::vector<std::string> allowedRepHosts{};
+    /** Optional guest account/session auth service (Schema v28). */
+    service::GuestAuth* guestAuth{nullptr};
+    /** Optional admin access grant checker for gateway admin bypass when requireGuestAuth is true. */
+    const AdminAccess* adminAccess{nullptr};
+    /** Configured admin SteamID64 (SOULWARDEN_ADMIN_STEAM_ID) allowed to bypass requireGuestAuth. */
+    std::string adminSteamId{};
+    /** Optional whitelisted Soulwarden patch manifest service. */
+    service::PatchManifest* patchManifest{nullptr};
 };
 
 } // namespace soulwarden::backend::server::http

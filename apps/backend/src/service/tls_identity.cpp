@@ -1,5 +1,9 @@
 #include "service/tls_identity.h"
 
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -12,6 +16,7 @@
 #include <mbedtls/x509_crt.h>
 
 #include "core/logging/log.h"
+#include "service/network.h"
 
 namespace soulwarden::backend::service {
 namespace {
@@ -33,7 +38,34 @@ bool write_file(const std::filesystem::path& path, const std::string& content) {
     return static_cast<bool>(output);
 }
 
-bool generate(TlsIdentity& identity) {
+std::vector<std::string> normalize_sans(const std::vector<std::string>& extra) {
+    std::vector<std::string> result;
+    auto push_unique = [&](const std::string& value) {
+        if (value.empty() || value == "0.0.0.0") {
+            return;
+        }
+        if (std::find(result.begin(), result.end(), value) == result.end()) {
+            result.push_back(value);
+        }
+    };
+    push_unique("127.0.0.1");
+    push_unique("localhost");
+    for (const std::string& host : extra) {
+        push_unique(host);
+    }
+    return result;
+}
+
+std::string serialize_sans(const std::vector<std::string>& sans) {
+    std::string out;
+    for (const std::string& entry : sans) {
+        out += entry;
+        out += '\n';
+    }
+    return out;
+}
+
+bool generate(TlsIdentity& identity, const std::vector<std::string>& sans) {
     mbedtls_entropy_context entropy;
     mbedtls_ctr_drbg_context random;
     mbedtls_pk_context key;
@@ -60,6 +92,35 @@ bool generate(TlsIdentity& identity) {
              && mbedtls_x509write_crt_set_validity(&certificate, "20250101000000", "20491231235959") == 0
              && mbedtls_x509write_crt_set_basic_constraints(&certificate, 1, -1) == 0;
     }
+    if (ok && !sans.empty()) {
+        std::vector<std::array<unsigned char, 4>> ipv4Storage;
+        std::vector<std::string> dnsStorage;
+        ipv4Storage.reserve(sans.size());
+        dnsStorage.reserve(sans.size());
+        std::vector<mbedtls_x509_san_list> sanNodes(sans.size());
+        for (std::size_t i = 0; i < sans.size(); ++i) {
+            std::memset(&sanNodes[i], 0, sizeof(mbedtls_x509_san_list));
+            in_addr ipv4{};
+            if (inet_pton(AF_INET, sans[i].c_str(), &ipv4) == 1) {
+                std::array<unsigned char, 4> bytes{};
+                std::memcpy(bytes.data(), &ipv4, 4);
+                ipv4Storage.push_back(bytes);
+                sanNodes[i].node.type = MBEDTLS_X509_SAN_IP_ADDRESS;
+                sanNodes[i].node.san.unstructured_name.p = ipv4Storage.back().data();
+                sanNodes[i].node.san.unstructured_name.len = 4;
+            } else {
+                dnsStorage.push_back(sans[i]);
+                sanNodes[i].node.type = MBEDTLS_X509_SAN_DNS_NAME;
+                sanNodes[i].node.san.unstructured_name.p =
+                    reinterpret_cast<unsigned char*>(dnsStorage.back().data());
+                sanNodes[i].node.san.unstructured_name.len = dnsStorage.back().size();
+            }
+            if (i + 1 < sans.size()) {
+                sanNodes[i].next = &sanNodes[i + 1];
+            }
+        }
+        ok = mbedtls_x509write_crt_set_subject_alternative_name(&certificate, sanNodes.data()) == 0;
+    }
     if (ok) {
         ok = mbedtls_x509write_crt_pem(&certificate, buffer.data(), buffer.size(), mbedtls_ctr_drbg_random, &random) == 0;
         if (ok) {
@@ -81,27 +142,82 @@ bool generate(TlsIdentity& identity) {
 
 } // namespace
 
-bool load_or_create_identity(const std::string& directory, TlsIdentity& identity) {
+std::vector<std::string> parse_san_list(const std::string& raw) {
+    std::vector<std::string> out;
+    std::string token;
+    auto flush = [&]() {
+        std::size_t start = 0;
+        while (start < token.size() && (token[start] == ' ' || token[start] == '\t' || token[start] == '\r' || token[start] == '\n')) {
+            ++start;
+        }
+        std::size_t end = token.size();
+        while (end > start && (token[end - 1] == ' ' || token[end - 1] == '\t' || token[end - 1] == '\r' || token[end - 1] == '\n')) {
+            --end;
+        }
+        if (end > start) {
+            std::string entry = token.substr(start, end - start);
+            if (entry != "0.0.0.0" && std::find(out.begin(), out.end(), entry) == out.end()) {
+                out.push_back(std::move(entry));
+            }
+        }
+        token.clear();
+    };
+    for (char ch : raw) {
+        if (ch == ',' || ch == ';' || ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') {
+            flush();
+        } else {
+            token.push_back(ch);
+        }
+    }
+    flush();
+    return out;
+}
+
+bool load_or_create_identity(const std::string& directory,
+                             TlsIdentity& identity,
+                             const std::vector<std::string>& sanHosts) {
     const std::filesystem::path root = directory;
     const std::filesystem::path certificatePath = root / "server-cert.pem";
     const std::filesystem::path keyPath = root / "server-key.pem";
-    if (read_file(certificatePath, identity.certificatePem) && read_file(keyPath, identity.privateKeyPem)) {
+    const std::filesystem::path sansPath = root / "server-sans.txt";
+
+    const std::vector<std::string> sans = normalize_sans(sanHosts);
+    const std::string desiredSans = serialize_sans(sans);
+    const bool hasExtraSan = sans.size() > 2;
+
+    std::string existingSans;
+    const bool sansMatch = !hasExtraSan || (read_file(sansPath, existingSans) && existingSans == desiredSans);
+
+    if (sansMatch && read_file(certificatePath, identity.certificatePem) && read_file(keyPath, identity.privateKeyPem)) {
         return true;
     }
-    std::filesystem::create_directories(root);
-    if (!generate(identity)) {
-        log::write("tls: the local identity could not be made");
+
+    std::error_code error;
+    std::filesystem::create_directories(root, error);
+    if (error) {
+        log::write("tls: failed to create %s: %s", root.string().c_str(), error.message().c_str());
+        return false;
+    }
+    if (!generate(identity, sans)) {
+        log::write("tls: certificate generation failed");
         return false;
     }
     if (!write_file(certificatePath, identity.certificatePem) || !write_file(keyPath, identity.privateKeyPem)) {
-        log::write("tls: the local identity could not be saved");
+        log::write("tls: failed to write identity to %s", root.string().c_str());
         return false;
     }
-    std::error_code ignored;
+    std::error_code permError;
     std::filesystem::permissions(keyPath,
                                  std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
-                                 ignored);
-    log::write("tls: made a new local identity in %s", directory.c_str());
+                                 std::filesystem::perm_options::replace,
+                                 permError);
+    if (permError) {
+        log::write("tls: failed to set 0600 permissions on %s: %s",
+                   keyPath.string().c_str(),
+                   permError.message().c_str());
+    }
+    (void)write_file(sansPath, desiredSans);
+    log::write("tls: generated local identity in %s (%zu SAN entries)", root.string().c_str(), sans.size());
     return true;
 }
 
