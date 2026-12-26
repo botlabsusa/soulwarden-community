@@ -1,7 +1,7 @@
 SOULWARDEN GUEST LAUNCHER
 =========================
 
-Play on a private Soulwarden Solo/Co-op server (New World build 22469132).
+Play on a Soulwarden Community server for solo and small-group co-op play (New World build 22469132).
 This launcher is for friends playing as guests. It has no admin controls or server tools.
 
 

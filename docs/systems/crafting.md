@@ -1,5 +1,7 @@
 # Crafting
 
+> **Soulwarden Community status:** The notes below describe the upstream stages. Soulwarden Community adds player housing (215 settlement house plots, Recall to House, and up to 5 trophy buffs, tables `character_houses` and `character_house_items`) and a Global Storage Shed shared across 16 settlements (table `character_storage_items`, `/admin/v1/storage`). The crafting storage search still returns an empty result, and the storage shed window of the client does not show the shed. See [COMMUNITY-EDITION.md](../../COMMUNITY-EDITION.md).
+
 Read this document before a change of the crafting: the craft request of a client at a station or a camp, the recipes and the station
 rows, the plan of the materials and of the output, the craft batch and its jobs, the progress message, the empty storage search of the
 crafting screen, the station variants of decision D1, from stage 3.7b refining, the bonus items of decision D2, the trade skill

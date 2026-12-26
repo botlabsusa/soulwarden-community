@@ -1,5 +1,7 @@
 # Instances and spaces
 
+> **Soulwarden Community status:** Soulwarden Community runs three expeditions with solo entry: Amrine Excavation, Starstone Barrows (boss progression from Alectos the Relentless to Greundgul the Regent, exit portals), and The Depths. The Starstone Barrows boss data comes from `tools/gamedata/expedition_bosses.py`. See [COMMUNITY-EDITION.md](../../COMMUNITY-EDITION.md).
+
 Read this document before a change of the spaces of the world, the instances (the story instances of the quests and the expeditions),
 the move of a character between two spaces, the level change of a session in one connection, or the entrance, the membership, and the
 leave of a game mode. The wire contracts are in the protocol notes (section 4.66, section 4.67 for the entrance and the membership, and

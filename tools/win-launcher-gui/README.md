@@ -1,7 +1,7 @@
 # Soulwarden Windows 11 GUI launcher
 
 Dark, Per-Monitor-V2 DPI-aware WPF Admin & Solo launcher (`SoulwardenLauncher.exe`) for
-Soulwarden Solo Edition (New World build 22469132).
+Soulwarden Community, the community build for solo and small-group co-op play (New World build 22469132).
 
 ## Build (Windows, .NET 8+ / .NET 11 SDK)
 

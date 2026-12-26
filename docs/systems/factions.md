@@ -1,5 +1,7 @@
 # Factions
 
+> **Soulwarden Community status:** The faction shops (stage 5.1) are implemented in Soulwarden Community for the Marauder, Covenant, and Syndicate shops, with rank gates and persisted cooldowns (purchase request 3741, table `character_shop_cooldowns`). The shop data comes from `tools/gamedata/faction_shop.sh`. See [COMMUNITY-EDITION.md](../../COMMUNITY-EDITION.md).
+
 Read this document before a change of the faction of a character, of its join or change, of the reputation or the tokens of a
 faction, of a quest rule of a faction (the gates, TaskHaveLevel of a faction, TaskChooseFaction, the rank-up rows, the faction
 rewards), or of the Social state. The wire contracts are in the protocol notes (section 4.63). Stage QG7 made this system (roadmap

@@ -15,7 +15,7 @@ The tree has two independent products.
 
 The game hook replaces `steam_api64.dll`. It gives the client the Steam id and the persona
 name that the launcher supplies, sends all HTTP requests of the client to the backend, blocks
-all traffic that is not loopback, and makes the client trust the certificate of the backend.
+traffic that goes neither to loopback nor to the configured backend, and makes the client trust the certificate of the backend.
 It also draws the tool window (key F8) on the picture of the game, with Dear ImGui and the
 Direct3D 12 device of the game, and sends the commands of that window to the admin interface
 of the backend. And it makes the client send the exact position of its character in each
@@ -60,8 +60,7 @@ is in one session at most: a newer session of the character takes it, and the cl
 older session gets the message "Your account has connected from another game session". The
 delete of a character that is in the world ends its session first.
 
-The backend has an admin interface for the tool window (routes `/admin/v1` on its loopback
-listener): the state of the characters of the account of the game, an item search, the
+The backend listens on loopback by default and can bind a LAN address for LAN or Tailscale play (see "Soulwarden Community networking" below). It has an admin interface for the tool window (routes `/admin/v1`), which needs the admin token: the state of the characters of the account of the game, an item search, the
 kinds of the creatures, the travel places, and commands for the items, the coin, the level,
 the attributes, the skills, the nodes and the ability bars (`assign_node`,
 `set_ability_bar`), the cooldowns (`reset_cooldowns`), the status effects (`apply_status`,
@@ -82,6 +81,51 @@ A request needs the token that the launcher makes for each start (protocol notes
 The build has a library (`soulwarden_backend_core`), the backend program, and a test program that
 runs the game server with made-up clients and no game process.
 
+## Soulwarden Community networking
+
+Soulwarden Community can host players on the same computer, on the LAN, or over Tailscale.
+
+| Setting | CLI flag | Meaning |
+| --- | --- | --- |
+| `SOULWARDEN_BIND_HOST` | `--http-host` | IPv4 address the backend binds. Default loopback; use the LAN address or `0.0.0.0` for remote players. |
+| `SOULWARDEN_ADVERTISE_HOST` | `--advertise-host` | Host advertised as the game server address when the request does not name a configured host. |
+| `SOULWARDEN_TLS_SANS` | `--tls-san` (repeatable) | Comma-separated LAN IP, Tailscale IP, and MagicDNS names added to the TLS certificate. |
+| `SOULWARDEN_HTTP_PORT` | `--http-port` | HTTP port (default 32200 in the launchers). |
+| `SOULWARDEN_DTLS_PORT` | — | DTLS game server port (default 32210). |
+
+The login reply gives the client a `RepAddress`. When the `Host` header of the request is one
+of the configured hosts (the bind address, the advertised host, or a TLS SAN), the reply uses
+that host with the DTLS port, so a LAN client and a Tailscale client each get the address they
+reached the server by. Any other `Host` gets the advertised address.
+
+## Soulwarden Community HTTP routes
+
+The player database is SQLite schema v28. Admin routes need the admin token in the
+`X-Soulwarden-Admin` header.
+
+| Route | Access | Purpose |
+| --- | --- | --- |
+| `GET /v1/tls/ca.pem` | public | The certificate authority of the backend, used by the launchers for the status check and by the hook as the trust anchor. |
+| `POST /v1/auth/login` | public | Guest sign-in. Returns the session and the guest's assigned Steam id and display name. |
+| `GET /v1/auth/me` | guest session | The signed-in guest. |
+| `POST /v1/auth/logout` | guest session | Ends the guest session. |
+| `GET /v1/client/manifest.json` | public | SHA-256 manifest of the whitelisted Soulwarden files. |
+| `GET /v1/client/files/{name}` | public | Download of a whitelisted file (`steam_api64.dll`, `SoulwardenGuestLauncher.exe`). Never serves New World client files. |
+| `GET`/`POST /admin/v1/tuning` | admin | Read or change Solo Tuning multipliers and presets. |
+| `GET /admin/v1/exchange/catalog` | admin | Solo Exchange catalog (F8 Solo Exchange tab). |
+| `POST /admin/v1/exchange/buy` | admin | Buy from the Solo Exchange. |
+| `GET`/`POST /admin/v1/market` | admin | Solo Trading Post: browse and own orders, list, buy, cancel, seed listings, auto-buyback. |
+| `GET`/`POST /admin/v1/storage` | admin | Global Storage Shed across 16 settlements: summaries, deposit, withdraw, transfer, search. |
+| `GET`/`POST /admin/v1/housing` | admin | Houses on the 215 settlement plots, recall, trophies. |
+| `GET`/`POST /admin/v1/fishing` | admin | Fishing catalog and SQLite personal bests. |
+| `GET`/`POST /admin/v1/territory` | admin | Town Projects, station tiers, and the 12 3-day lifestyle buffs. |
+| `GET`/`POST /admin/v1/backups` | admin | List or create hot SQLite snapshots (`SOULWARDEN_BACKUP_DIR`, default `./backups`). |
+| `GET`/`POST /admin/v1/guests` | admin | Guest accounts and the `requireGuestAuth` toggle. |
+| `GET /admin/v1/catalog/presets` | admin | Build presets, including `solo-veteran`. |
+
+The upstream admin routes (`/admin/v1/state`, `/admin/v1/commands`, and the other
+`/admin/v1/catalog/*` routes) stay as described above.
+
 ## Player identity
 
 The launcher reads the Steam id and the persona name of the last Steam login from
@@ -92,8 +136,10 @@ in hexadecimal text>`) that the client sends to the backend. The backend finds t
 the Steam id, or makes one, and gives the client the characters of that account.
 
 **Authentication is a stub.** The ticket is plain local text, not a Steam credential, and the
-backend does not validate it: a local process can name any Steam id. This is acceptable only
-because the backend listens on loopback and the game has no other network.
+backend does not validate it: a process that reaches the backend can name any Steam id. This is acceptable only
+on loopback or on a LAN or Tailscale network you trust. Soulwarden Community adds optional guest accounts
+(`/v1/auth/login`, salted PBKDF2-HMAC-SHA256 password hashes). When `requireGuestAuth` is on, the login path
+refuses a client with no guest session unless the request has admin access or names the admin Steam id.
 
 | Variable | Value | Result |
 | --- | --- | --- |

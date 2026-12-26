@@ -14,7 +14,7 @@ I really hope someone starts a serious project as an open source alternative, I 
 
 # Project Soulwarden
 
-> **Soulwarden Community — Community build for community play:** This fork builds on upstream [`DevNvll/soulwarden`](https://github.com/DevNvll/soulwarden) (MIT License) and adds solo and small-group co-op local server systems, guest auth, and Windows WPF Admin and Guest Launchers. No copyrighted game assets or extracted game data are included; you extract data locally from your own legitimately owned Steam copy of New World (build `22469132`) with the scripts in `tools/gamedata/`. See [`COMMUNITY-EDITION.md`](COMMUNITY-EDITION.md) for details.
+> **Soulwarden Community — Community build for community play:** This fork builds on upstream [`DevNvll/soulwarden`](https://github.com/DevNvll/soulwarden) (MIT License) and adds solo and small-group co-op local server systems (SQLite schema v28), guest auth, the Windows WPF Admin and Guest Launchers, and the CachyOS / Linux Steam-free launcher. No copyrighted game assets or extracted game data are included; you extract data locally from your own legitimately owned Steam copy of New World (build `22469132`) with the scripts in `tools/gamedata/`. See [`COMMUNITY-EDITION.md`](COMMUNITY-EDITION.md) for details.
 
 Soulwarden runs the last retail New World: Aeternum client against a server on your own computer. No public service is involved. The game talks to a local backend and to nothing else.
 
@@ -208,6 +208,25 @@ This is an independent project with no connection to Amazon Games. The repositor
 - The haste of the bow build (stage B3). Dodge and Weave: a dodge with the bow in your hand and full stamina gives you haste (7 percent faster run and sprint) at the end of the roll, with its icon and its countdown, and no new haste while it runs; the haste ends when you take the rapier. Archer's Speed: the key of the bow (from the rapier) gives you haste and a timer icon of 10 s; no second haste while the timer runs. Speedy of the shoes and Alacrity II of the Boltcaster make each haste on you 1.62 times longer (3.24 s and 8.1 s), and Speedy gives 10 percent more base damage while you have a haste. Closing In: a hit on a creature at half health or less takes 5 percent off the cooldowns of the bow abilities. Evasive Tactics of the PvP tree: empower 15 percent for 5 s after a dodge.
 - The other rules of the bow build (stage B4). The stat lines of the jewelry count: the amulet gives +4.53 percent maximum health, the ring +9.06 percent base damage, and the earring 5 percent cooldown reduction (your maximum health with the preset is 5,330). The bonuses of the attribute thresholds count (dexterity, strength, constitution, focus), also with the bonus of a food. Long Range: +10 percent damage on a target at 10 m or more. Finishing Shot: +15 percent on a target at half health or less. Battle Precision (PvP tree) and the dexterity bonus at 150 make your debuffs and damage over time on a creature longer. Enchanted Ward and Enchanted Ward II take a part off each light or heavy attack of a creature (not off a magic attack). Refreshing and the cooldown line of the earring make the cooldowns of the bow abilities shorter: Explosive Arrow 19.7 s, the same number as its tooltip and as the countdown on the HUD. Vital Synergy gives its two statuses (with their icons) below half stamina and below half health. The potion perks: Alchemist Reprieve, The Thirst, and Divine add to the heal of a potion (1.5 times with the preset), The Thirst makes the cooldown of a potion 25 percent longer, and the Toast perks of the earring give the empower and the fortify for 8 s after a potion. Desert Sunrise (the food) makes a damage over time on you 25 percent shorter. A light arrow or a melee attack after the first part of a dodge ends the dodge at once: the haste of Dodge and Weave and the empower of Evasive Tactics come before that attack.
 
+### Soulwarden Community systems
+
+These systems are added by Soulwarden Community on top of the upstream server. The player database is SQLite schema v28.
+
+- **Solo Tuning and Solo Exchange.** `/admin/v1/tuning` sets live XP, coin, loot, gathering, and damage multipliers and presets (Vanilla 1x, Solo Balanced, Solo Relaxed, Custom). The F8 tool window has a Solo Tuning preset bar and a **Solo Exchange** tab (`/admin/v1/exchange/catalog`, `/admin/v1/exchange/buy`). The build preset `solo-veteran` gives a level 65 character.
+- **Solo Trading Post.** Orders keep the gear score and perks of the listed item, a character cannot buy its own order, and an NPC auto-buyback tick can buy listings. It is driven through the admin API (`/admin/v1/market`). The Admin launcher shows the orders and can run the auto-buyback tick. The native Trading Post window of the client is not wired to it.
+- **Global Storage Shed.** One shared storage per character across the 16 settlements, kept in SQLite, with deposit, withdraw, and transfer between settlements through `/admin/v1/storage`. The Admin launcher shows the settlement summaries. The storage shed window of the client does not show it yet.
+- **Expeditions.** Amrine Excavation, Starstone Barrows (with the bosses Alectos the Relentless and Greundgul the Regent, checkpoints, and exit portals), and The Depths. One player can enter an expedition.
+- **Player housing.** 215 settlement house plots, buying and entering a house, Recall to House, and up to 5 active trophy buffs. The client sends the housing requests, and `/admin/v1/housing` reports and manages houses.
+- **Faction shops and mission board.** Rank-gated Marauder, Covenant, and Syndicate shops (purchase request 3741) and the PvE faction mission selection (3818).
+- **Town Projects and Lifestyle Buffs.** Territory planning for 13 settlements and 10 station types, Town Project Board missions from 12 mission templates, and 12 lifestyle buffs that last 3 days, kept in SQLite and managed through `/admin/v1/territory` and the Town Projects panel of the Admin launcher.
+- **Fishing.** The cast, hook, and reel loop of the client fishing messages, with personal bests kept in SQLite (schema v26 and later). `/admin/v1/fishing` reports the fishing catalog and records.
+- **Guest accounts and client manifest.** `/v1/auth/login`, `/v1/auth/me`, and `/v1/auth/logout`, admin management at `/admin/v1/guests`, and `GET /v1/client/manifest.json` with `GET /v1/client/files/{name}`, which only serve Soulwarden's own `steam_api64.dll` and `SoulwardenGuestLauncher.exe`.
+- **Hot SQLite backups.** `/admin/v1/backups` (`SOULWARDEN_BACKUP_DIR`, default `./backups`).
+- **Launchers.**
+  - Windows Admin launcher, `tools/win-launcher-gui` (`SoulwardenLauncher.exe`): Solo Tuning, the Admin & Server Console (economy, backups, world and systems, guest accounts), and Town Projects & Lifestyle Buffs.
+  - Windows Guest launcher, `tools/win-guest-launcher` (`SoulwardenGuestLauncher.exe`): Guest Sign In, Launch Readiness with the SHA-256 Verify & Sync auto-patcher, and the First-Time Steam Depot Setup Assistant for build `22469132`.
+  - CachyOS / Linux Steam-free launcher, `tools/linux-launcher`: a GUI (`soulwarden-launcher-gui.py`) with a command-line fallback (`play-soulwarden-linux.sh`), bundled GE-Proton with `umu-launcher` or a system `proton-cachyos`, guest sign-in, and hook, certificate, and `soulwarden.ini` staging. See [`tools/linux-launcher/README-CACHYOS.txt`](tools/linux-launcher/README-CACHYOS.txt). The source folder has the launcher scripts only; the hook DLL and the Proton runtime archives are not in this repository.
+
 ## What does not work yet
 
 - Creatures do not jump, drop from an edge, climb, swim, or fly. A creature that has no way to you waits at the place nearest to you for 12 s and then goes back.
@@ -222,9 +241,9 @@ This is an independent project with no connection to Amazon Games. The repositor
 - You cannot block. The tool window heals your character.
 - Some creatures are not in the world. The client shows no body for 36 of their 553 models (for example the chameleons, the armored dragons, and the hercyne animals of Elysian Wilds), so 1,575 entries of the spawn data stay empty (1,658 before stage QG5c1). The creatures of the encounters with boss phases (for example Carmilla Bathory), of the four braziers of the crosspiece door of `99A_MSQ_10_GetCrosspiece`, and of the defense of the horn in `09A_M5_DefendSettlement` do not come yet; the wagon attack of `09A_S17_EstablishDefenses` waits for its hercyne reindeer (no body). The boss of the siphon encounter (the Scourge of the Storm) stays at its place and does not come to you (the cause is not known). A totem does not put its area effect on you and does not heal itself, and a scorpion nest makes no scorpions.
 - Crafting does not give the territory standing of a craft event. Salvage and repair come in the next parts of stage 3.7. The craft option of a camp stays hidden in the client (no camp construction yet). No house trophy gives a crafting bonus (no houses yet). Only the tool window gives Azoth. The food and its crafting bonus end at a restart of the server (the statuses are not stored). A crafted item that is not a refined material gives no bonus items.
-- Kills, gathering, and quests give experience. Fishing does not work yet (stage 3.6b), and the gathering nodes of events, some quest objects (the objects of a scripted state, the pressure plates, the teleports, the objects of a dungeon, and the objects of the encounters that the server does not run), and the nodes that need an item, a song, or a status refuse a gather. The rank of the Azoth Staff comes from the main story quests (stage QG5b): a glyph lock needs that rank. Another player does not see the gather animation of your character (only the node that goes away). Tools do not lose durability yet. To skin a body, stand at the body and look at it: a bush or another object near it can take the prompt.
+- Kills, gathering, and quests give experience. The fishing minigame of Soulwarden Community is described in "Soulwarden Community systems" above. The gathering nodes of events, some quest objects (the objects of a scripted state, the pressure plates, the teleports, the objects of a dungeon, and the objects of the encounters that the server does not run), and the nodes that need an item, a song, or a status refuse a gather. The rank of the Azoth Staff comes from the main story quests (stage QG5b): a glyph lock needs that rank. Another player does not see the gather animation of your character (only the node that goes away). Tools do not lose durability yet. To skin a body, stand at the body and look at it: a bush or another object near it can take the prompt.
 - Quests: a hand-in with a status, an entitlement, a reward box of a skin or a mount, or a territory standing outside each territory with no territory of the quest is refused, and the quest stays ready. A quest task that the game ties to a place with no shape in the data does not count yet (140 of the 653 place tags of the quests: for example the Shattered Obelisk of Everfall and the Green Defile of Brightwood, whose shape files do not agree with the other place data of the game). The timer row under a quest in the HUD shows a red 00:00:00 (the timer of the server runs). A quest with a repeat window of a season does not come again. The cinematic of the ancient statue ("Bearer of Bad Tidings") needs the sound of the game: with the sound off it shows a white screen and the quest waits. The services of a person (the inn, a shop) do not open yet; the faction board opens (stage QG6b).
-- Storage sheds, the chests with a key, a lock, a quest, or an event, shops, inns, and teleport doors do not work yet: the server refuses their use (a window of the client can open and stays empty). At a crafting station only the recipes of stages 3.7a to 3.7c are crafted. You cannot build your own camp (the camps of the world, such as the camp of the watchtower on the beach, work as stations). A lore page gives no experience yet.
+- The storage shed window of the client does not show the Global Storage Shed of Soulwarden Community: the shed is kept in SQLite and used through `/admin/v1/storage`, and the crafting storage search still gets an empty result. The chests with a key, a lock, a quest, or an event, the general shops (the faction shops work), inns, and teleport doors do not work yet: the server refuses their use (a window of the client can open and stays empty). At a crafting station only the recipes of stages 3.7a to 3.7c are crafted. You cannot build your own camp (the camps of the world, such as the camp of the watchtower on the beach, work as stations). A lore page gives no experience yet.
 - 50 persons of the game data have a variant that the tools cannot bind to a person of the data: a talk with them closes at once.
 - The weather does not change by itself: the rain and the storms of the game are at their places, and the weather of an event (a siege, a corruption breach, a boss) comes with its event, which is not there yet.
 - One player. In a development run a second character can stand in the world, and that is all.
@@ -235,11 +254,11 @@ The [roadmap](docs/ROADMAP.md) has the order of the work. Combat comes first.
 
 Two programs come out of this tree.
 
-The hook replaces `steam_api64.dll`, and the game loads it at its start. It gives the client its Steam identity, sends every HTTP request of the client to the local backend, blocks all traffic that is not loopback, and makes the client trust the certificate of the backend. It also draws the tool window, and it changes 6 bytes of client code so that the client reports the exact position of your character.
+The hook replaces `steam_api64.dll`, and the game loads it at its start. It gives the client its Steam identity, sends every HTTP request of the client to the configured backend, blocks traffic that goes neither to loopback nor to that backend, and makes the client trust the certificate of the backend. It also draws the tool window, and it changes 6 bytes of client code so that the client reports the exact position of your character.
 
-The backend is a C++ service that listens on loopback only. It answers the HTTP calls of the login path and runs the game server, which is DTLS 1.2, a datagram carrier, and state replication. One thread owns the world. Accounts, characters, items, and progress are in a SQLite file in `~/.local/share/soulwarden`.
+The backend is a C++ service that listens on loopback by default. For LAN or Tailscale play it can bind another address (`SOULWARDEN_BIND_HOST` / `--http-host`), put the LAN IP, Tailscale IP, and MagicDNS names in its TLS certificate (`SOULWARDEN_TLS_SANS` / `--tls-san`), and answer each login with the game server address that matches the `Host` the client used (dynamic `RepAddress`, limited to the configured hosts). It answers the HTTP calls of the login path and runs the game server, which is DTLS 1.2, a datagram carrier, and state replication. One thread owns the world. Accounts, characters, items, and progress are in a SQLite file in `~/.local/share/soulwarden`.
 
-The launcher starts the game in a network namespace that has loopback and no other interface. From there the game cannot reach the internet, with or without the hook.
+On Linux with Proton, the launcher starts the game in a network namespace that has loopback and no other interface. From there the game cannot reach the internet, with or without the hook. The Windows and Linux launchers of Soulwarden Community start the game directly and point it at a local, LAN, or Tailscale server.
 
 ## Run it
 
@@ -250,7 +269,7 @@ tools/build-soulwarden-game-hook.sh
 tools/build-soulwarden-backend.sh
 tools/test-soulwarden-backend.sh     # the backend tests, with no game process
 
-tools/gamedata/appearance.sh         # eighteen game data tools, one time each
+tools/gamedata/appearance.sh         # the game data tools, one time each
 tools/gamedata/slice_ids.sh
 tools/gamedata/items.sh
 tools/gamedata/progression.sh
@@ -275,6 +294,14 @@ tools/gamedata/quest-objects.sh      # the quest objects that you destroy: the c
 tools/gamedata/encounters.sh         # the encounters of the quests (stage QG5c2; with creatures.sh, interactions.sh, gathering.sh)
 tools/gamedata/conversations.sh      # the conversation data of the persons (stage 2.5c)
 tools/gamedata/navigation.sh
+tools/gamedata/missions.sh           # the mission boards
+tools/gamedata/game-modes.sh          # the game modes and expedition entrances
+tools/gamedata/level.sh DungeonAmrine               # the level of an expedition (also the Starstone Barrows and The Depths levels)
+tools/gamedata/faction_shop.sh       # the faction shops (Soulwarden Community)
+tools/gamedata/housing.sh            # the 215 settlement house plots (Soulwarden Community)
+tools/gamedata/fishing.sh            # the fishing minigame (Soulwarden Community)
+tools/gamedata/territory.sh          # town projects, stations, and lifestyle buffs (Soulwarden Community)
+python3 tools/gamedata/expedition_bosses.py         # the Starstone Barrows bosses Alectos and Greundgul (Soulwarden Community)
 
 linux-compat/run-soulwarden.sh
 ```
@@ -349,7 +376,11 @@ While the window is open, the keyboard and the pointer go to it and not to the g
 
 The launcher reads your Steam id and your persona name from `config/loginusers.vdf` of the local Steam installation. It reads no Steam credential, and it does not start or contact Steam.
 
-Authentication is a stub. The backend accepts the Steam id that the local ticket names, so any process on your computer can log in as any account. That is acceptable on loopback and would be a hole anywhere else. Do not put the backend on a network, and do not connect this build to a public game service.
+The game login itself is still a stub. The backend accepts the Steam id that the local ticket names, so any process that can reach the backend can log in as any account. That is acceptable on loopback and on a network you trust.
+
+Soulwarden Community adds optional guest accounts on top of this. Guest passwords are stored as salted PBKDF2-HMAC-SHA256 hashes, and the launchers sign in through `/v1/auth/login`. When the persisted `requireGuestAuth` toggle is on (it is off by default), the login path refuses a client that has no guest session, unless the request carries admin access or names the admin Steam id. The admin routes (`/admin/v1/*`) need the admin token in the `X-Soulwarden-Admin` header, and the guest launchers never receive that token.
+
+Only expose the backend on a LAN or Tailscale network you trust, turn on `requireGuestAuth` when guests connect, keep the admin token private, and do not connect this build to a public game service.
 
 The game log, the captures, and the database have your full Steam id. Keep them out of bug reports and out of the repository.
 

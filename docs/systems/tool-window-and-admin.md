@@ -1,5 +1,7 @@
 # The tool window and the admin interface
 
+> **Soulwarden Community status:** The F8 tool window adds a Solo Tuning preset bar and a **Solo Exchange** tab. The admin interface adds `/admin/v1/tuning`, `/admin/v1/exchange/catalog`, `/admin/v1/exchange/buy`, `/admin/v1/market`, `/admin/v1/storage`, `/admin/v1/housing`, `/admin/v1/fishing`, `/admin/v1/territory`, `/admin/v1/backups`, and `/admin/v1/guests`, and the backend adds the public routes `/v1/auth/login`, `/v1/auth/me`, `/v1/auth/logout`, `/v1/client/manifest.json`, and `/v1/client/files/{name}`. The admin interface can be reached over LAN or Tailscale when the backend binds that address, and still needs the admin token. See [Reference](../REFERENCE.md#soulwarden-community-http-routes).
+
 Read this document before a change of the tool window of the hook (key F8) or of the admin interface
 of the backend, and before a live test that uses the tool window. The wire contracts are in the
 protocol notes (section 6).

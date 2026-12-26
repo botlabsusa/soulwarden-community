@@ -12,6 +12,32 @@ The system list comes from the client, not from memory of the game:
   (type 1589) has a handler (`~/Games/soulwarden/work/research/client-messages.md`).
 - The open items of the [protocol notes](PROTOCOL_REVERSE_ENGINEERING_NOTES.md), section 5.
 
+## Soulwarden Community status
+
+The tables below are the upstream roadmap of Project Soulwarden, with the status of
+2026-10-13 and the upstream stage notes. Soulwarden Community builds on that work. This
+section gives the status of the Community systems today (SQLite schema v28). See
+[COMMUNITY-EDITION.md](../COMMUNITY-EDITION.md) for the overview.
+
+| Area | Upstream row | Status in Soulwarden Community |
+| --- | --- | --- |
+| Fishing | 3.6b | Implemented: the cast, hook, and reel loop of the client fishing messages, personal bests in SQLite (schema v26 and later), `/admin/v1/fishing`. |
+| Faction shops | 5.1 | Implemented: rank-gated Marauder, Covenant, and Syndicate shops (purchase request 3741) with persisted cooldowns. Other general shops are not implemented. |
+| Storage | 5.2 | Implemented as the Global Storage Shed: one shared storage per character across 16 settlements, in SQLite, through `/admin/v1/storage`. The storage shed window of the client does not show it, and the crafting storage search still returns an empty result. |
+| Trading post | 5.3 | Implemented as the Solo Trading Post through `/admin/v1/market`: orders keep gear score and perks, a character cannot buy its own order, synthetic listings, and an NPC auto-buyback tick. The native Trading Post window of the client is not wired to it. |
+| Territory standing and town projects | 5.4 | Territory standing is upstream work. Town Projects and Territory Planning are implemented: 13 settlements, 10 station types, 12 mission templates, and 12 lifestyle buffs of 3 days, through `/admin/v1/territory` and the Admin launcher. |
+| Housing | 5.5 | Implemented: 215 settlement house plots, buying and entering a house, Recall to House, placing, moving, and removing furniture and trophies (up to 5 active trophy buffs), and upkeep. The client sends the housing requests. |
+| Expeditions | 7.1 | Implemented for three expeditions with solo entry: Amrine Excavation, Starstone Barrows (Alectos the Relentless and Greundgul the Regent), and The Depths. Other expeditions are not part of this set. |
+| More than one player | 6.x | Small-group co-op over LAN or Tailscale is supported by the hosting changes (bind address, TLS SANs, dynamic `RepAddress`) and guest accounts. Chat, friends, groups, trade, companies, and PvP are not implemented. |
+| Solo Tuning, Solo Exchange, backups | — | Implemented: `/admin/v1/tuning`, the F8 Solo Exchange tab, and hot SQLite backups at `/admin/v1/backups`. |
+| Guest accounts and client manifest | — | Implemented: `/v1/auth/*`, `/admin/v1/guests`, `requireGuestAuth` (off by default), and the whitelisted `/v1/client/manifest.json` and `/v1/client/files/{name}`. |
+| Launchers | — | Implemented: the Windows Admin launcher, the Windows Guest launcher, and the CachyOS / Linux Steam-free launcher (`tools/linux-launcher`). |
+
+Still future work: the native client windows of the Trading Post and the storage shed,
+mounts, cosmetics,
+music, the social systems, world events, wars, and the other upstream limits listed in the
+[README](../README.md#what-does-not-work-yet).
+
 ## 1. The pattern for each system
 
 ### 1.1 Step R: research (read-only, many agents at the same time)
@@ -194,7 +220,7 @@ below is the layout after the port.
 | 3.3 | Abilities, cooldowns, status effects, perks | 1.6, 3.2 | L | verified | 3.3a, 3.3b-S1, 3.3b-S2a, 3.3b-S4, 3.3b-S3, 3.3b-S2b, 3.3b-S5, 3.3b-S6, 3.3b-M1, 3.3b-M2 done | |
 | 3.4 | Creatures: spawn, behavior, navigation | 2.4, 3.2 | XL | verified (`creatures.md`, `enemies-start-area.md`) | 3.4a done, 3.4c done, 3.4b done, 3.4d done, 3.4e done, 3.4f-A done, 3.4f-B done, 3.4f-C done, 3.4f-D done | |
 | 3.5 | Loot and rewards | 1.3, 3.4 | M | verified | 3.5a done, 3.5b.1 done, 3.5b.2 done | |
-| 3.6 | Gathering and fishing | 1.3, 1.6, 2.5 | M | verified | 3.6a done | |
+| 3.6 | Gathering and fishing | 1.3, 1.6, 2.5 | M | verified | 3.6a done; 3.6b fishing done in Soulwarden Community | |
 | 3.7 | Crafting, refining, repair, salvage | 1.3, 1.6, 2.5 | M | verified | 3.7a, 3.7b, 3.7c done | |
 | 4.1 | Objective progress, completion, rewards | 1.8, 2.5 | L | verified | | |
 | 4.2 | Conversations, lore pages, cutscenes | 2.5 | M | verified | | |
@@ -202,11 +228,11 @@ below is the layout after the port.
 | 4.4 | Achievements, titles, milestones | 2.1 | M | verified | | |
 | 4.5 | Factions | 4.1 | M | verified | | |
 | 4.6 | Events, season track, leaderboards | 4.1 | M | verified | | |
-| 5.1 | Shops and transactions | 1.3, 2.5 | M | verified | | |
-| 5.2 | Storage | 1.3, 2.7 | M | verified | | |
-| 5.3 | Trading post | 5.2 | L | verified | | |
-| 5.4 | Territory standing and town projects | 2.7, 4.1 | M | verified | | |
-| 5.5 | Housing | 5.4, 2.6 | L | verified | | |
+| 5.1 | Shops and transactions | 1.3, 2.5 | M | verified | faction shops done in Soulwarden Community | |
+| 5.2 | Storage | 1.3, 2.7 | M | verified | Global Storage Shed done in Soulwarden Community (admin API) | |
+| 5.3 | Trading post | 5.2 | L | verified | Solo Trading Post done in Soulwarden Community (admin API) | |
+| 5.4 | Territory standing and town projects | 2.7, 4.1 | M | verified | town projects and lifestyle buffs done in Soulwarden Community | |
+| 5.5 | Housing | 5.4, 2.6 | L | verified | 215 plots, recall, and trophies done in Soulwarden Community | |
 | 5.6 | Cosmetics: transmog, skins, dyes, emotes | 1.4 | M | verified | | |
 | 5.7 | Mounts | 2.3, 1.6 | M | verified | | |
 | 5.8 | Music | 1.6, 2.5 | S | first pass | | |
@@ -216,7 +242,7 @@ below is the layout after the port.
 | 6.4 | Trade between players | 6.1, 1.3 | M | first pass | | |
 | 6.5 | Companies | 6.3 | L | first pass | | |
 | 6.6 | Player against player: flag, duels | 6.1, 3.2, 4.5 | L | first pass (partial file) | | |
-| 7.1 | Expeditions and other instances | 3.4, 3.5 | XL | first pass (verified, but not ready: the level change needs a live check) | | |
+| 7.1 | Expeditions and other instances | 3.4, 3.5 | XL | first pass (verified, but not ready: the level change needs a live check) | Amrine, Starstone Barrows, and The Depths done in Soulwarden Community | |
 | 7.2 | World events and arenas | 3.4, 3.5 | L | first pass | | |
 | 7.3 | Wars, invasions, Outpost Rush | 6.5, 6.6, 7.1 | XL | first pass | | |
 | 8.1 | Game data tools | | M | continuous | | |
@@ -260,7 +286,7 @@ stage with a letter is a part of the system with that number.
 | 23 | 1.8 | The generic quest engine: each quest from the quest data of the game, by the type of its tasks (not one quest at a time); it replaces "the original quest state of a new character" (research files `quest-engine.md`, `quest-engine-3.md`: 1.8a, 1.8c, and 1.8d ready with live checks; 1.8b needs the person base of 5.1). Decision of the user (2026-10-21): "start the quest implementation on the backend": 1.8a now, before 5.1 and 5.6. Six parts: 1.8a saved quests, achievements, the start grant, the HUD pin; 1.8b persons, offers, hand-in, topics, cutscenes, whispers, trigger areas; 1.8c counters, items, quest drops, gathering, crafting, POI and kill predicates; 1.8d rewards, availability, timers, recurrence; 1.8e content closure and acceptance; 1.8f the corrections of the review of 1.8e, the state of a person, the run scripts | 5.6 | 1.8a done (the quest data tool with the compiled trees of the client index rule; the quest system with the rules of the containers, the achievement actions, TaskAchievement with the non-persisted achievements, and TaskTimer on the world clock; the quests, the pins, the grants, and the undo rows in the store, schema 15; the start quest of a new character on the Windsward beach, one time, with its archetype bit; the Objectives state and the readiness state after the first 2709 with the task elements in index order; the pins of the client; the lock of a bit with the empty list; decision D2 option C, the backstory templates by command); 1.8c done (the events of the other systems on one path: the kills with the vitals categories and the credit list, the items of the bag and the paperdoll, the equipment, the gathers and the quest objects of Gatherable_Quest, the crafts and the refines, the places from the shapes of the points of interest (new file `poi-data.json`), the screens of 2617, TaskObjective, TaskDie; the quest drops, AwardOnlyOnce (schema 16), the regression of a StayActive task, the abandon 3836, the reset 5600, and the failure; a task index for each character; the corrections of the review of 1.8a; live checks K1, G1, POI1, the abandon and the reset of the journal); 1.8b done (2026-10-22; its person base is stage 2.5c: the offer 3772 of the selected state and the hand-in 794 at the destination person; the completion in one transaction with the experience, the coin, the reward items of the item rules of 1.3b, and the completion bits; the completed notice of field 2; a refusal for a reward that the backend cannot pay yet (the loot containers, the territory standing, the faction rewards: 1.8d) and for a full bag (decision D5 option A); the trigger areas from the new file `trigger-data.json` on the accepted position; the cutscene grant 6707 and 6706, the cinematics 6606 and 6542; the game events of TaskTriggerGameEvent with the whispers 5070; the topic effects at 5397, TaskConversationTopic, TaskConversationState; the corrections of the review of 2.5c; live checks P1, C1, W1, T1, L3, I1, I2: a new character plays `06_getoffbeach` by itself to its hand-in at Aelstrom, and accepts `06_skinningknife`; the chain stops at its Meat Pouch); 1.8d done (2026-10-22: the full reward join in one transaction: the reward items with their perk roll, GearScoreRange, the loot container items and their open 1733 with the cause OpenRewardChest, the completion bits, the territory standing of the origin territory (decision D3 option B: a project rule); the availability of the client (the variants, the level, the faction masks, the gates with no rule); the repeat of a quest with the daily and weekly reset of the client (schema 17); a ready quest holds its StayActive tasks; the refine of a recipe counts for TaskCraftRecipe; the corrections of the review of 1.8b; live: a new character plays the beach chain with natural actions through the knife at the camp, the Meat Pouch, `06_boarfeast_soldier`, and `06_crewmates_soldier`; the chain stops at the corruption nodules of `06_survivors` (no source of the event); the countdown row of a timer and decisions D2 and D4 stay open); 1.8e done (2026-10-22: the destructible quest objects (the variation table Gatherable_Quest_Damageable, new file `quest-objects.json`: the server finds the strike of a basic attack or an ability, one unit of work for each strike, the LootTracker entry Looted destroys the object for its character, the game event of the row, the respawn of the data); an Enter trigger area stays done out of its volume; AzothReward goes into the Azoth balance; the support manifest of the quest data with a second computation by a different path: 2,147 rows, 160 supported objectives, a new character of each archetype completes 15, each template history 1 to 8; the development command of a cinematic (a development run has no audio, so its client plays no video); the corrections of the review of 1.8d; live: a new character plays the whole beach chain with natural actions from the creation to `S_introtosettlement` at Marcel Dupont in Corinth (the cinematic TempestRising by the development command), and the side quest `0625_0101_truffles`; open: no repeatable quest of the data is supported (the standing rank-up has no owner), the countdown row of a timer, the cinematic with audio, the state of Marcel Dupont after the chain (the client offers `06A_MSQ_01_Quartermaster`, the server selects a state with no offer), decisions D2 and D4); 1.8f done (2026-10-22: the corrections of the review of 1.8e: one unit of work for each usable strike entry, no strike through a solid of the navigation data or during a cutscene, the destruction of a quest object and its quest rows in one transaction, one quest object for each actor and key, the manifest with the items of a history (the sources of the world from the loot roots and the recipes, the items of a quest after its hand-in or in its own tree) and the hand-in at the destination person, the task index 255; the validity of a conversation state record of the client (IsInitialState XOR a requirement): the offer `06A_MSQ_01_Quartermaster` at Marcel Dupont is accepted; the counts of the manifest, the same in both computations: 2,147 rows, 160 supported objectives, a new character of each archetype completes 15, each template history 1 to 7; one development run at a time: `tools/dev-run.sh` stops only the runs of its own data directory and does not start while a run of a different data directory is alive; open: the hand-in of `06A_MSQ_01_Quartermaster` (its standing has no origin territory), no repeatable quest, the countdown row of a timer, the cinematic with audio, decisions D2 and D4) |
 | 24 | BT | Creature behavior from data: behavior trees in JSON files with a default tree for each creature, and custom trees for bosses and mini bosses (plan `behavior-tree-plan.md`): BT0 research of the AI data of the client, BT1 the engine and the default tree with the behavior of now, BT2 the binding of a tree to a creature, BT3 the boss nodes and the first mini boss (decision of the user 2026-10-17: after the quests) | 1.8 | plan |
 | 25 | 3.3c | Abilities of the other weapons: the sword and shield, the rapier, the hatchet, the spear, the greatsword, the flail (melee parts M4 to M9b), the bow, the musket, the blunderbuss (ranged parts R1 to R7), the fire staff, the life staff, the ice gauntlet, the void gauntlet (magic runs M1 to M9); the dagger is not in it: the client cannot use its abilities (research files `abilities-melee.md`, `abilities-ranged.md`, `abilities-magic.md`) | BT | research |
-| 26 | 3.6b | Fishing (research file `gathering-stage.md`; decision of the user 2026-10-17: "lets deprioritize fishing") | 3.6a | research |
+| 26 | 3.6b | Fishing (research file `gathering-stage.md`; decision of the user 2026-10-17: "lets deprioritize fishing") | 3.6a | done in Soulwarden Community |
 | 27 | MOD | The modding framework in the form of SKSE and F4SE, first the native UI of the game (LyShine), not the tool window (research file `modding-native-ui.md`): P1 a native screen at run time from the elements of a game canvas, with a Lua bridge of the hook, a mod loader, and the mod routes of the backend; P2 a canvas in a mod pak. Native plugins after P2. Request of the user 2026-10-17; decision of the user 2026-10-17: "deprioritize modding" | 3.6b | research |
 | 28 | 1.9 | Acceptance test of milestone 1, with the regression of all stages before it | MOD | open |
 
