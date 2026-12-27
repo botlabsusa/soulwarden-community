@@ -1,17 +1,3 @@
-# Quick message
-
-Hi, If you ended up here it's because you are really interested in playing new world again in a community server, but you are waiting for the next play test of a closed source project. I'm writing this because some people is reaching out to me to continue the project but sadly I lost interest in this. If you have engineering background and think you are capable, I encourage you to fork it or start your own.
-
-There's no real challenge in reverse engineering the backend and even the client of the game, or any game, that has been my hobby lately, even before the "REA" thing exploded - which I find useless. everything is straightforward: play, capture, implement, replay forever. The trick is to build a harness to enable an AI to play, take screenshots and capture packets. The only bit of challenge is the enemy AI that is server side so the AI and I had to guess for each boss and add a generic AI for each mob. That's the parts you need the engineer's mind ingenuity. but everything is just a matter of time and tokens to burn. 
-
-I built basically the whole questing journey end to end, the crafting, part of the skills, itemization and persistence in a remote razer blade inside my wardrobe via ssh, with basically zero input from me. I just left it running for a couple days with an initial prompt with some reverse engineering instructions that worked well when I was experimenting in project Sunrise. My idea was to support offline, coop and to make dedicated servers support replacing the server list with a community servers list. 
-
-And in parallel I reverse engineered the client and ported to UE5.8 (you can check in soulwarden-client repo), enabling virtually any customization and feature to be shipped into the game. It even uses the same backend as this one.
-
-I really hope someone starts a serious project as an open source alternative, I cringe every time I see a closed source project for something like this, there's no real benefit to this approach. I don't want to throw shades, I don't know the folks behind Azoth and why they chose to keep it closed. It feels petty to me. An open source project would have been fully playable at this point if the community got together to help, with modding support and whatever. Look at the amazing work and the crazy stuff they are doing in Project Sunrise for destiny.
-
---- 
-
 # Project Soulwarden
 
 > **Soulwarden Community — Community build for community play:** This fork builds on upstream [`DevNvll/soulwarden`](https://github.com/DevNvll/soulwarden) (MIT License) and adds solo and small-group co-op local server systems (SQLite schema v28), guest auth, the Windows WPF Admin and Guest Launchers, and the CachyOS / Linux Steam-free launcher. No copyrighted game assets or extracted game data are included; you extract data locally from your own legitimately owned Steam copy of New World (build `22469132`) with the scripts in `tools/gamedata/`. See [`COMMUNITY-EDITION.md`](COMMUNITY-EDITION.md) for details.
