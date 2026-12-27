@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <memory>
@@ -168,6 +169,13 @@ public:
     [[nodiscard]] const std::vector<LevelBossEncounter>& boss_encounters() const {
         return m_bossEncounters;
     }
+    /** Stage C1: the decoded player spawner of the manifest (ftue_v2: FTUE_V2_PlayerSpawner). */
+    [[nodiscard]] bool has_player_spawn() const {
+        return m_hasPlayerSpawn;
+    }
+    [[nodiscard]] const std::array<float, 3>& player_spawn() const {
+        return m_playerSpawn;
+    }
 
 private:
     std::string m_level;
@@ -185,6 +193,8 @@ private:
     LevelPart m_interactionPart;
     LevelPart m_encounterPart;
     std::vector<LevelBossEncounter> m_bossEncounters;
+    bool m_hasPlayerSpawn{false};
+    std::array<float, 3> m_playerSpawn{};
 };
 
 /** The source of the level data sets (the backend: a folder; a test: sets in the memory). */

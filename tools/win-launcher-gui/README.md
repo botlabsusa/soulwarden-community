@@ -99,3 +99,33 @@ and a **Territory Planning & 3-Day Lifestyle Buffs** panel, both read from `GET 
 - In Guest Mode (no AdminToken) the picker, buttons and buff checkboxes are disabled and Play still works.
 
 All `/admin/v1/*` calls use `X-Soulwarden-Admin` over plain HTTP, with HTTPS fallback.
+
+## Phase 5 & 6 Admin Controls
+
+**Solo Tuning & Economy** adds, below the Solo Trading Post economy block:
+
+- **Solo / Co-op Scaling Presets**: Solo (1p) 0.30x HP / 0.70x damage, Duo (2p) 0.50x / 0.80x,
+  Trio (3p) 0.70x / 0.90x, Full Group (5p) 1.00x / 1.00x, and Custom. Independent of the economy preset.
+- Sliders with typed value boxes for `expeditionEnemyHpMultiplier`, `expeditionEnemyDamageMultiplier`
+  (0.15x-2.0x) and `deathDurabilityLossPercent` (0-50%).
+- **Fast-Travel & Azoth Tuning**: `fastTravelBaseAzoth` (0-500), `fastTravelAzothPer100m` (0-50),
+  `fastTravelAzothPer10Load` (0-50), `fastTravelCostMultiplier` (0-5), `shrineDiscoveryRadius` (5-150 m),
+  and the `requireDiscoveredDestination` toggle.
+- These are saved together with the rest of the tuning by **Apply to Server** (or when you press Play).
+
+The new **Phase 5 & 6** tab has a character picker (from `GET /admin/v1/state`) and four cards:
+
+- **Mounts & Riding** (`/admin/v1/mounts`): Riding level/cap, Riding XP, mount state, feeds today, unlocked mounts;
+  Unlock Moonshadow / Bloodfeast / Yae Hua, Summon / Ride, Sprint, Dismount, Feed Vittles (T1-T4, grants Riding XP),
+  and Select Mount. The route has no direct set-Riding-level action.
+- **Salvage & Repair** (`/admin/v1/salvage-repair`): repair parts, coin, damaged gear, death loss; damaged and
+  salvageable gear lists; Repair All Gear, Repair Selected, Use Repair Kit, Set Repair Parts, Salvage Bag Slot + Qty.
+- **Shrine & Travel Network** (`/admin/v1/travel-network`): Azoth (X / 2500), discovered places (N / 161), character
+  in world/offline; Set Azoth, Discover All Shrines & Inns, destination picker (discovered places marked), Quote Cost
+  (preview), Fast Travel, Discover, Undiscover, Ignore Origin, and the cost breakdown.
+- **Mutated Expeditions M1-M3** (`/admin/v1/mutators`): rotation, active expeditions, runs, period, per-expedition
+  elemental/promotion/curse table, tier scaling; affix scope (all expeditions or one), rotation (keep/weekly/daily),
+  affix dropdowns, active-expedition toggles, Apply Rotation, Reset Defaults.
+
+Each card shows an inline status line. With no character selected the character cards say "Select a character first.";
+in Guest Mode every control is disabled. Opening the tab and Refresh All only read from the server.

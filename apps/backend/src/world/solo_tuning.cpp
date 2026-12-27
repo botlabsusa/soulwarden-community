@@ -31,7 +31,22 @@ bool same_values(const SoloTuning& left, const SoloTuning& right) {
            && left.freeFastTravelAndRespec == right.freeFastTravelAndRespec
            && same_float(left.tradingPostTaxRate, right.tradingPostTaxRate)
            && same_float(left.tradingPostListingFeeRate, right.tradingPostListingFeeRate)
-           && left.soloMarketAutoBuyback == right.soloMarketAutoBuyback;
+           && left.soloMarketAutoBuyback == right.soloMarketAutoBuyback
+           && left.beachArrivalBaseline == right.beachArrivalBaseline
+           && left.restedXpEnabled == right.restedXpEnabled
+           && same_float(left.restedXpAccrualMultiplier, right.restedXpAccrualMultiplier)
+           && left.ftuePrologue == right.ftuePrologue
+           && std::fabs(left.deathDurabilityLossPercent - right.deathDurabilityLossPercent) < 0.0005
+           && std::fabs(left.fastTravelBaseAzoth - right.fastTravelBaseAzoth) < 0.0005
+           && std::fabs(left.fastTravelAzothPer100m - right.fastTravelAzothPer100m) < 0.0005
+           && std::fabs(left.fastTravelAzothPer10Load - right.fastTravelAzothPer10Load) < 0.0005
+           && std::fabs(left.fastTravelCostMultiplier - right.fastTravelCostMultiplier) < 0.0005
+           && std::fabs(left.shrineDiscoveryRadius - right.shrineDiscoveryRadius) < 0.0005
+           && left.requireDiscoveredDestination == right.requireDiscoveredDestination
+           && same_float(left.expeditionEnemyHpMultiplier, right.expeditionEnemyHpMultiplier)
+           && same_float(left.expeditionEnemyDamageMultiplier, right.expeditionEnemyDamageMultiplier)
+           && left.unlockLockedEliteChests == right.unlockLockedEliteChests
+           && same_float(left.craftCooldownMultiplier, right.craftCooldownMultiplier);
 }
 
 std::string lower_ascii(std::string_view text) {
@@ -73,8 +88,32 @@ bool read_bool_field(const nlohmann::json& obj, const char* key, bool& target, s
 } // namespace
 
 bool is_known_solo_preset(std::string_view name) {
-    return name == "vanilla" || name == "solo-balanced" || name == "solo-relaxed";
+    return name == "vanilla" || name == "solo-balanced" || name == "solo-relaxed" || name == "solo" || name == "duo" || name == "trio"
+           || name == "full_group";
 }
+
+namespace {
+/** Phase 6D: a scaling preset changes only the expedition enemy multipliers (the other values stay as they are). */
+bool scaling_preset_values(std::string_view name, float& hp, float& damage) {
+    if (name == "solo") { hp = 0.30F; damage = 0.70F; return true; }
+    if (name == "duo") { hp = 0.50F; damage = 0.80F; return true; }
+    if (name == "trio") { hp = 0.70F; damage = 0.90F; return true; }
+    if (name == "full_group") { hp = 1.00F; damage = 1.00F; return true; }
+    return false;
+}
+
+SoloTuning scaling_preset_view(std::string_view name) {
+    SoloTuning tuning;
+    float hp = 1.0F;
+    float damage = 1.0F;
+    (void)scaling_preset_values(name, hp, damage);
+    tuning.expeditionEnemyHpMultiplier = hp;
+    tuning.expeditionEnemyDamageMultiplier = damage;
+    tuning.scalingPreset = std::string(name);
+    tuning.preset = std::string(name);
+    return tuning;
+}
+} // namespace
 
 SoloTuning solo_tuning_preset(std::string_view name) {
     SoloTuning tuning;
@@ -92,6 +131,7 @@ SoloTuning solo_tuning_preset(std::string_view name) {
         tuning.tradingPostTaxRate = 0.02F;
         tuning.tradingPostListingFeeRate = 0.01F;
         tuning.soloMarketAutoBuyback = true;
+        tuning.unlockLockedEliteChests = true;
         return tuning;
     }
     if (name == "solo-relaxed") {
@@ -108,6 +148,8 @@ SoloTuning solo_tuning_preset(std::string_view name) {
         tuning.tradingPostTaxRate = 0.0F;
         tuning.tradingPostListingFeeRate = 0.0F;
         tuning.soloMarketAutoBuyback = true;
+        tuning.unlockLockedEliteChests = true;
+        tuning.craftCooldownMultiplier = 0.5F;
         return tuning;
     }
     tuning.preset = "vanilla";
@@ -124,6 +166,27 @@ SoloTuning clamp_solo_tuning(SoloTuning tuning) {
     tuning.eliteBossDamageMultiplier = clamp_float(tuning.eliteBossDamageMultiplier, kMinEnemyMultiplier, kMaxEnemyMultiplier, 1.0F);
     tuning.tradingPostTaxRate = clamp_float(tuning.tradingPostTaxRate, kMinMarketFeeRate, kMaxMarketFeeRate, 0.05F);
     tuning.tradingPostListingFeeRate = clamp_float(tuning.tradingPostListingFeeRate, kMinMarketFeeRate, kMaxMarketFeeRate, 0.03F);
+    // Stage B: the rested accrual scale can be 0 (no accrual) up to 10.
+    tuning.restedXpAccrualMultiplier = clamp_float(tuning.restedXpAccrualMultiplier, 0.0F, 10.0F, 1.0F);
+    // Phase 5C: the death durability loss is 0% to 50%.
+    tuning.deathDurabilityLossPercent =
+        std::isfinite(tuning.deathDurabilityLossPercent) ? std::clamp(tuning.deathDurabilityLossPercent, 0.0, 50.0) : 10.0;
+    // Phase 5E: the fast-travel cost knobs and the discovery radius.
+    const auto clampDouble = [](double value, double low, double high, double fallback) {
+        return std::isfinite(value) ? std::clamp(value, low, high) : fallback;
+    };
+    tuning.fastTravelBaseAzoth = clampDouble(tuning.fastTravelBaseAzoth, 0.0, 500.0, 50.0);
+    tuning.fastTravelAzothPer100m = clampDouble(tuning.fastTravelAzothPer100m, 0.0, 50.0, 5.0);
+    tuning.fastTravelAzothPer10Load = clampDouble(tuning.fastTravelAzothPer10Load, 0.0, 50.0, 4.0);
+    tuning.fastTravelCostMultiplier = clampDouble(tuning.fastTravelCostMultiplier, 0.0, 5.0, 1.0);
+    tuning.shrineDiscoveryRadius = clampDouble(tuning.shrineDiscoveryRadius, 5.0, 150.0, 30.0);
+    // Phase 6D: the expedition enemy multipliers are 0.15 to 2.0.
+    tuning.expeditionEnemyHpMultiplier =
+        clamp_float(tuning.expeditionEnemyHpMultiplier, kMinExpeditionMultiplier, kMaxExpeditionMultiplier, 1.0F);
+    tuning.expeditionEnemyDamageMultiplier =
+        clamp_float(tuning.expeditionEnemyDamageMultiplier, kMinExpeditionMultiplier, kMaxExpeditionMultiplier, 1.0F);
+    // Phase 8A: crafting/Gypsum Kiln cooldown multiplier (0.0 disables cooldowns, 1.0 is vanilla).
+    tuning.craftCooldownMultiplier = clamp_float(tuning.craftCooldownMultiplier, 0.0F, 1.0F, 1.0F);
 
     if (same_values(tuning, solo_tuning_preset("vanilla"))) {
         tuning.preset = "vanilla";
@@ -133,6 +196,20 @@ SoloTuning clamp_solo_tuning(SoloTuning tuning) {
         tuning.preset = "solo-relaxed";
     } else {
         tuning.preset = "custom";
+    }
+    // Phase 6D: the name of the scaling preset that matches the expedition multipliers.
+    tuning.scalingPreset = "custom";
+    for (const char* name : {"solo", "duo", "trio", "full_group"}) {
+        float hp = 1.0F;
+        float damage = 1.0F;
+        (void)scaling_preset_values(name, hp, damage);
+        if (same_float(tuning.expeditionEnemyHpMultiplier, hp) && same_float(tuning.expeditionEnemyDamageMultiplier, damage)) {
+            tuning.scalingPreset = std::string(name) == "full_group" && !(same_float(hp, 1.0F)) ? "custom" : name;
+            if (same_float(hp, 1.0F) && same_float(damage, 1.0F)) {
+                tuning.scalingPreset = "full_group";
+            }
+            break;
+        }
     }
     return tuning;
 }
@@ -153,6 +230,22 @@ nlohmann::json solo_tuning_to_json(const SoloTuning& tuning) {
         {"tradingPostTaxRate", tuning.tradingPostTaxRate},
         {"tradingPostListingFeeRate", tuning.tradingPostListingFeeRate},
         {"soloMarketAutoBuyback", tuning.soloMarketAutoBuyback},
+        {"beachArrivalBaseline", tuning.beachArrivalBaseline},
+        {"restedXpEnabled", tuning.restedXpEnabled},
+        {"restedXpAccrualMultiplier", tuning.restedXpAccrualMultiplier},
+        {"ftuePrologue", tuning.ftuePrologue},
+        {"deathDurabilityLossPercent", tuning.deathDurabilityLossPercent},
+        {"fastTravelBaseAzoth", tuning.fastTravelBaseAzoth},
+        {"fastTravelAzothPer100m", tuning.fastTravelAzothPer100m},
+        {"fastTravelAzothPer10Load", tuning.fastTravelAzothPer10Load},
+        {"fastTravelCostMultiplier", tuning.fastTravelCostMultiplier},
+        {"shrineDiscoveryRadius", tuning.shrineDiscoveryRadius},
+        {"requireDiscoveredDestination", tuning.requireDiscoveredDestination},
+        {"scalingPreset", tuning.scalingPreset},
+        {"expeditionEnemyHpMultiplier", tuning.expeditionEnemyHpMultiplier},
+        {"expeditionEnemyDamageMultiplier", tuning.expeditionEnemyDamageMultiplier},
+        {"unlockLockedEliteChests", tuning.unlockLockedEliteChests},
+        {"craftCooldownMultiplier", tuning.craftCooldownMultiplier},
     };
 }
 
@@ -161,6 +254,10 @@ nlohmann::json solo_tuning_presets_json() {
         {"vanilla", solo_tuning_to_json(solo_tuning_preset("vanilla"))},
         {"solo-balanced", solo_tuning_to_json(solo_tuning_preset("solo-balanced"))},
         {"solo-relaxed", solo_tuning_to_json(solo_tuning_preset("solo-relaxed"))},
+        {"solo", solo_tuning_to_json(scaling_preset_view("solo"))},
+        {"duo", solo_tuning_to_json(scaling_preset_view("duo"))},
+        {"trio", solo_tuning_to_json(scaling_preset_view("trio"))},
+        {"full_group", solo_tuning_to_json(scaling_preset_view("full_group"))},
     };
 }
 
@@ -180,8 +277,26 @@ nlohmann::json solo_tuning_hooks_json() {
         {"tradingPostTaxRate", true},
         {"tradingPostListingFeeRate", true},
         {"soloMarketAutoBuyback", true},
-        {"fastTravelAzothCost", false},
-        {"notes", "In-game map fast-travel Azoth RPC is not implemented in upstream Soulwarden (teleport via F8 Travel / respawn is already free)."},
+        {"beachArrivalBaseline", true},
+        {"restedXpEnabled", true},
+        {"restedXpAccrualMultiplier", true},
+        {"ftuePrologue", true},
+        {"deathDurabilityLossPercent", true},
+        {"fastTravelAzothCost", true},
+        {"fastTravelBaseAzoth", true},
+        {"fastTravelAzothPer100m", true},
+        {"fastTravelAzothPer10Load", true},
+        {"fastTravelCostMultiplier", true},
+        {"shrineDiscoveryRadius", true},
+        {"requireDiscoveredDestination", true},
+        {"scalingPreset", true},
+        {"expeditionEnemyHpMultiplier", true},
+        {"expeditionEnemyDamageMultiplier", true},
+        {"mutationTiers", true},
+        {"unlockLockedEliteChests", true},
+        {"craftCooldownMultiplier", true},
+        {"notes", "Phase 5E: server-side fast travel with an Azoth cost (base + distance + load) and shrine/inn discovery, driven by "
+                  "/admin/v1/travel-network. The client map fast-travel request is not captured yet (teleport via F8 Travel / respawn stays free)."},
     };
 }
 
@@ -202,9 +317,36 @@ bool apply_solo_tuning_patch(const nlohmann::json& patch, SoloTuning& out, std::
                 error = "unknown preset '" + presetName + "' (expected vanilla, solo-balanced, solo-relaxed, or custom)";
                 return false;
             }
+            float scalingHp = 0.0F;
+            float scalingDamage = 0.0F;
+            if (scaling_preset_values(presetName, scalingHp, scalingDamage)) {
+                // Phase 6D: a scaling preset sets only the expedition enemy multipliers.
+                next.expeditionEnemyHpMultiplier = scalingHp;
+                next.expeditionEnemyDamageMultiplier = scalingDamage;
+            } else {
             const bool keepCosmetics = out.unlockAllStoreCosmetics;
+            const bool keepBeach = out.beachArrivalBaseline;
+            const bool keepRested = out.restedXpEnabled;
+            const float keepRestedRate = out.restedXpAccrualMultiplier;
+            const bool keepFtue = out.ftuePrologue;
+            const double keepDeathLoss = out.deathDurabilityLossPercent;
+            const SoloTuning keepTravel = out;
             next = solo_tuning_preset(presetName);
             next.unlockAllStoreCosmetics = keepCosmetics;
+            next.beachArrivalBaseline = keepBeach;
+            next.restedXpEnabled = keepRested;
+            next.restedXpAccrualMultiplier = keepRestedRate;
+            next.ftuePrologue = keepFtue;
+            next.deathDurabilityLossPercent = keepDeathLoss;
+            next.fastTravelBaseAzoth = keepTravel.fastTravelBaseAzoth;
+            next.fastTravelAzothPer100m = keepTravel.fastTravelAzothPer100m;
+            next.fastTravelAzothPer10Load = keepTravel.fastTravelAzothPer10Load;
+            next.fastTravelCostMultiplier = keepTravel.fastTravelCostMultiplier;
+            next.shrineDiscoveryRadius = keepTravel.shrineDiscoveryRadius;
+            next.requireDiscoveredDestination = keepTravel.requireDiscoveredDestination;
+            next.expeditionEnemyHpMultiplier = out.expeditionEnemyHpMultiplier;
+            next.expeditionEnemyDamageMultiplier = out.expeditionEnemyDamageMultiplier;
+            }
         }
     }
     if (!read_number_field(patch, "characterXpMultiplier", next.characterXpMultiplier, error)
@@ -219,7 +361,59 @@ bool apply_solo_tuning_patch(const nlohmann::json& patch, SoloTuning& out, std::
         || !read_bool_field(patch, "unlockAllStoreCosmetics", next.unlockAllStoreCosmetics, error)
         || !read_number_field(patch, "tradingPostTaxRate", next.tradingPostTaxRate, error)
         || !read_number_field(patch, "tradingPostListingFeeRate", next.tradingPostListingFeeRate, error)
-        || !read_bool_field(patch, "soloMarketAutoBuyback", next.soloMarketAutoBuyback, error)) {
+        || !read_bool_field(patch, "soloMarketAutoBuyback", next.soloMarketAutoBuyback, error)
+        || !read_bool_field(patch, "beachArrivalBaseline", next.beachArrivalBaseline, error)
+        || !read_bool_field(patch, "restedXpEnabled", next.restedXpEnabled, error)
+        || !read_number_field(patch, "restedXpAccrualMultiplier", next.restedXpAccrualMultiplier, error)
+        || !read_bool_field(patch, "ftuePrologue", next.ftuePrologue, error)) {
+        return false;
+    }
+    if (patch.contains("deathDurabilityLossPercent")) {
+        if (!patch["deathDurabilityLossPercent"].is_number()) {
+            error = "field 'deathDurabilityLossPercent' must be a number";
+            return false;
+        }
+        next.deathDurabilityLossPercent = patch["deathDurabilityLossPercent"].get<double>();
+    }
+    for (const auto& [key, field] : std::initializer_list<std::pair<const char*, double SoloTuning::*>>{
+             {"fastTravelBaseAzoth", &SoloTuning::fastTravelBaseAzoth},
+             {"fastTravelAzothPer100m", &SoloTuning::fastTravelAzothPer100m},
+             {"fastTravelAzothPer10Load", &SoloTuning::fastTravelAzothPer10Load},
+             {"fastTravelCostMultiplier", &SoloTuning::fastTravelCostMultiplier},
+             {"shrineDiscoveryRadius", &SoloTuning::shrineDiscoveryRadius}}) {
+        if (patch.contains(key)) {
+            if (!patch[key].is_number()) {
+                error = std::string("field '") + key + "' must be a number";
+                return false;
+            }
+            next.*field = patch[key].get<double>();
+        }
+    }
+    if (!read_bool_field(patch, "requireDiscoveredDestination", next.requireDiscoveredDestination, error)) {
+        return false;
+    }
+    if (patch.contains("scalingPreset")) {
+        if (!patch["scalingPreset"].is_string()) {
+            error = "field 'scalingPreset' must be a string";
+            return false;
+        }
+        float hp = 1.0F;
+        float damage = 1.0F;
+        const std::string name = patch["scalingPreset"].get<std::string>();
+        if (scaling_preset_values(name, hp, damage)) {
+            next.expeditionEnemyHpMultiplier = hp;
+            next.expeditionEnemyDamageMultiplier = damage;
+        } else if (name != "custom" && name != "vanilla" && name != "solo-balanced" && name != "solo-relaxed") {
+            // The older preset names are not scaling presets: a saved file can carry the default name solo-balanced.
+            // They leave the expedition multipliers as the numeric fields of the file set them.
+            error = "unknown scalingPreset '" + name + "' (expected solo, duo, trio, full_group, or custom)";
+            return false;
+        }
+    }
+    if (!read_number_field(patch, "expeditionEnemyHpMultiplier", next.expeditionEnemyHpMultiplier, error)
+        || !read_number_field(patch, "expeditionEnemyDamageMultiplier", next.expeditionEnemyDamageMultiplier, error)
+        || !read_bool_field(patch, "unlockLockedEliteChests", next.unlockLockedEliteChests, error)
+        || !read_number_field(patch, "craftCooldownMultiplier", next.craftCooldownMultiplier, error)) {
         return false;
     }
     out = clamp_solo_tuning(next);

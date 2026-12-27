@@ -337,6 +337,12 @@ struct QuestNpa {
     std::vector<QuestFlowClause> flowClauses;
 };
 
+/** Stage A: one starting trade skill of an archetype row of the character creation (for example Jewelcrafting 50). */
+struct QuestBackstoryTradeSkill {
+    std::string id;
+    std::uint32_t rank{0};
+};
+
 /** One row of the backstory table with an override (a template of the developers, or an archetype row of the creation). */
 struct QuestBackstory {
     std::string id;
@@ -353,6 +359,8 @@ struct QuestBackstory {
     std::vector<std::string> achievements;
     /** True for an archetype row of the character creation (BackstoryID Archetype_...). */
     bool archetype{false};
+    /** Stage A: the starting trade skill ranks of an archetype row (member tradeSkills; empty in an older file). */
+    std::vector<QuestBackstoryTradeSkill> tradeSkills;
 };
 
 class MissionData;

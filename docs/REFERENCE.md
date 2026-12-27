@@ -100,7 +100,7 @@ reached the server by. Any other `Host` gets the advertised address.
 
 ## Soulwarden Community HTTP routes
 
-The player database is SQLite schema v28. Admin routes need the admin token in the
+The player database is SQLite schema v32. Admin routes need the admin token in the
 `X-Soulwarden-Admin` header.
 
 | Route | Access | Purpose |
@@ -122,6 +122,12 @@ The player database is SQLite schema v28. Admin routes need the admin token in t
 | `GET`/`POST /admin/v1/backups` | admin | List or create hot SQLite snapshots (`SOULWARDEN_BACKUP_DIR`, default `./backups`). |
 | `GET`/`POST /admin/v1/guests` | admin | Guest accounts and the `requireGuestAuth` toggle. |
 | `GET /admin/v1/catalog/presets` | admin | Build presets, including `solo-veteran`. |
+| `GET`/`POST /admin/v1/rested` | admin | Rested XP pool of a character. |
+| `GET`/`POST /admin/v1/transmog` | admin | Transmog appearance unlocks. |
+| `GET`/`POST /admin/v1/mounts` | admin | Mounts, Riding level and XP, Vittles feeding. |
+| `GET`/`POST /admin/v1/salvage-repair` | admin | Gear salvage, repair, repair parts, death durability loss. |
+| `GET`/`POST /admin/v1/travel-network` | admin | Azoth, discovered shrines and places, fast-travel cost and travel. |
+| `GET`/`POST /admin/v1/mutators` | admin | Mutated expedition M1-M3 rotations, affixes, and active expeditions. |
 
 The upstream admin routes (`/admin/v1/state`, `/admin/v1/commands`, and the other
 `/admin/v1/catalog/*` routes) stay as described above.

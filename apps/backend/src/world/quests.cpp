@@ -469,6 +469,10 @@ struct Quests::Plan {
     std::set<std::uint64_t> changed;
     std::vector<std::uint64_t> tracked;
     bool trackedChanged{false};
+    /** Stage C2: true when 01_SoleSurvivor2 completed in this plan, triggering automatic beach handoff. */
+    bool completedFtue{false};
+    /** Phase 5B: objective IDs completed in this plan (for mount unlock hooks such as 9401_BefriendHorse). */
+    std::vector<std::string> completedObjectiveIds;
     /** The bits that the plan changed (true: set). */
     std::map<std::uint32_t, bool> bits;
     /** The achievement actions in their order: the id and true for an unlock, false for a lock. */
@@ -769,6 +773,18 @@ struct Quests::Plan {
             // Stage DG1: the volumes are volumes of the main world: in an instance the task waits. Stage QG9b [agent; data: the GameModeID of
             // the task and a volume of the main world level]: a task with the GameModeID of a story instance of the main world level tests
             // the volumes in the space of an instance of that mode (the entry volume TriggerVol_09A_M12_3 of 09A_M12_EnterArena of QuestMedusa).
+            const world::SpaceLevel* spaceLevel = owner.m_world.level_of(entity.space);
+            const bool ftueSpace = spaceLevel != nullptr && spaceLevel->level == "ftue_v2";
+            if (ftueSpace) {
+                // Stage C1: ftue_v2 trigger volumes are centers in trigger-data.json elsewhere.
+                if (triggers == nullptr || task.targetTag.empty() || entity.positionEstimated
+                    || !triggers->knows_in_world(task.targetTag, "ftue_v2")) {
+                    return 0U;
+                }
+                const bool inside = triggers->inside_world(task.targetTag, "ftue_v2", entity.position.x, entity.position.y,
+                                                          entity.position.z, 15.0F, &counts.triggerVisits);
+                return (task.areaRule == gamedata::AreaRule::leave ? !inside : inside) ? node.target : 0U;
+            }
             const bool level = entity.space == kMainSpace
                                || (!task.gameMode.empty() && owner.m_world.main_level(entity.space)
                                    && owner.m_world.instances().in_mode(entity, task.gameMode));
@@ -1930,6 +1946,30 @@ QuestError Quests::commit(Entity& entity, Plan& plan, const std::vector<state::Q
     if (plan.hook != nullptr && plan.hook->apply) {
         plan.hook->apply();
     }
+    for (const std::string& completedId : plan.completedObjectiveIds) {
+        m_world.mounts().on_quest_completed(entity.characterId, completedId);
+    }
+    // Stage C2: 01_SoleSurvivor2 finishes when its root is complete (the rez cinematic), even when the later hand-in is refused
+    // because the tutorial HaveAndReturnItems tasks no longer have their items. Defer the beach handoff so it does not nest inside this commit.
+    bool ftueRootDone = plan.completedFtue;
+    if (!ftueRootDone && !entity.ftueCompleted && m_world.instances().in_ftue(entity.characterId)) {
+        for (const QuestInstance& quest : entity.quests.active) {
+            const QuestObjective* objective = m_data->objective_by_crc(quest.objectiveCrc, quest.mission);
+            if (objective != nullptr && lower_text(objective->id) == "01_solesurvivor2" && ready(quest)) {
+                ftueRootDone = true;
+                break;
+            }
+        }
+    }
+    if (ftueRootDone && !entity.ftueCompleted) {
+        const std::string characterId = entity.characterId;
+        m_world.after(std::chrono::milliseconds(0), [characterId](World& world) {
+            Entity* character = world.find_character(characterId);
+            if (character != nullptr && !character->ftueCompleted) {
+                (void)world.instances().complete_ftue(characterId);
+            }
+        });
+    }
     return QuestError::none;
 }
 
@@ -2044,6 +2084,52 @@ QuestResult Quests::advance(Entity& entity, const std::string& objectiveId, cons
     log::write("quests: DEVELOPMENT AID: the objective %s of character %s (instance %016llx) is at its task %s: %s", objective->id.c_str(),
                entity.characterId.c_str(), static_cast<unsigned long long>(instance), taskId.c_str(), quest_error_text(result.error));
     return result;
+}
+
+std::size_t Quests::complete_active_tasks(Entity& entity, std::string_view objective, const std::vector<std::string>& tasks) {
+    if (data() == nullptr || !entity.quests.loaded) {
+        return 0;
+    }
+    const QuestInstance* seen = nullptr;
+    for (const QuestInstance& quest : entity.quests.active) {
+        if (lower_text(quest.objective) == lower_text(std::string(objective))) {
+            seen = &quest;
+        }
+    }
+    if (seen == nullptr) {
+        return 0;
+    }
+    const std::uint64_t instance = seen->instance;
+    Plan plan(*this, entity, now_ns());
+    std::size_t completed = 0;
+    for (const std::string& taskId : tasks) {
+        QuestInstance* quest = plan.edit(instance);
+        if (quest == nullptr) {
+            break;
+        }
+        const QuestObjective* row = plan.objective_of(*quest);
+        if (row == nullptr) {
+            break;
+        }
+        for (std::size_t index = 0; index < quest->tasks.size() && index < row->nodes.size(); ++index) {
+            const std::uint32_t task = row->nodes[index].task;
+            if (task == gamedata::kNoTask || quest->tasks[index].state != quest_state::kActive
+                || lower_text(m_data->task(task).id) != lower_text(taskId)) {
+                continue;
+            }
+            plan.complete(*quest, static_cast<std::uint8_t>(index));
+            ++completed;
+        }
+    }
+    if (completed == 0) {
+        return 0;
+    }
+    const auto found = m_subscriptions.find(entity.id);
+    plan.settle(found != m_subscriptions.end() ? found->second.get() : nullptr);
+    if (commit(entity, plan, {}) != QuestError::none) {
+        return 0;
+    }
+    return completed;
 }
 
 void Quests::entered(Entity& entity) {
@@ -3230,7 +3316,8 @@ void Quests::progression_changed(const Entity& entity) {
 }
 
 bool Quests::self_completes(const QuestObjective& objective) {
-    return trimmed_text(objective.destination).empty() && objective.type.rfind("FactionStory_", 0) == 0;
+    return trimmed_text(objective.destination).empty()
+           && (objective.type.rfind("FactionStory_", 0) == 0 || lower_text(objective.id) == "01_solesurvivor2");
 }
 
 bool Quests::choose_faction_active(const Entity& entity, std::uint8_t faction) const {
@@ -3696,6 +3783,10 @@ void Quests::end_instance(Plan& plan, std::uint64_t instance, bool keepAwards, c
     plan.changed.erase(instance);
     if (completed) {
         plan.completed.push_back(instance);
+        plan.completedObjectiveIds.push_back(objective->id);
+        if (lower_text(objective->id) == "01_solesurvivor2") {
+            plan.completedFtue = true;
+        }
     }
 }
 

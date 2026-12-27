@@ -424,6 +424,7 @@ private:
     void handle_board_request(std::span<const std::uint8_t> body, std::uint32_t type);
     void handle_housing_request(std::span<const std::uint8_t> body, std::uint32_t type);
     void handle_fishing_request(std::span<const std::uint8_t> body, std::uint32_t type);
+    void handle_mount_request(std::span<const std::uint8_t> body, std::uint32_t type);
     /** Stage 2.5c: the topic request 3158 and the finished topics 5397 of the Conversation component (docs/systems/persons.md). */
     void handle_conversation_topics(std::span<const std::uint8_t> body, std::uint32_t type);
     void handle_storage_search(std::uint32_t type, std::span<const std::uint8_t> body);

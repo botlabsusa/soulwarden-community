@@ -177,6 +177,7 @@ bool TriggerData::load_text(const std::string& text) {
     m_volumes.clear();
     m_byTag.clear();
     m_elsewhere.clear();
+    m_elsewhereCenters.clear();
     m_otherWorld = 0;
     m_error.clear();
     const json document = json::parse(text, nullptr, false);
@@ -285,6 +286,14 @@ bool TriggerData::load_text(const std::string& text) {
             if (std::find(worlds.begin(), worlds.end(), world) == worlds.end()) {
                 worlds.push_back(world);
             }
+            if (entry.contains("center") && entry["center"].is_array() && entry["center"].size() == 3
+                && entry["center"][0].is_number() && entry["center"][1].is_number() && entry["center"][2].is_number()) {
+                ElsewhereCenter point;
+                point.tag = lower_text(entry["tag"].get<std::string>());
+                point.world = world;
+                point.center = {entry["center"][0].get<float>(), entry["center"][1].get<float>(), entry["center"][2].get<float>()};
+                m_elsewhereCenters.push_back(std::move(point));
+            }
         }
     }
     set(std::move(volumes));
@@ -359,6 +368,37 @@ bool TriggerData::inside(std::string_view tag, float x, float y, float z, std::u
             ++*visits;
         }
         if (m_volumes[index].contains(x, y, z)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+
+bool TriggerData::knows_in_world(std::string_view tag, std::string_view world) const {
+    const std::string key = lower_text(std::string(tag));
+    const auto found = m_elsewhere.find(key);
+    if (found == m_elsewhere.end()) {
+        return false;
+    }
+    return std::find(found->second.begin(), found->second.end(), std::string(world)) != found->second.end();
+}
+
+bool TriggerData::inside_world(std::string_view tag, std::string_view world, float x, float y, float z, float radius,
+                              std::uint64_t* visits) const {
+    const std::string key = lower_text(std::string(tag));
+    const float limit = radius * radius;
+    for (const ElsewhereCenter& point : m_elsewhereCenters) {
+        if (point.tag != key || point.world != world) {
+            continue;
+        }
+        if (visits != nullptr) {
+            ++*visits;
+        }
+        const float dx = x - point.center[0];
+        const float dy = y - point.center[1];
+        const float dz = z - point.center[2];
+        if (dx * dx + dy * dy + dz * dz <= limit) {
             return true;
         }
     }

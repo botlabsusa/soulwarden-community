@@ -6,6 +6,8 @@
 #include "core/logging/log.h"
 #include "world/data_rules.h"
 #include "world/world.h"
+#include "world/instances.h"
+#include "world/mutators.h"
 
 namespace soulwarden::backend::world {
 namespace {
@@ -274,6 +276,11 @@ Entity* Creatures::make(const gamedata::CreatureData& data,
     }
     if (is_elite_or_boss(kind)) {
         health = std::max(1.0F, health * m_world.solo_tuning().eliteBossHpMultiplier);
+    }
+    // Phase 6D: the Solo/Co-op Scaling Preset inside expedition instances, and the mutation tier, multiplied together.
+    if (space != kMainSpace && m_world.instances().expedition_space(space)) {
+        health = std::max(1.0F, health * m_world.solo_tuning().expeditionEnemyHpMultiplier);
+        health = std::max(1.0F, health * m_world.mutators().hp_multiplier(m_world.instances().difficulty_of_space(space)));
     }
     Creature creature;
     creature.kind = &kind;

@@ -2,7 +2,7 @@
 // - P4D1: SQLite-persisted fishing personal bests (schema v25 -> v26 auto-migration, CRUD,
 //   character delete cleanup, survival across Store/World restart, and /admin/v1/fishing 401/200).
 // - P4D2: Tailscale + LAN TLS SAN generation and CA self-verification (127.0.0.1, localhost,
-//   198.51.100.30, 203.0.113.96, server.example.ts.net, soulwarden-host) + auto-regeneration on SAN change.
+//   198.51.100.30, 203.0.113.96, server.example.net, soulwarden-host) + auto-regeneration on SAN change.
 
 #include <algorithm>
 #include <chrono>
@@ -267,11 +267,11 @@ void phase4d_tls_tailscale_sans(const Options& options) {
     std::error_code ec;
     std::filesystem::remove_all(tlsDir, ec);
 
-    const auto parsed = service::parse_san_list(" 198.51.100.30, 203.0.113.96 ; server.example.ts.net  soulwarden-host 0.0.0.0 203.0.113.96 ");
+    const auto parsed = service::parse_san_list(" 198.51.100.30, 203.0.113.96 ; server.example.net  soulwarden-host 0.0.0.0 203.0.113.96 ");
     check(parsed.size() == 4
               && parsed[0] == "198.51.100.30"
               && parsed[1] == "203.0.113.96"
-              && parsed[2] == "server.example.ts.net"
+              && parsed[2] == "server.example.net"
               && parsed[3] == "soulwarden-host",
           "P4D2: parse_san_list splits, trims, deduplicates, and drops 0.0.0.0");
 
@@ -291,9 +291,9 @@ void phase4d_tls_tailscale_sans(const Options& options) {
 
     // Self-verify cert against itself as CA + check hostname matching.
     std::uint32_t verifyFlags = 0;
-    check(mbedtls_x509_crt_verify(&crt, &crt, nullptr, "server.example.ts.net", &verifyFlags, nullptr, nullptr) == 0
+    check(mbedtls_x509_crt_verify(&crt, &crt, nullptr, "server.example.net", &verifyFlags, nullptr, nullptr) == 0
               && verifyFlags == 0,
-          "P4D2: cert verifies cleanly for DNS server.example.ts.net");
+          "P4D2: cert verifies cleanly for DNS server.example.net");
     check(mbedtls_x509_crt_verify(&crt, &crt, nullptr, "soulwarden-host", &verifyFlags, nullptr, nullptr) == 0
               && verifyFlags == 0,
           "P4D2: cert verifies cleanly for DNS soulwarden-host");
@@ -326,7 +326,7 @@ void phase4d_tls_tailscale_sans(const Options& options) {
     check(has(foundIps, "198.51.100.30"), "P4D2: SAN includes LAN IP 198.51.100.30");
     check(has(foundIps, "203.0.113.96"), "P4D2: SAN includes Tailscale IP 203.0.113.96");
     check(has(foundDns, "localhost"), "P4D2: SAN includes DNS localhost");
-    check(has(foundDns, "server.example.ts.net"), "P4D2: SAN includes Tailscale MagicDNS server.example.ts.net");
+    check(has(foundDns, "server.example.net"), "P4D2: SAN includes Tailscale MagicDNS server.example.net");
     check(has(foundDns, "soulwarden-host"), "P4D2: SAN includes DNS soulwarden-host");
     mbedtls_x509_crt_free(&crt);
 

@@ -1062,6 +1062,64 @@ bool CreatureData::load(const std::string& path) {
             members.emplace(lower_ascii(row[0].get<std::string>()), std::pair{row[1].get<std::int64_t>(), row[2].get<std::string>()});
         }
     }
+    // Phase 5A (99A_MSQ_10_GetCrosspiece): Ezra the Forgemaster (AncientGuardian_Heavy_Named_00)
+    // is omitted from the main-world creatures.json because the Ezra's Forge brazier encounter
+    // was refused. Inject Ezra's spawn point on the main-world file so Azoth_Staff_Crook drops
+    // cleanly at 100% through the normal ItemDropVC kill-drop pipeline.
+    if (points.size() > 1000 && !slices.empty() && std::any_of(levels.begin(), levels.end(), [](const CreatureLevel& level) { return level.level == 23; })) {
+        const bool hasEzra = std::any_of(kinds.begin(), kinds.end(), [](const CreatureKind& k) {
+            return lower_ascii(k.category) == "ancientguardian_heavy_named_00";
+        });
+        if (!hasEzra) {
+            std::uint32_t bodySlice = 0;
+            for (std::uint32_t i = 0; i < slices.size(); ++i) {
+                const std::string p = lower_ascii(slices[i].path);
+                if (p.find("ancient_amalgam") != std::string::npos || p.find("ancient_gargoyle") != std::string::npos) {
+                    bodySlice = i;
+                    break;
+                }
+            }
+            const auto crc32_lower = [](std::string_view text) -> std::uint32_t {
+                std::uint32_t crc = 0xFFFFFFFFu;
+                for (unsigned char ch : text) {
+                    const unsigned char lo = static_cast<unsigned char>(std::tolower(ch));
+                    crc ^= lo;
+                    for (int bit = 0; bit < 8; ++bit) {
+                        crc = (crc & 1u) ? ((crc >> 1) ^ 0xEDB88320u) : (crc >> 1);
+                    }
+                }
+                return ~crc;
+            };
+            CreatureKind ezra;
+            ezra.id = "AncientGuardian_Heavy_Named_00";
+            ezra.vitals = "AncientGuardian_Heavy_Boss";
+            ezra.category = "AncientGuardian_Heavy_Named_00";
+            ezra.vitalsId = crc32_lower(ezra.vitals);
+            ezra.categoryId = crc32_lower(ezra.category);
+            ezra.name = "Ezra the Forgemaster";
+            ezra.vitalsName = "Ezra the Forgemaster";
+            ezra.family = "Ancient";
+            ezra.creatureType = "Named_Solo";
+            ezra.healthFactor = 1.5F;
+            ezra.damageFactor = 1.0F;
+            ezra.level = 23;
+            ezra.bodies = {{bodySlice, 100}};
+            ezra.points = 1;
+            const std::uint32_t ezraKind = static_cast<std::uint32_t>(kinds.size());
+            kinds.push_back(std::move(ezra));
+
+            SpawnPoint sp;
+            sp.id = "phase5a-ezra-forgemaster-99a-msq-10";
+            sp.kind = ezraKind;
+            sp.level = 23;
+            sp.position = {9507.122F, 3986.593F, 125.443F};
+            sp.yaw = 0.0F;
+            sp.respawnMin = 30.0F;
+            sp.respawnMax = 45.0F;
+            sp.phases = kEachPhase;
+            points.push_back(std::move(sp));
+        }
+    }
     if (!set_full(std::move(slices), std::move(kinds), std::move(points), std::move(levels), std::move(routes), std::move(projectiles),
                   playerCapsule)) {
         return false;

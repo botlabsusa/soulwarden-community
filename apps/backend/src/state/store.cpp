@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <ctime>
 #include <random>
+#include <utility>
 
 #include <sqlite3.h>
 
@@ -15,7 +16,7 @@
 namespace soulwarden::backend::state {
 namespace {
 
-constexpr int kSchemaVersion = 28;
+constexpr int kSchemaVersion = 32;
 
 constexpr const char* kMigration28GuestAccounts = R"sql(
 CREATE TABLE IF NOT EXISTS guest_accounts(
@@ -29,6 +30,76 @@ CREATE TABLE IF NOT EXISTS guest_accounts(
     last_login_ns INTEGER NOT NULL DEFAULT 0
 );
 )sql";
+
+/**
+ * Stage B (Aeternum parity): the Styleselector / transmog appearances that a character collected by having the gear.
+ * One row is one appearance (the CRC-32 of the lower-case ArmorAppearanceM or ArmorAppearanceF name of the item catalog).
+ * A row that is there stays: a grant again changes nothing.
+ */
+constexpr const char* kMigration29TransmogUnlocks = R"sql(
+CREATE TABLE IF NOT EXISTS character_transmog_unlocks (
+    character_id TEXT NOT NULL,
+    appearance_crc INTEGER NOT NULL,
+    item_id TEXT NOT NULL DEFAULT '',
+    unlocked_at TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (character_id, appearance_crc)
+);
+)sql";
+
+/** Phase 5B (schema version 30): per-character unlocked mounts and active mount / daily feed state. */
+constexpr const char* kMigration30Mounts = R"sql(
+CREATE TABLE IF NOT EXISTS character_mounts (
+    character_id TEXT NOT NULL,
+    mount_id TEXT NOT NULL,
+    mount_name TEXT NOT NULL DEFAULT '',
+    mount_type TEXT NOT NULL DEFAULT 'Horse',
+    unlocked_at TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (character_id, mount_id)
+);
+CREATE TABLE IF NOT EXISTS character_mount_state (
+    character_id TEXT PRIMARY KEY,
+    active_mount_id TEXT NOT NULL DEFAULT '',
+    daily_feeds INTEGER NOT NULL DEFAULT 0,
+    feed_day TEXT NOT NULL DEFAULT ''
+);
+)sql";
+
+/** Phase 5E (schema version 31): the travel places (spirit shrines and inns) that a character discovered. */
+constexpr const char* kMigration31DiscoveredPlaces = R"sql(
+CREATE TABLE IF NOT EXISTS character_discovered_places (
+    character_id TEXT NOT NULL,
+    place_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    discovered_at_ns INTEGER NOT NULL,
+    PRIMARY KEY (character_id, place_id)
+);
+)sql";
+
+/** Phase 8A (schema version 32): Trade Skill Aptitude progress and daily Gypsum drop windows. */
+constexpr const char* kMigration32AptitudeAndGypsum = R"sql(
+CREATE TABLE IF NOT EXISTS character_aptitude (
+    character_id TEXT NOT NULL,
+    skill_id TEXT NOT NULL,
+    aptitude_level INTEGER NOT NULL DEFAULT 0,
+    aptitude_notch INTEGER NOT NULL DEFAULT 0,
+    aptitude_xp INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (character_id, skill_id)
+);
+CREATE TABLE IF NOT EXISTS character_gypsum_daily (
+    character_id TEXT NOT NULL,
+    gypsum_id TEXT NOT NULL,
+    count INTEGER NOT NULL DEFAULT 0,
+    window_start_ms INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (character_id, gypsum_id)
+);
+)sql";
+
+/** Stage B: the columns of the rested experience pool of a character (idempotent: a column that is there is not added again). */
+constexpr std::array<std::pair<const char*, const char*>, 3> kMigration29RestedColumns{{
+    {"rested_xp", "ALTER TABLE character_progress ADD COLUMN rested_xp INTEGER NOT NULL DEFAULT 0;"},
+    {"last_logout_at", "ALTER TABLE character_progress ADD COLUMN last_logout_at INTEGER NOT NULL DEFAULT 0;"},
+    {"last_logout_in_sanctuary", "ALTER TABLE character_progress ADD COLUMN last_logout_in_sanctuary INTEGER NOT NULL DEFAULT 0;"},
+}};
 
 constexpr const char* kMigration1 = R"sql(
 CREATE TABLE IF NOT EXISTS backend_metadata(
@@ -623,7 +694,7 @@ constexpr const char* kCharacterTables[] = {"items",        "currencies",       
                                             "craft_cooldowns", "character_quests",  "character_quest_tasks", "character_quest_pins",
                                             "character_quest_grants", "character_quest_undo", "character_quest_awards",
                                             "character_quest_repeats", "character_factions", "character_mission_offers",
-                                            "character_faction_offers", "character_daily_bonuses", "character_instances", "character_shop_cooldowns", "character_houses", "character_house_items", "character_storage_items", "town_project_missions", "character_fishing_records"};
+                                            "character_faction_offers", "character_daily_bonuses", "character_instances", "character_shop_cooldowns", "character_houses", "character_house_items", "character_storage_items", "town_project_missions", "character_fishing_records", "character_transmog_unlocks", "character_mounts", "character_mount_state", "character_discovered_places"};
 
 struct Statement {
     sqlite3_stmt* handle{nullptr};
@@ -1024,6 +1095,44 @@ bool Store::migrate() {
             return false;
         }
     }
+    if (version < 29) {
+        // Stage B (Aeternum parity): the rested experience pool with the logout metadata, and the collected transmog appearances.
+        bool ok = execute("BEGIN IMMEDIATE");
+        for (const auto& [column, sql] : kMigration29RestedColumns) {
+            if (!ok) {
+                break;
+            }
+            Statement statement(m_database, "SELECT COUNT(*) FROM pragma_table_info('character_progress') WHERE name=?1");
+            statement.bind(1, column);
+            const bool present = sqlite3_step(statement.handle) == SQLITE_ROW && sqlite3_column_int(statement.handle, 0) == 1;
+            ok = present || execute(sql);
+        }
+        if (!ok || !execute(kMigration29TransmogUnlocks) || !execute("PRAGMA user_version=29") || !execute("COMMIT")) {
+            (void)execute("ROLLBACK");
+            return false;
+        }
+    }
+    if (version < 30) {
+        if (!execute("BEGIN IMMEDIATE") || !execute(kMigration30Mounts) || !execute("PRAGMA user_version=30")
+            || !execute("COMMIT")) {
+            (void)execute("ROLLBACK");
+            return false;
+        }
+    }
+    if (version < 31) {
+        if (!execute("BEGIN IMMEDIATE") || !execute(kMigration31DiscoveredPlaces) || !execute("PRAGMA user_version=31")
+            || !execute("COMMIT")) {
+            (void)execute("ROLLBACK");
+            return false;
+        }
+    }
+    if (version < 32) {
+        if (!execute("BEGIN IMMEDIATE") || !execute(kMigration32AptitudeAndGypsum) || !execute("PRAGMA user_version=32")
+            || !execute("COMMIT")) {
+            (void)execute("ROLLBACK");
+            return false;
+        }
+    }
     if (version < kSchemaVersion) {
         log::write("store: database schema changed from version %d to version %d", version, kSchemaVersion);
     }
@@ -1229,6 +1338,48 @@ InsertResult Store::insert_character(const Character& character, const std::vect
             break;
         }
         if (!insert_quest_grant(character.characterId, grant)) {
+            result = InsertResult::failed;
+        }
+    }
+    // Stage A: the beach arrival baseline (level and experience) of a new character.
+    if (result == InsertResult::inserted && extra.progress) {
+        Statement statement(m_database,
+                            "INSERT INTO character_progress(character_id, level, experience, constitution, focus, "
+                            "strength, dexterity, intelligence) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)");
+        statement.bind(1, character.characterId);
+        sqlite3_bind_int64(statement.handle, 2, extra.progress->level);
+        sqlite3_bind_int64(statement.handle, 3, extra.progress->experience);
+        for (std::size_t type = 0; type < extra.progress->spent.size(); ++type) {
+            sqlite3_bind_int64(statement.handle, static_cast<int>(type) + 4, extra.progress->spent[type]);
+        }
+        if (sqlite3_step(statement.handle) != SQLITE_DONE) {
+            result = InsertResult::failed;
+        }
+    }
+    // Stage A: the starting trade skills of the archetype and the starter weapon masteries.
+    for (const SkillRows::Rank& rank : extra.ranks) {
+        if (result != InsertResult::inserted) {
+            break;
+        }
+        Statement statement(m_database,
+                            "INSERT OR REPLACE INTO progressions(character_id, progression_id, name, rank, points) "
+                            "VALUES(?1,?2,?3,?4,?5)");
+        statement.bind(1, character.characterId);
+        sqlite3_bind_int64(statement.handle, 2, rank.id);
+        statement.bind(3, rank.name);
+        sqlite3_bind_int64(statement.handle, 4, rank.rank);
+        sqlite3_bind_int64(statement.handle, 5, static_cast<sqlite3_int64>(rank.points));
+        if (sqlite3_step(statement.handle) != SQLITE_DONE) {
+            result = InsertResult::failed;
+        }
+    }
+    // Stage A: the starting coin of the beach arrival baseline.
+    if (result == InsertResult::inserted && extra.coin > 0) {
+        Statement statement(m_database, "INSERT INTO currencies(character_id, currency_id, amount) VALUES(?1,?2,?3)");
+        statement.bind(1, character.characterId);
+        statement.bind(2, kCurrencyCoin);
+        sqlite3_bind_int64(statement.handle, 3, static_cast<sqlite3_int64>(extra.coin));
+        if (sqlite3_step(statement.handle) != SQLITE_DONE) {
             result = InsertResult::failed;
         }
     }
@@ -3923,6 +4074,407 @@ bool Store::delete_guest_account(std::int64_t accountId) {
     }
     sqlite3_bind_int64(st.handle, 1, accountId);
     const bool ok = sqlite3_step(st.handle) == SQLITE_DONE && sqlite3_changes(m_database) > 0;
+    return end_write(ok);
+}
+
+
+RestedRow Store::rested(const std::string& characterId) {
+    std::lock_guard lock(m_mutex);
+    RestedRow row;
+    if (m_database == nullptr) {
+        return row;
+    }
+    Statement statement(m_database,
+                        "SELECT rested_xp, last_logout_at, last_logout_in_sanctuary FROM character_progress WHERE character_id=?1");
+    statement.bind(1, characterId);
+    if (sqlite3_step(statement.handle) == SQLITE_ROW) {
+        row.restedXp = static_cast<std::uint64_t>(std::max<sqlite3_int64>(sqlite3_column_int64(statement.handle, 0), 0));
+        row.lastLogoutAt = static_cast<std::int64_t>(sqlite3_column_int64(statement.handle, 1));
+        row.lastLogoutInSanctuary = sqlite3_column_int64(statement.handle, 2) != 0;
+    }
+    return row;
+}
+
+bool Store::set_rested_xp(const std::string& characterId, std::uint64_t restedXp) {
+    std::lock_guard lock(m_mutex);
+    if (!begin_write()) {
+        return false;
+    }
+    Statement statement(m_database,
+                        "INSERT INTO character_progress(character_id, rested_xp) VALUES(?1,?2) "
+                        "ON CONFLICT(character_id) DO UPDATE SET rested_xp=excluded.rested_xp");
+    statement.bind(1, characterId);
+    sqlite3_bind_int64(statement.handle, 2, static_cast<sqlite3_int64>(std::min<std::uint64_t>(restedXp, 0xFFFFFFFFULL)));
+    const bool ok = sqlite3_step(statement.handle) == SQLITE_DONE;
+    if (!ok) {
+        log::write("store: no write of the rested experience of character %s: %s", characterId.c_str(), sqlite3_errmsg(m_database));
+    }
+    return end_write(ok);
+}
+
+bool Store::set_logout_state(const std::string& characterId, std::int64_t lastLogoutAt, bool inSanctuary) {
+    std::lock_guard lock(m_mutex);
+    if (!begin_write()) {
+        return false;
+    }
+    Statement statement(m_database,
+                        "INSERT INTO character_progress(character_id, last_logout_at, last_logout_in_sanctuary) VALUES(?1,?2,?3) "
+                        "ON CONFLICT(character_id) DO UPDATE SET last_logout_at=excluded.last_logout_at, "
+                        "last_logout_in_sanctuary=excluded.last_logout_in_sanctuary");
+    statement.bind(1, characterId);
+    sqlite3_bind_int64(statement.handle, 2, static_cast<sqlite3_int64>(lastLogoutAt));
+    sqlite3_bind_int(statement.handle, 3, inSanctuary ? 1 : 0);
+    const bool ok = sqlite3_step(statement.handle) == SQLITE_DONE;
+    if (!ok) {
+        log::write("store: no write of the logout state of character %s: %s", characterId.c_str(), sqlite3_errmsg(m_database));
+    }
+    return end_write(ok);
+}
+
+std::vector<TransmogUnlockRow> Store::list_transmog_unlocks(const std::string& characterId) {
+    std::lock_guard lock(m_mutex);
+    std::vector<TransmogUnlockRow> rows;
+    if (m_database == nullptr) {
+        return rows;
+    }
+    Statement statement(m_database,
+                        "SELECT character_id, appearance_crc, item_id, unlocked_at FROM character_transmog_unlocks "
+                        "WHERE character_id=?1 ORDER BY unlocked_at, appearance_crc");
+    statement.bind(1, characterId);
+    while (sqlite3_step(statement.handle) == SQLITE_ROW) {
+        TransmogUnlockRow row;
+        const auto text = [&](int column) {
+            const unsigned char* value = sqlite3_column_text(statement.handle, column);
+            return value != nullptr ? std::string(reinterpret_cast<const char*>(value)) : std::string{};
+        };
+        row.characterId = text(0);
+        row.appearanceCrc = static_cast<std::uint32_t>(sqlite3_column_int64(statement.handle, 1));
+        row.itemId = text(2);
+        row.unlockedAt = text(3);
+        rows.push_back(std::move(row));
+    }
+    return rows;
+}
+
+bool Store::add_transmog_unlocks(const std::string& characterId, const std::vector<TransmogUnlockRow>& rows, std::size_t* added) {
+    if (added != nullptr) {
+        *added = 0;
+    }
+    if (rows.empty()) {
+        return true;
+    }
+    std::lock_guard lock(m_mutex);
+    if (!begin_write()) {
+        return false;
+    }
+    bool ok = true;
+    std::size_t count = 0;
+    const std::string now = now_iso8601();
+    for (const TransmogUnlockRow& row : rows) {
+        if (!ok || row.appearanceCrc == 0) {
+            continue;
+        }
+        Statement statement(m_database,
+                            "INSERT OR IGNORE INTO character_transmog_unlocks(character_id, appearance_crc, item_id, unlocked_at) "
+                            "VALUES(?1,?2,?3,?4)");
+        statement.bind(1, characterId);
+        sqlite3_bind_int64(statement.handle, 2, static_cast<sqlite3_int64>(row.appearanceCrc));
+        statement.bind(3, row.itemId);
+        statement.bind(4, row.unlockedAt.empty() ? now : row.unlockedAt);
+        ok = sqlite3_step(statement.handle) == SQLITE_DONE;
+        if (ok && sqlite3_changes(m_database) > 0) {
+            ++count;
+        }
+    }
+    if (!ok) {
+        log::write("store: no write of the transmog unlocks of character %s: %s", characterId.c_str(), sqlite3_errmsg(m_database));
+    }
+    const bool done = end_write(ok);
+    if (done && added != nullptr) {
+        *added = count;
+    }
+    return done;
+}
+
+bool Store::clear_transmog_unlocks(const std::string& characterId) {
+    std::lock_guard lock(m_mutex);
+    if (!begin_write()) {
+        return false;
+    }
+    Statement statement(m_database, "DELETE FROM character_transmog_unlocks WHERE character_id=?1");
+    statement.bind(1, characterId);
+    const bool ok = sqlite3_step(statement.handle) == SQLITE_DONE;
+    return end_write(ok);
+}
+
+std::vector<MountUnlockRow> Store::list_character_mounts(const std::string& characterId) {
+    std::lock_guard lock(m_mutex);
+    std::vector<MountUnlockRow> rows;
+    if (m_database == nullptr) {
+        return rows;
+    }
+    Statement statement(m_database,
+                        "SELECT character_id, mount_id, mount_name, mount_type, unlocked_at FROM character_mounts "
+                        "WHERE character_id=?1 ORDER BY unlocked_at, mount_id");
+    statement.bind(1, characterId);
+    while (sqlite3_step(statement.handle) == SQLITE_ROW) {
+        MountUnlockRow row;
+        const auto text = [&](int column) {
+            const unsigned char* value = sqlite3_column_text(statement.handle, column);
+            return value != nullptr ? std::string(reinterpret_cast<const char*>(value)) : std::string{};
+        };
+        row.characterId = text(0);
+        row.mountId = text(1);
+        row.mountName = text(2);
+        row.mountType = text(3);
+        row.unlockedAt = text(4);
+        rows.push_back(std::move(row));
+    }
+    return rows;
+}
+
+bool Store::unlock_character_mount(const MountUnlockRow& row, bool* inserted) {
+    if (inserted != nullptr) {
+        *inserted = false;
+    }
+    std::lock_guard lock(m_mutex);
+    if (!begin_write()) {
+        return false;
+    }
+    const std::string when = row.unlockedAt.empty() ? now_iso8601() : row.unlockedAt;
+    Statement statement(m_database,
+                        "INSERT OR IGNORE INTO character_mounts(character_id, mount_id, mount_name, mount_type, unlocked_at) "
+                        "VALUES(?1,?2,?3,?4,?5)");
+    statement.bind(1, row.characterId);
+    statement.bind(2, row.mountId);
+    statement.bind(3, row.mountName);
+    statement.bind(4, row.mountType);
+    statement.bind(5, when);
+    const bool ok = sqlite3_step(statement.handle) == SQLITE_DONE;
+    const bool changed = ok && sqlite3_changes(m_database) > 0;
+    const bool done = end_write(ok);
+    if (done && inserted != nullptr) {
+        *inserted = changed;
+    }
+    return done;
+}
+
+MountStateRow Store::mount_state(const std::string& characterId) {
+    std::lock_guard lock(m_mutex);
+    MountStateRow row;
+    row.characterId = characterId;
+    if (m_database == nullptr) {
+        return row;
+    }
+    Statement statement(m_database,
+                        "SELECT active_mount_id, daily_feeds, feed_day FROM character_mount_state WHERE character_id=?1");
+    statement.bind(1, characterId);
+    if (sqlite3_step(statement.handle) == SQLITE_ROW) {
+        const auto text = [&](int column) {
+            const unsigned char* value = sqlite3_column_text(statement.handle, column);
+            return value != nullptr ? std::string(reinterpret_cast<const char*>(value)) : std::string{};
+        };
+        row.activeMountId = text(0);
+        row.dailyFeeds = static_cast<std::uint32_t>(std::max<sqlite3_int64>(0, sqlite3_column_int64(statement.handle, 1)));
+        row.feedDay = text(2);
+    }
+    return row;
+}
+
+bool Store::save_mount_state(const MountStateRow& row) {
+    std::lock_guard lock(m_mutex);
+    if (!begin_write()) {
+        return false;
+    }
+    Statement statement(m_database,
+                        "INSERT INTO character_mount_state(character_id, active_mount_id, daily_feeds, feed_day) "
+                        "VALUES(?1,?2,?3,?4) "
+                        "ON CONFLICT(character_id) DO UPDATE SET "
+                        "active_mount_id=excluded.active_mount_id, "
+                        "daily_feeds=excluded.daily_feeds, "
+                        "feed_day=excluded.feed_day");
+    statement.bind(1, row.characterId);
+    statement.bind(2, row.activeMountId);
+    sqlite3_bind_int64(statement.handle, 3, static_cast<sqlite3_int64>(row.dailyFeeds));
+    statement.bind(4, row.feedDay);
+    const bool ok = sqlite3_step(statement.handle) == SQLITE_DONE;
+    return end_write(ok);
+}
+
+bool Store::clear_character_mounts(const std::string& characterId) {
+    std::lock_guard lock(m_mutex);
+    if (!begin_write()) {
+        return false;
+    }
+    bool ok = true;
+    {
+        Statement s1(m_database, "DELETE FROM character_mounts WHERE character_id=?1");
+        s1.bind(1, characterId);
+        ok = sqlite3_step(s1.handle) == SQLITE_DONE;
+    }
+    if (ok) {
+        Statement s2(m_database, "DELETE FROM character_mount_state WHERE character_id=?1");
+        s2.bind(1, characterId);
+        ok = sqlite3_step(s2.handle) == SQLITE_DONE;
+    }
+    return end_write(ok);
+}
+
+
+std::vector<DiscoveredPlaceRow> Store::list_discovered_places(const std::string& characterId) {
+    std::lock_guard lock(m_mutex);
+    std::vector<DiscoveredPlaceRow> rows;
+    if (m_database == nullptr) {
+        return rows;
+    }
+    Statement statement(m_database,
+                        "SELECT character_id, place_id, kind, discovered_at_ns FROM character_discovered_places "
+                        "WHERE character_id=?1 ORDER BY discovered_at_ns, place_id");
+    statement.bind(1, characterId);
+    while (sqlite3_step(statement.handle) == SQLITE_ROW) {
+        DiscoveredPlaceRow row;
+        const auto text = [&](int column) {
+            const unsigned char* value = sqlite3_column_text(statement.handle, column);
+            return value != nullptr ? std::string(reinterpret_cast<const char*>(value)) : std::string{};
+        };
+        row.characterId = text(0);
+        row.placeId = text(1);
+        row.kind = text(2);
+        row.discoveredAtNs = static_cast<std::int64_t>(sqlite3_column_int64(statement.handle, 3));
+        rows.push_back(std::move(row));
+    }
+    return rows;
+}
+
+bool Store::mark_place_discovered(const std::string& characterId, const std::string& placeId, const std::string& kind,
+                                  std::int64_t atNs) {
+    std::lock_guard lock(m_mutex);
+    if (m_database == nullptr || !begin_write()) {
+        return false;
+    }
+    Statement statement(m_database,
+                        "INSERT OR IGNORE INTO character_discovered_places(character_id, place_id, kind, discovered_at_ns) "
+                        "VALUES(?1,?2,?3,?4)");
+    statement.bind(1, characterId);
+    statement.bind(2, placeId);
+    statement.bind(3, kind);
+    sqlite3_bind_int64(statement.handle, 4, static_cast<sqlite3_int64>(atNs));
+    const bool ok = sqlite3_step(statement.handle) == SQLITE_DONE;
+    return end_write(ok);
+}
+
+bool Store::remove_discovered_place(const std::string& characterId, const std::string& placeId) {
+    std::lock_guard lock(m_mutex);
+    if (m_database == nullptr || !begin_write()) {
+        return false;
+    }
+    Statement statement(m_database, "DELETE FROM character_discovered_places WHERE character_id=?1 AND place_id=?2");
+    statement.bind(1, characterId);
+    statement.bind(2, placeId);
+    const bool ok = sqlite3_step(statement.handle) == SQLITE_DONE;
+    return end_write(ok);
+}
+
+std::vector<AptitudeRow> Store::list_aptitude(const std::string& characterId) {
+    std::lock_guard lock(m_mutex);
+    std::vector<AptitudeRow> rows;
+    if (m_database == nullptr) {
+        return rows;
+    }
+    Statement statement(m_database,
+                        "SELECT character_id, skill_id, aptitude_level, aptitude_notch, aptitude_xp "
+                        "FROM character_aptitude WHERE character_id=?1 ORDER BY skill_id ASC");
+    statement.bind(1, characterId);
+    while (sqlite3_step(statement.handle) == SQLITE_ROW) {
+        AptitudeRow row;
+        const auto text = [&](int column) -> std::string {
+            const unsigned char* value = sqlite3_column_text(statement.handle, column);
+            return value != nullptr ? std::string(reinterpret_cast<const char*>(value)) : std::string{};
+        };
+        row.characterId = text(0);
+        row.skillId = text(1);
+        row.aptitudeLevel = static_cast<std::uint32_t>(std::max<sqlite3_int64>(0, sqlite3_column_int64(statement.handle, 2)));
+        row.aptitudeNotch = static_cast<std::uint32_t>(std::max<sqlite3_int64>(0, sqlite3_column_int64(statement.handle, 3)));
+        row.aptitudeXp = static_cast<std::uint64_t>(std::max<sqlite3_int64>(0, sqlite3_column_int64(statement.handle, 4)));
+        rows.push_back(std::move(row));
+    }
+    return rows;
+}
+
+AptitudeRow Store::aptitude_row(const std::string& characterId, const std::string& skillId) {
+    std::lock_guard lock(m_mutex);
+    AptitudeRow row;
+    row.characterId = characterId;
+    row.skillId = skillId;
+    if (m_database == nullptr) {
+        return row;
+    }
+    Statement statement(m_database,
+                        "SELECT aptitude_level, aptitude_notch, aptitude_xp "
+                        "FROM character_aptitude WHERE character_id=?1 AND skill_id=?2");
+    statement.bind(1, characterId);
+    statement.bind(2, skillId);
+    if (sqlite3_step(statement.handle) == SQLITE_ROW) {
+        row.aptitudeLevel = static_cast<std::uint32_t>(std::max<sqlite3_int64>(0, sqlite3_column_int64(statement.handle, 0)));
+        row.aptitudeNotch = static_cast<std::uint32_t>(std::max<sqlite3_int64>(0, sqlite3_column_int64(statement.handle, 1)));
+        row.aptitudeXp = static_cast<std::uint64_t>(std::max<sqlite3_int64>(0, sqlite3_column_int64(statement.handle, 2)));
+    }
+    return row;
+}
+
+bool Store::save_aptitude(const AptitudeRow& row) {
+    std::lock_guard lock(m_mutex);
+    if (m_database == nullptr || !begin_write()) {
+        return false;
+    }
+    Statement statement(m_database,
+                        "INSERT INTO character_aptitude(character_id, skill_id, aptitude_level, aptitude_notch, aptitude_xp) "
+                        "VALUES(?1,?2,?3,?4,?5) "
+                        "ON CONFLICT(character_id, skill_id) DO UPDATE SET "
+                        "aptitude_level=excluded.aptitude_level, aptitude_notch=excluded.aptitude_notch, aptitude_xp=excluded.aptitude_xp");
+    statement.bind(1, row.characterId);
+    statement.bind(2, row.skillId);
+    sqlite3_bind_int64(statement.handle, 3, static_cast<sqlite3_int64>(row.aptitudeLevel));
+    sqlite3_bind_int64(statement.handle, 4, static_cast<sqlite3_int64>(row.aptitudeNotch));
+    sqlite3_bind_int64(statement.handle, 5, static_cast<sqlite3_int64>(row.aptitudeXp));
+    const bool ok = sqlite3_step(statement.handle) == SQLITE_DONE;
+    return end_write(ok);
+}
+
+GypsumDailyRow Store::gypsum_daily(const std::string& characterId, const std::string& gypsumId) {
+    std::lock_guard lock(m_mutex);
+    GypsumDailyRow row;
+    row.characterId = characterId;
+    row.gypsumId = gypsumId;
+    if (m_database == nullptr) {
+        return row;
+    }
+    Statement statement(m_database,
+                        "SELECT count, window_start_ms FROM character_gypsum_daily WHERE character_id=?1 AND gypsum_id=?2");
+    statement.bind(1, characterId);
+    statement.bind(2, gypsumId);
+    if (sqlite3_step(statement.handle) == SQLITE_ROW) {
+        row.count = static_cast<std::uint32_t>(std::max<sqlite3_int64>(0, sqlite3_column_int64(statement.handle, 0)));
+        row.windowStartMs = static_cast<std::int64_t>(sqlite3_column_int64(statement.handle, 1));
+    }
+    return row;
+}
+
+bool Store::save_gypsum_daily(const GypsumDailyRow& row) {
+    std::lock_guard lock(m_mutex);
+    if (m_database == nullptr || !begin_write()) {
+        return false;
+    }
+    Statement statement(m_database,
+                        "INSERT INTO character_gypsum_daily(character_id, gypsum_id, count, window_start_ms) "
+                        "VALUES(?1,?2,?3,?4) "
+                        "ON CONFLICT(character_id, gypsum_id) DO UPDATE SET "
+                        "count=excluded.count, window_start_ms=excluded.window_start_ms");
+    statement.bind(1, row.characterId);
+    statement.bind(2, row.gypsumId);
+    sqlite3_bind_int64(statement.handle, 3, static_cast<sqlite3_int64>(row.count));
+    sqlite3_bind_int64(statement.handle, 4, static_cast<sqlite3_int64>(row.windowStartMs));
+    const bool ok = sqlite3_step(statement.handle) == SQLITE_DONE;
     return end_write(ok);
 }
 

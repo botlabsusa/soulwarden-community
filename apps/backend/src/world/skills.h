@@ -68,6 +68,11 @@ struct SkillResult {
     std::uint64_t points{0};
     /** Weapons: the free mastery points after the request. */
     std::uint32_t freePoints{0};
+    /** Phase 8A: Trade Skill Aptitude state after post-cap XP rollover (level, notch 0..2, XP toward next notch, crates awarded). */
+    std::uint32_t aptitudeLevel{0};
+    std::uint32_t aptitudeNotch{0};
+    std::uint64_t aptitudeXp{0};
+    std::uint32_t aptitudeCratesAwarded{0};
 
     [[nodiscard]] bool ok() const {
         return error == ProgressError::none;
@@ -242,6 +247,10 @@ public:
         std::uint64_t rankExperience{0};
         /** Stage QG1: the GainXP bonus of the territory of the character in the world (experience_card), for the experience of a rank. */
         float experienceBonus{0.0F};
+        /** Phase 8A: Pending Trade Skill Aptitude writes, daily Emerald Gypsum counter, and reward items to grant on finish(). */
+        std::vector<state::AptitudeRow> aptitudeWrites;
+        std::optional<state::GypsumDailyRow> gypsumDailyWrite;
+        std::vector<std::string> aptitudeRewards;
 
         [[nodiscard]] bool ok() const {
             return error == ProgressError::none;
@@ -314,6 +323,10 @@ public:
      *         the same rules as plan_trees. `noTables` with no progression tables.
      */
     [[nodiscard]] ProgressError check_trees(const std::vector<TreeBuild>& trees) const;
+    /** Phase 8A: Returns persisted Trade Skill Aptitude progress for one trade skill of a character. */
+    [[nodiscard]] state::AptitudeRow aptitude_of(const std::string& characterId, std::string_view skillId) const;
+    /** Phase 8A: Lists all persisted Trade Skill Aptitude rows of a character. */
+    [[nodiscard]] std::vector<state::AptitudeRow> aptitudes_of(const std::string& characterId) const;
     /** Writes the rows of a plan (in a batch: a savepoint). @return False: the database did not take them. */
     [[nodiscard]] bool write(const Plan& plan);
     /** Changes the entity of a written plan, marks its states, and refreshes the gear. */
@@ -325,9 +338,8 @@ private:
     Plan stage(const std::string& characterId, Change&& apply);
     /** The trees of a build on a skill set (plan_trees, check_trees). */
     [[nodiscard]] ProgressError trees_into(SkillSet& skills, Touched& touched, const std::vector<TreeBuild>& trees) const;
-    /** The experience of add_experience on a skill set. */
-    [[nodiscard]] ProgressError experience_into(SkillSet& skills, Touched& touched, SkillResult& result, std::string_view id,
-                                                std::uint64_t amount, bool applyTuning = true) const;
+    /** The experience of add_experience on a plan (including Phase 8A Trade Skill Aptitude post-cap rollover). */
+    [[nodiscard]] ProgressError experience_into(Plan& plan, std::string_view id, std::uint64_t amount, bool applyTuning = true) const;
     /** The rank of set_rank on a skill set. */
     [[nodiscard]] ProgressError rank_into(SkillSet& skills, Touched& touched, SkillResult& result, std::string_view id,
                                           gamedata::ProgressionKind kind, std::uint32_t rank, std::uint64_t points) const;

@@ -637,6 +637,12 @@ public:
     [[nodiscard]] bool mode_task_active(const Entity& entity, std::string_view mode, const std::vector<std::string>& keys);
     /** The items (bag or paperdoll) of a character changed (World::touch): its possession and equip tasks look again at the next tick. */
     void items_touched(const Entity& entity);
+    /**
+     * SD-52: completes each Active task of the objective whose TaskID is in tasks (the FTUE beach weapon pickups, whose rows name
+     * their weapon in FailOnCondition and have no ItemName, so the possession rule can never see the item).
+     * Returns the number of tasks completed.
+     */
+    std::size_t complete_active_tasks(Entity& entity, std::string_view objective, const std::vector<std::string>& tasks);
     /** The accepted position of a character changed (World::place): its tasks of a place look again at the next tick. */
     void moved(const Entity& entity);
     /** Stage QG6b: the look of the place tasks of a character one second after a patrol sample inside (a timer of the world clock). */

@@ -16,7 +16,9 @@
 #include "server/http/routes.h"
 #include "world/solo_exchange.h"
 #include "service/guest_auth.h"
+#include "gamedata/travel_places.h"
 #include "world/solo_tuning.h"
+#include "world/mutators.h"
 
 // The admin interface: the routes of the tool window of the game hook. Each start of the
 // backend has them when the launcher gave it a token (admin_access.h): they are a function for
@@ -1062,6 +1064,420 @@ service::HttpResponse post_housing(const Services& services, const AdminAccess& 
 }
 
 
+
+// Stage B (Aeternum parity): the rested experience pool and the collected transmog appearances of a character.
+std::optional<std::string> stage_b_character(world::World& target, const std::string& wanted) {
+    if (wanted.empty() || !target.store().find_character(wanted)) {
+        return std::nullopt;
+    }
+    return wanted;
+}
+
+json rested_json(world::World& target, const std::string& characterId) {
+    const state::RestedRow row = target.store().rested(characterId);
+    const std::uint32_t level = target.progress().view(characterId).value_or(world::ProgressView{}).progression.level;
+    const std::uint64_t levelXp = target.progress().level_experience(level);
+    const world::Entity* entity = target.find_character(characterId);
+    return json{
+        {"characterId", characterId},
+        {"restedXp", target.progress().rested_experience(characterId)},
+        {"level", level},
+        {"levelExperience", levelXp},
+        {"restedCap", levelXp * 3 / 2},
+        {"lastLogoutAt", row.lastLogoutAt},
+        {"lastLogoutInSanctuary", row.lastLogoutInSanctuary},
+        {"inWorld", entity != nullptr},
+        {"inSettlementNow", entity != nullptr ? json(target.in_settlement(*entity)) : json(nullptr)},
+        {"restedXpEnabled", target.solo_tuning().restedXpEnabled},
+        {"restedXpAccrualMultiplier", target.solo_tuning().restedXpAccrualMultiplier},
+        {"schemaVersion", target.store().schema_version()},
+    };
+}
+
+service::HttpResponse get_rested(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    const auto steamId = caller(access, context, refusal);
+    if (!steamId) {
+        return refusal;
+    }
+    const commands::QueryArguments query(context.request);
+    const std::string wanted = query.text("characterId").value_or(query.text("character").value_or(""));
+    return in_world(services, [wanted](world::World& target) -> service::HttpResponse {
+        const auto characterId = stage_b_character(target, wanted);
+        if (!characterId) {
+            return message(wanted.empty() ? 400 : 404, wanted.empty() ? "give characterId=ID" : kNoCharacter);
+        }
+        return json_reply(200, rested_json(target, *characterId).dump());
+    });
+}
+
+service::HttpResponse post_rested(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    const auto steamId = caller(access, context, refusal);
+    if (!steamId) {
+        return refusal;
+    }
+    json body;
+    std::string parseErr;
+    if (!parse_json_object(context.request.body, false, body, parseErr)) {
+        return message(400, parseErr);
+    }
+    std::string wanted;
+    if (body.contains("characterId") && body["characterId"].is_string()) {
+        wanted = body["characterId"].get<std::string>();
+    } else if (body.contains("character") && body["character"].is_string()) {
+        wanted = body["character"].get<std::string>();
+    }
+    const bool hasSet = body.contains("restedXp");
+    const bool hasAdd = body.contains("addRestedXp");
+    if (hasSet == hasAdd) {
+        return message(400, "give exactly one of restedXp or addRestedXp");
+    }
+    const json& value = hasSet ? body["restedXp"] : body["addRestedXp"];
+    if (!value.is_number_integer() || value.get<std::int64_t>() < 0 || value.get<std::int64_t>() > 4000000000LL) {
+        return message(400, "restedXp and addRestedXp must be whole numbers from 0 to 4000000000");
+    }
+    const std::uint64_t amount = static_cast<std::uint64_t>(value.get<std::int64_t>());
+    return in_world(services, [wanted, hasSet, amount](world::World& target) -> service::HttpResponse {
+        const auto characterId = stage_b_character(target, wanted);
+        if (!characterId) {
+            return message(wanted.empty() ? 400 : 404, wanted.empty() ? "give characterId" : kNoCharacter);
+        }
+        const std::uint64_t next = hasSet ? amount : target.progress().rested_experience(*characterId) + amount;
+        if (!target.progress().set_rested_experience(*characterId, next)) {
+            return message(500, "the database did not accept the rested experience");
+        }
+        return json_reply(200, rested_json(target, *characterId).dump());
+    });
+}
+
+json transmog_json(world::World& target, const std::string& characterId) {
+    json unlocks = json::array();
+    for (const state::TransmogUnlockRow& row : target.store().list_transmog_unlocks(characterId)) {
+        unlocks.push_back({{"appearanceCrc", row.appearanceCrc}, {"itemId", row.itemId}, {"unlockedAt", row.unlockedAt}});
+    }
+    return json{
+        {"characterId", characterId},
+        {"unlockCount", unlocks.size()},
+        {"unlocks", std::move(unlocks)},
+        {"unlockAllStoreCosmetics", target.solo_tuning().unlockAllStoreCosmetics},
+        {"schemaVersion", target.store().schema_version()},
+    };
+}
+
+service::HttpResponse get_transmog(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    const auto steamId = caller(access, context, refusal);
+    if (!steamId) {
+        return refusal;
+    }
+    const commands::QueryArguments query(context.request);
+    const std::string wanted = query.text("characterId").value_or(query.text("character").value_or(""));
+    return in_world(services, [wanted](world::World& target) -> service::HttpResponse {
+        const auto characterId = stage_b_character(target, wanted);
+        if (!characterId) {
+            return message(wanted.empty() ? 400 : 404, wanted.empty() ? "give characterId=ID" : kNoCharacter);
+        }
+        // The gear that the character has counts as collected (covers items stored before this stage).
+        (void)target.inventory().record_transmog_unlocks_of_holdings(*characterId);
+        return json_reply(200, transmog_json(target, *characterId).dump());
+    });
+}
+
+service::HttpResponse post_transmog(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    const auto steamId = caller(access, context, refusal);
+    if (!steamId) {
+        return refusal;
+    }
+    json body;
+    std::string parseErr;
+    if (!parse_json_object(context.request.body, false, body, parseErr)) {
+        return message(400, parseErr);
+    }
+    std::string wanted;
+    if (body.contains("characterId") && body["characterId"].is_string()) {
+        wanted = body["characterId"].get<std::string>();
+    }
+    std::string action = body.contains("action") && body["action"].is_string() ? body["action"].get<std::string>() : "unlock";
+    std::vector<std::string> itemIds;
+    if (body.contains("itemId") && body["itemId"].is_string()) {
+        itemIds.push_back(body["itemId"].get<std::string>());
+    }
+    if (body.contains("itemIds") && body["itemIds"].is_array()) {
+        for (const json& id : body["itemIds"]) {
+            if (id.is_string()) {
+                itemIds.push_back(id.get<std::string>());
+            }
+        }
+    }
+    if (action != "unlock" && action != "clear" && action != "sync") {
+        return message(400, "action must be unlock, sync, or clear");
+    }
+    return in_world(services, [wanted, action, itemIds](world::World& target) -> service::HttpResponse {
+        const auto characterId = stage_b_character(target, wanted);
+        if (!characterId) {
+            return message(wanted.empty() ? 400 : 404, wanted.empty() ? "give characterId" : kNoCharacter);
+        }
+        if (action == "clear") {
+            if (!target.store().clear_transmog_unlocks(*characterId)) {
+                return message(500, "the database did not accept the change");
+            }
+        } else if (action == "sync") {
+            (void)target.inventory().record_transmog_unlocks_of_holdings(*characterId);
+        } else {
+            if (itemIds.empty()) {
+                return message(400, "give itemId or itemIds");
+            }
+            (void)target.inventory().record_transmog_unlocks(*characterId, itemIds);
+        }
+        return json_reply(200, transmog_json(target, *characterId).dump());
+    });
+}
+
+json mounts_json(world::World& target, const std::string& characterId) {
+    const world::MountStatusSnapshot snap = target.mounts().status(characterId);
+    json unlocked = json::array();
+    for (const state::MountUnlockRow& row : snap.unlockedMounts) {
+        unlocked.push_back({
+            {"mountId", row.mountId},
+            {"mountName", row.mountName},
+            {"mountType", row.mountType},
+            {"unlockedAt", row.unlockedAt},
+        });
+    }
+    return json{
+        {"characterId", snap.characterId},
+        {"unlockedMounts", std::move(unlocked)},
+        {"activeMountId", snap.activeMountId},
+        {"mounted", snap.mounted},
+        {"sprinting", snap.sprinting},
+        {"inCombat", snap.inCombat},
+        {"ridingRank", snap.ridingRank},
+        {"ridingPoints", snap.ridingPoints},
+        {"ridingCap", snap.ridingCap},
+        {"ridingSpeedBonus", snap.ridingSpeedBonus},
+        {"moveMultiplier", snap.moveMultiplier},
+        {"sprintMultiplier", snap.sprintMultiplier},
+        {"dailyFeeds", snap.dailyFeeds},
+        {"dailyFeedCap", snap.dailyFeedCap},
+        {"feedDay", snap.feedDay},
+    };
+}
+
+service::HttpResponse get_mounts(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    const auto steamId = caller(access, context, refusal);
+    if (!steamId) {
+        return refusal;
+    }
+    const commands::QueryArguments query(context.request);
+    const std::string wanted = query.text("characterId").value_or(query.text("character").value_or(""));
+    return in_world(services, [wanted](world::World& target) -> service::HttpResponse {
+        const auto characterId = stage_b_character(target, wanted);
+        if (!characterId) {
+            return message(wanted.empty() ? 400 : 404, wanted.empty() ? "give characterId=ID" : kNoCharacter);
+        }
+        return json_reply(200, mounts_json(target, *characterId).dump());
+    });
+}
+
+service::HttpResponse post_mounts(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    const auto steamId = caller(access, context, refusal);
+    if (!steamId) {
+        return refusal;
+    }
+    json body;
+    std::string parseErr;
+    if (!parse_json_object(context.request.body, false, body, parseErr)) {
+        return message(400, parseErr);
+    }
+    const std::string wanted = body.contains("characterId") && body["characterId"].is_string()
+                                   ? body["characterId"].get<std::string>()
+                                   : std::string{};
+    const std::string action = body.contains("action") && body["action"].is_string()
+                                   ? body["action"].get<std::string>()
+                                   : std::string{"unlock"};
+    const std::string mountId = body.contains("mountId") && body["mountId"].is_string()
+                                    ? body["mountId"].get<std::string>()
+                                    : std::string{world::mount_rules::kMountMoonshadowId};
+    const std::string mountName = body.contains("mountName") && body["mountName"].is_string()
+                                      ? body["mountName"].get<std::string>()
+                                      : std::string{};
+    const std::string mountType = body.contains("mountType") && body["mountType"].is_string()
+                                      ? body["mountType"].get<std::string>()
+                                      : std::string{};
+    const std::uint32_t tier = body.contains("tier") && body["tier"].is_number_unsigned()
+                                   ? body["tier"].get<std::uint32_t>()
+                                   : 1U;
+    return in_world(services, [=](world::World& target) -> service::HttpResponse {
+        const auto characterId = stage_b_character(target, wanted);
+        if (!characterId) {
+            return message(wanted.empty() ? 400 : 404, wanted.empty() ? "give characterId" : kNoCharacter);
+        }
+        if (action == "unlock") {
+            const auto res = target.mounts().unlock(*characterId, mountId, mountName, mountType);
+            if (!res.ok()) {
+                return message(400, world::mount_error_text(res.error));
+            }
+        } else if (action == "select") {
+            const auto res = target.mounts().select(*characterId, mountId);
+            if (!res.ok()) {
+                return message(400, world::mount_error_text(res.error));
+            }
+        } else if (action == "summon") {
+            const auto res = target.mounts().summon(*characterId);
+            if (!res.ok()) {
+                return message(400, world::mount_error_text(res.error));
+            }
+        } else if (action == "sprint") {
+            const auto res = target.mounts().sprint(*characterId);
+            if (!res.ok()) {
+                return message(400, world::mount_error_text(res.error));
+            }
+        } else if (action == "dismount") {
+            const auto res = target.mounts().dismount(*characterId, "admin");
+            if (!res.ok()) {
+                return message(400, world::mount_error_text(res.error));
+            }
+        } else if (action == "feed") {
+            const auto res = target.mounts().feed(*characterId, tier);
+            if (!res.ok()) {
+                return message(400, world::mount_error_text(res.error));
+            }
+        } else {
+            return message(400, "unknown action (expected unlock, select, summon, sprint, dismount, feed)");
+        }
+        return json_reply(200, mounts_json(target, *characterId).dump());
+    });
+}
+
+
+// Phase 5C: gear salvage, gear repair, and the repair parts of a character.
+json salvage_repair_json(world::World& target, const std::string& characterId) {
+    world::Inventory& inventory = target.inventory();
+    const auto holdings = inventory.holdings(characterId);
+    json damaged = json::array();
+    json gear = json::array();
+    std::uint64_t coin = 0;
+    if (holdings) {
+        coin = holdings->wallet.coin;
+        const auto add = [&](const world::ItemInstance& item, int container, std::uint32_t slot) {
+            if (item.maxDurability > 0 && item.durability < item.maxDurability) {
+                damaged.push_back({{"container", container}, {"slot", slot}, {"itemId", item.itemId}, {"durability", item.durability},
+                                   {"maxDurability", item.maxDurability}});
+            }
+            if (container == state::kContainerBag && inventory.salvageable_gear(item.itemId)) {
+                gear.push_back({{"slot", slot}, {"itemId", item.itemId}, {"quantity", item.quantity},
+                                {"locked", (item.flags & world::kItemLocked) != 0}});
+            }
+        };
+        for (std::uint32_t slot = 0; slot < holdings->bag.slots.size(); ++slot) {
+            if (holdings->bag.slots[slot].item) {
+                add(*holdings->bag.slots[slot].item, state::kContainerBag, slot);
+            }
+        }
+        for (const auto& [slot, entry] : holdings->equipment.slots) {
+            if (entry.item) {
+                add(*entry.item, state::kContainerPaperdoll, slot);
+            }
+        }
+    }
+    return json{
+        {"characterId", characterId},
+        {"coin", coin},
+        {"repairParts", inventory.repair_parts(characterId)},
+        {"repairPartsCap", world::Inventory::kRepairPartsCap},
+        {"deathDurabilityLossPercent", target.solo_tuning().deathDurabilityLossPercent},
+        {"damagedGear", std::move(damaged)},
+        {"salvageableGear", std::move(gear)},
+    };
+}
+
+std::string salvage_repair_character(const json& body) {
+    if (body.contains("characterId") && body["characterId"].is_string()) {
+        return body["characterId"].get<std::string>();
+    }
+    if (body.contains("character") && body["character"].is_string()) {
+        return body["character"].get<std::string>();
+    }
+    return {};
+}
+
+service::HttpResponse get_salvage_repair(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    const auto steamId = caller(access, context, refusal);
+    if (!steamId) {
+        return refusal;
+    }
+    const commands::QueryArguments query(context.request);
+    const std::string wanted = query.text("characterId").value_or(query.text("character").value_or(""));
+    return in_world(services, [wanted](world::World& target) -> service::HttpResponse {
+        const auto characterId = stage_b_character(target, wanted);
+        if (!characterId) {
+            return message(wanted.empty() ? 400 : 404, wanted.empty() ? "give characterId=ID" : kNoCharacter);
+        }
+        return json_reply(200, salvage_repair_json(target, *characterId).dump());
+    });
+}
+
+service::HttpResponse post_salvage_repair(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    const auto steamId = caller(access, context, refusal);
+    if (!steamId) {
+        return refusal;
+    }
+    json body;
+    std::string parseErr;
+    if (!parse_json_object(context.request.body, false, body, parseErr)) {
+        return message(400, parseErr);
+    }
+    const std::string wanted = salvage_repair_character(body);
+    const std::string action = body.contains("action") && body["action"].is_string() ? body["action"].get<std::string>() : std::string{};
+    const auto whole = [&](const char* key, std::uint32_t fallback) -> std::uint32_t {
+        if (body.contains(key) && body[key].is_number_unsigned()) {
+            return body[key].get<std::uint32_t>();
+        }
+        return fallback;
+    };
+    const std::uint32_t slot = whole("slot", 0);
+    const std::uint32_t quantity = whole("quantity", 1);
+    const int container = static_cast<int>(whole("container", 1));
+    const bool useRepairKit = body.contains("useRepairKit") && body["useRepairKit"].is_boolean() && body["useRepairKit"].get<bool>();
+    const bool hasParts = body.contains("repairParts") && body["repairParts"].is_number_unsigned();
+    const std::uint64_t parts = hasParts ? body["repairParts"].get<std::uint64_t>() : 0;
+    return in_world(services, [=](world::World& target) -> service::HttpResponse {
+        const auto characterId = stage_b_character(target, wanted);
+        if (!characterId) {
+            return message(wanted.empty() ? 400 : 404, wanted.empty() ? "give characterId" : kNoCharacter);
+        }
+        json outcome;
+        if (action == "salvage") {
+            const world::SalvageResult r = target.inventory().salvage(*characterId, slot, quantity);
+            outcome = {{"ok", r.ok()}, {"itemId", r.itemId}, {"salvaged", r.salvaged}, {"coin", r.coin}, {"repairParts", r.repairParts},
+                       {"error", r.ok() ? "" : (r.error != world::ItemError::none ? world::item_error_text(r.error) : r.detail)}};
+        } else if (action == "repair" || action == "repairAll") {
+            const world::RepairResult r = action == "repair" ? target.inventory().repair_item(*characterId, container, slot, useRepairKit)
+                                                             : target.inventory().repair_all(*characterId, useRepairKit);
+            outcome = {{"ok", r.ok()}, {"repaired", r.repaired}, {"kitsUsed", r.kitsUsed}, {"coinCost", r.coinCost},
+                       {"repairPartsCost", r.repairPartsCost},
+                       {"error", r.ok() ? "" : (r.error != world::ItemError::none && r.detail.empty() ? world::item_error_text(r.error) : r.detail)}};
+        } else if (action == "setRepairParts") {
+            if (!hasParts) {
+                return message(400, "give repairParts (0 to 2000)");
+            }
+            outcome = {{"ok", target.inventory().set_repair_parts(*characterId, parts)}};
+        } else {
+            return message(400, "unknown action (expected salvage, repair, repairAll, setRepairParts)");
+        }
+        json reply = salvage_repair_json(target, *characterId);
+        reply["action"] = action;
+        reply["result"] = std::move(outcome);
+        return json_reply(200, reply.dump());
+    });
+}
+
 service::HttpResponse get_fishing(const Services& services, const AdminAccess& access, const RouteContext& context) {
     service::HttpResponse refusal;
     const auto steamId = caller(access, context, refusal);
@@ -2080,6 +2496,208 @@ service::HttpResponse post_guests(const Services& services, const AdminAccess& a
     return json_reply(400, R"({"error":"invalid_action","message":"Unknown guest admin action."})");
 }
 
+
+// Phase 5E: shrine / inn discovery, Azoth, and fast-travel quotes and travels.
+json travel_quote_json(const world::TravelQuote& q) {
+    return json{
+        {"ok", q.ok()},
+        {"error", world::travel_network_error_text(q.error)},
+        {"destination", q.destination},
+        {"destinationKind", q.destinationKind},
+        {"destinationName", q.destinationName},
+        {"destinationDiscovered", q.destinationDiscovered},
+        {"originInSettlement", q.originInSettlement},
+        {"originNearShrine", q.originNearShrine},
+        {"originShrine", q.originShrine},
+        {"originOk", q.originOk},
+        {"alive", q.alive},
+        {"inCombat", q.inCombat},
+        {"distance", q.distance},
+        {"load", q.load},
+        {"baseCost", q.baseCost},
+        {"distanceCost", q.distanceCost},
+        {"loadCost", q.loadCost},
+        {"multiplier", q.multiplier},
+        {"cost", q.cost},
+        {"free", q.free},
+        {"azoth", q.azoth},
+        {"azothCap", q.azothCap},
+    };
+}
+
+json travel_network_json(world::World& target, const std::string& characterId) {
+    world::TravelNetwork& network = target.travel_network();
+    json discovered = json::array();
+    const gamedata::TravelPlaces* places = target.options().travelPlaces;
+    for (const state::DiscoveredPlaceRow& row : network.list_discovered(characterId)) {
+        json entry{{"placeId", row.placeId}, {"kind", row.kind}, {"discoveredAtNs", row.discoveredAtNs}};
+        if (places != nullptr) {
+            if (const gamedata::TravelPlace* place = places->find(row.placeId); place != nullptr) {
+                entry["name"] = place->name;
+                entry["territory"] = place->territory;
+            }
+        }
+        discovered.push_back(std::move(entry));
+    }
+    const world::Entity* entity = target.find_character(characterId);
+    const world::SoloTuning& tuning = target.solo_tuning();
+    return json{
+        {"characterId", characterId},
+        {"inWorld", entity != nullptr},
+        {"azoth", network.azoth(characterId)},
+        {"azothCap", network.azoth_cap()},
+        {"discoveredPlaces", std::move(discovered)},
+        {"totalPlaces", places != nullptr && places->loaded() ? places->places().size() : 0},
+        {"tuning",
+         {{"freeFastTravelAndRespec", tuning.freeFastTravelAndRespec},
+          {"fastTravelBaseAzoth", tuning.fastTravelBaseAzoth},
+          {"fastTravelAzothPer100m", tuning.fastTravelAzothPer100m},
+          {"fastTravelAzothPer10Load", tuning.fastTravelAzothPer10Load},
+          {"fastTravelCostMultiplier", tuning.fastTravelCostMultiplier},
+          {"shrineDiscoveryRadius", tuning.shrineDiscoveryRadius},
+          {"requireDiscoveredDestination", tuning.requireDiscoveredDestination}}},
+        {"clientMapFastTravelRequest", "not captured: server-side fast travel is driven by this route"},
+    };
+}
+
+service::HttpResponse get_mutators(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    if (!caller(access, context, refusal)) {
+        return refusal;
+    }
+    return in_world(services, [](world::World& target) { return json_reply(200, target.mutators().to_json().dump()); });
+}
+
+service::HttpResponse post_mutators(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    if (!caller(access, context, refusal)) {
+        return refusal;
+    }
+    const json body = json::parse(context.request.body.empty() ? "{}" : context.request.body, nullptr, false);
+    if (body.is_discarded() || !body.is_object()) {
+        return message(400, "body must be a JSON object");
+    }
+    return in_world(services, [body](world::World& target) {
+        std::string error;
+        if (!target.mutators().apply(body, error)) {
+            return message(400, error);
+        }
+        return json_reply(200, target.mutators().to_json().dump());
+    });
+}
+
+service::HttpResponse get_travel_network(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    const auto steamId = caller(access, context, refusal);
+    if (!steamId) {
+        return refusal;
+    }
+    const commands::QueryArguments query(context.request);
+    const std::string wanted = query.text("characterId").value_or(query.text("character").value_or(""));
+    const std::string destination = query.text("destination").value_or("");
+    const bool ignoreOrigin = query.text("ignoreOrigin").value_or("") == "true" || query.text("ignoreOrigin").value_or("") == "1";
+    return in_world(services, [=](world::World& target) -> service::HttpResponse {
+        const auto characterId = stage_b_character(target, wanted);
+        if (!characterId) {
+            return message(wanted.empty() ? 400 : 404, wanted.empty() ? "give characterId=ID" : kNoCharacter);
+        }
+        json reply = travel_network_json(target, *characterId);
+        if (!destination.empty()) {
+            reply["quote"] = travel_quote_json(target.travel_network().quote(*characterId, destination, ignoreOrigin));
+        }
+        return json_reply(200, reply.dump());
+    });
+}
+
+service::HttpResponse post_travel_network(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    const auto steamId = caller(access, context, refusal);
+    if (!steamId) {
+        return refusal;
+    }
+    json body;
+    std::string parseErr;
+    if (!parse_json_object(context.request.body, false, body, parseErr)) {
+        return message(400, parseErr);
+    }
+    const std::string wanted = body.contains("characterId") && body["characterId"].is_string()
+                                   ? body["characterId"].get<std::string>()
+                                   : std::string{};
+    const std::string action = body.contains("action") && body["action"].is_string() ? body["action"].get<std::string>() : std::string{};
+    const std::string place = body.contains("placeId") && body["placeId"].is_string()
+                                  ? body["placeId"].get<std::string>()
+                                  : (body.contains("destination") && body["destination"].is_string()
+                                         ? body["destination"].get<std::string>()
+                                         : std::string{});
+    const bool preview = body.contains("preview") && body["preview"].is_boolean() && body["preview"].get<bool>();
+    const bool ignoreOrigin = body.contains("ignoreOrigin") && body["ignoreOrigin"].is_boolean() && body["ignoreOrigin"].get<bool>();
+    const bool hasAmount = body.contains("amount") && body["amount"].is_number_integer() && body["amount"].get<std::int64_t>() >= 0;
+    const std::uint64_t amount = hasAmount ? body["amount"].get<std::uint64_t>() : 0;
+    return in_world(services, [=](world::World& target) -> service::HttpResponse {
+        const auto characterId = stage_b_character(target, wanted);
+        if (!characterId) {
+            return message(wanted.empty() ? 400 : 404, wanted.empty() ? "give characterId" : kNoCharacter);
+        }
+        world::TravelNetwork& network = target.travel_network();
+        json extra = json::object();
+        if (action == "discover") {
+            if (place.empty()) {
+                return message(400, "give placeId");
+            }
+            if (!network.discover(*characterId, place)) {
+                return message(404, "no travel place with this id, or the database did not take it");
+            }
+        } else if (action == "undiscover") {
+            if (place.empty()) {
+                return message(400, "give placeId");
+            }
+            if (!network.undiscover(*characterId, place)) {
+                return message(500, "the database did not take the change");
+            }
+        } else if (action == "discoverAll") {
+            const int added = network.discover_all(*characterId);
+            if (added < 0) {
+                return message(500, "no travel places, or the database did not take the change");
+            }
+            extra["discoveredNow"] = added;
+        } else if (action == "fastTravel") {
+            if (place.empty()) {
+                return message(400, "give destination");
+            }
+            if (preview) {
+                extra["preview"] = true;
+                extra["quote"] = travel_quote_json(network.quote(*characterId, place, ignoreOrigin));
+            } else {
+                const world::FastTravelResult res = network.fast_travel(*characterId, place, ignoreOrigin);
+                extra["preview"] = false;
+                extra["traveled"] = res.traveled;
+                extra["azothSpent"] = res.azothSpent;
+                extra["quote"] = travel_quote_json(res.quote);
+                if (!res.ok()) {
+                    json reply = travel_network_json(target, *characterId);
+                    reply.update(extra);
+                    return json_reply(409, reply.dump());
+                }
+            }
+        } else if (action == "setAzoth") {
+            if (!hasAmount) {
+                return message(400, "give amount (0 to the Azoth cap)");
+            }
+            if (amount > network.azoth_cap()) {
+                return message(400, "amount is above the Azoth cap");
+            }
+            if (!network.set_azoth(*characterId, amount)) {
+                return message(500, "the Azoth balance was not written");
+            }
+        } else {
+            return message(400, "unknown action (expected discover, undiscover, discoverAll, fastTravel, setAzoth)");
+        }
+        json reply = travel_network_json(target, *characterId);
+        reply.update(extra);
+        return json_reply(200, reply.dump());
+    });
+}
+
 } // namespace
 
 void register_admin_routes(Router& router, const Services& services, const AdminAccess& access) {
@@ -2101,6 +2719,18 @@ void register_admin_routes(Router& router, const Services& services, const Admin
     router.add("POST", "", "/admin/v1/exchange/buy", "admin.exchange_buy", bind(exchange_buy));
     router.add("GET", "", "/admin/v1/housing", "admin.housing_get", bind(get_housing));
     router.add("POST", "", "/admin/v1/housing", "admin.housing_post", bind(post_housing));
+    router.add("GET", "", "/admin/v1/rested", "admin.rested_get", bind(get_rested));
+    router.add("POST", "", "/admin/v1/rested", "admin.rested_post", bind(post_rested));
+    router.add("GET", "", "/admin/v1/transmog", "admin.transmog_get", bind(get_transmog));
+    router.add("POST", "", "/admin/v1/transmog", "admin.transmog_post", bind(post_transmog));
+    router.add("GET", "", "/admin/v1/mounts", "admin.mounts_get", bind(get_mounts));
+    router.add("POST", "", "/admin/v1/mounts", "admin.mounts_post", bind(post_mounts));
+    router.add("GET", "", "/admin/v1/travel-network", "admin.travel_network_get", bind(get_travel_network));
+    router.add("GET", "", "/admin/v1/mutators", "admin.mutators_get", bind(get_mutators));
+    router.add("POST", "", "/admin/v1/mutators", "admin.mutators_post", bind(post_mutators));
+    router.add("POST", "", "/admin/v1/travel-network", "admin.travel_network_post", bind(post_travel_network));
+    router.add("GET", "", "/admin/v1/salvage-repair", "admin.salvage_repair_get", bind(get_salvage_repair));
+    router.add("POST", "", "/admin/v1/salvage-repair", "admin.salvage_repair_post", bind(post_salvage_repair));
     router.add("GET", "", "/admin/v1/fishing", "admin.fishing_get", bind(get_fishing));
     router.add("POST", "", "/admin/v1/fishing", "admin.fishing_post", bind(post_fishing));
     router.add("GET", "", "/admin/v1/storage", "admin.storage_get", bind(get_storage));

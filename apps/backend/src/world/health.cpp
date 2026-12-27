@@ -33,6 +33,16 @@ HealthResult Health::apply(Entity& target, float damage) {
         result.died = true;
     }
     m_world.touch(target.id, ComponentKey::vitals);
+    if (result.died && target.kind == EntityKind::player) {
+        // Phase 5C: a PvE death lowers the durability of the durable gear (SoloTuning::deathDurabilityLossPercent, default 10% of the
+        // maximum). No item is dropped or removed.
+        // Phase 6D: a death in a mutated expedition counts against the run score.
+        m_world.instances().player_died(target);
+        const double loss = m_world.solo_tuning().deathDurabilityLossPercent;
+        if (loss > 0.0) {
+            (void)m_world.inventory().apply_death_durability_loss(target.characterId, loss);
+        }
+    }
     if (result.died) {
         // RemoveOnDeath (stage 3.3b-S1): the statuses of the row end at the death (no end status of a heart rune).
         m_world.statuses().died(target);
@@ -54,8 +64,8 @@ HealthResult Health::apply(Entity& target, float damage) {
             // TaskDie of its quests (stage 1.8c): a failure or a reset of the objective.
             m_world.quests().died(target);
         }
-    } else if (damage > 0.0F && target.kind == EntityKind::player) {
-        // The damage rule of the committed interaction of the character (stage 2.5b, world/interactions.h).
+    } else if (damage > 0.0F && target.kind == EntityKind::player && !m_world.guard().has_grit(target, m_world.clock().now())) {
+        // The damage rule of the committed interaction of the character (stage 2.5b, world/interactions.h). Phase 5D: grit keeps it.
         m_world.interactions().damaged(target);
     }
     return result;
@@ -71,7 +81,13 @@ CreatureHitOutcome Health::creature_hit(Entity& creature, const gamedata::Creatu
         m_world.stamina().evaded(target, creature, damage.dealt, contact.row.c_str(), when);
         return CreatureHitOutcome::evaded;
     }
-    const HealthResult result = apply(target, damage.dealt);
+    // Phase 5D: a block (stamina, mitigation, guard-break) or grit (stamina, no interruption).
+    GuardHit guard;
+    guard.damage = damage.dealt;
+    if (target.kind == EntityKind::player && !target.life.dead) {
+        guard = m_world.guard().resolve_incoming(target, creature, damage.dealt, when);
+    }
+    const HealthResult result = apply(target, guard.damage);
     if (result.error != HealthError::none) {
         return CreatureHitOutcome::hurt;
     }
@@ -102,15 +118,16 @@ CreatureHitOutcome Health::creature_hit(Entity& creature, const gamedata::Creatu
     // A counter of an ability (stage 3.3b-S4, Riposte): the window took the hit (its absorption), and the counter starts.
     if (!result.died) {
         // The passive rules with OnHitTaken of the weapon in the hand (stage 3.3b-S5: Power Through Pain).
-        m_world.passives().hit_taken(target, damage.dealt, contact.attackType);
+        m_world.passives().hit_taken(target, guard.damage, contact.attackType);
         m_world.abilities().countered(target, creature, contact.reach + behavior_rules::kContactTolerance);
     }
+    m_world.mounts().on_combat_event(target.characterId, "creature_hit");
     DamageTaken taken;
     taken.source = creature.id;
     taken.from = creature.position;
     taken.type = contact.wire;
-    taken.amount = damage.dealt;
-    taken.part = target.vitals.healthMax > 0.0F ? std::min(damage.dealt / target.vitals.healthMax, 1.0F) : 1.0F;
+    taken.amount = guard.damage;
+    taken.part = target.vitals.healthMax > 0.0F ? std::min(guard.damage / target.vitals.healthMax, 1.0F) : 1.0F;
     m_world.damage_taken(target.owner, taken);
     if (result.died) {
         log::write("world: character %s (%s) is dead", target.characterId.c_str(), target.name.c_str());
@@ -155,6 +172,7 @@ void Health::status_damage(Entity& target, float amount, const gamedata::StatusR
                target.name.c_str(), static_cast<double>(amount), std::string(typeName).c_str(), row.id.c_str(),
                static_cast<double>(source.base), static_cast<unsigned long long>(source.attacker), static_cast<double>(result.before),
                static_cast<double>(result.after), result.died ? ": dead" : "");
+    m_world.mounts().on_combat_event(target.characterId, "status_damage");
     DamageTaken taken;
     taken.source = attacker != nullptr ? attacker->id : 0;
     taken.from = attacker != nullptr ? attacker->position : target.position;

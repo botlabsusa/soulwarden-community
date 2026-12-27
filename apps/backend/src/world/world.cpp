@@ -1,9 +1,12 @@
 #include "world/world.h"
 
 #include <algorithm>
+#include <cctype>
+#include <string_view>
 #include <cmath>
 #include <utility>
 
+#include "gamedata/housing_data.h"
 #include "gamedata/poi_data.h"
 
 namespace soulwarden::backend::world {
@@ -104,8 +107,13 @@ World::World(const WorldClock& clock,
       m_storageShed(*this, store, options.itemCatalog, options.housingData),
       m_tradingPost(*this, store, options.itemCatalog),
       m_territory(*this, store, options.territoryData),
+      m_mounts(*this, store),
+      m_travelNetwork(*this, store),
+      m_mutators(*this),
+      m_guard(*this),
       m_presets(*this, project_presets()),
       m_instances(*this, store, options.gameModes) {
+    m_mutators.load(m_options.soloTuningPath);
     if (!m_options.soloTuningPath.empty()) {
         std::string tuningError;
         if (load_solo_tuning(m_options.soloTuningPath, m_soloTuning, tuningError)) {
@@ -176,6 +184,7 @@ void World::tick() {
         m_creatures.tick();
         m_health.tick();
         m_statuses.tick();
+        m_runes.tick();
         m_passives.tick();
         m_abilities.tick();
         m_stamina.tick();
@@ -279,6 +288,8 @@ Entity& World::make_entity(const state::Character& character) {
     entity.kind = EntityKind::player;
     entity.characterId = character.characterId;
     entity.personaId = character.personaId;
+    entity.ftueCompleted = character.ftueCompleted;
+    entity.archetype = character.archetype;
     entity.name = character.name;
     if (character.position && valid_position(*character.position)) {
         entity.position = *character.position;
@@ -289,7 +300,11 @@ Entity& World::make_entity(const state::Character& character) {
     }
     entity.appearance = appearance_of(character);
     m_inventory.load(entity);
+    // Stage B: the gear that the character has counts as collected transmog appearances (also starter gear and older characters).
+    (void)m_inventory.record_transmog_unlocks_of_holdings(entity.characterId);
     m_progress.load(entity);
+    // Stage B: the rested experience pool, with the accrual of the time offline after a logout in a settlement.
+    m_progress.accrue_rested_on_entry(entity);
     entity.attributes.freeRespec = m_soloTuning.freeFastTravelAndRespec;
     m_skills.load(entity);
     // Stage QG7: the faction, before the quests (their gates read it).
@@ -342,6 +357,56 @@ Entity& World::make_entity(const state::Character& character) {
     return entity;
 }
 
+bool World::in_settlement(const Entity& entity) const {
+    if (entity.space != kMainSpace) {
+        return false;
+    }
+    const float x = entity.position.x;
+    const float y = entity.position.y;
+    // The settlement shapes of the points of interest (tags such as Windsward_Settlement_01), without the corrupted settlement.
+    if (const gamedata::PoiData* pois = m_options.poiData; pois != nullptr && pois->loaded()) {
+        for (const gamedata::Poi* poi : pois->at(x, y)) {
+            for (std::string tag : poi->tags) {
+                std::transform(tag.begin(), tag.end(), tag.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                constexpr std::string_view kSuffix = "_settlement_01";
+                if (tag.size() > kSuffix.size() && tag.compare(tag.size() - kSuffix.size(), kSuffix.size(), kSuffix) == 0
+                    && tag.find("corrupted") == std::string::npos) {
+                    return true;
+                }
+            }
+        }
+    }
+    // The house plots of the settlements (housing-data.json): a place within 60 m of a plot of a settlement is in that settlement.
+    if (const gamedata::HousingData* housing = m_options.housingData; housing != nullptr && housing->loaded()) {
+        constexpr float kPlotRange = 60.0F;
+        for (const gamedata::HousePlotRow& plot : housing->plots()) {
+            if (std::hypot(plot.posX - x, plot.posY - y) <= kPlotRange) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+void World::record_logout(const Entity& entity) {
+    if (entity.kind != EntityKind::player || entity.characterId.empty()) {
+        return;
+    }
+    const std::int64_t now = static_cast<std::int64_t>(m_clock.wall_time_ns(m_clock.now()) / 1000000000ULL);
+    const bool sanctuary = in_settlement(entity);
+    if (!m_store.set_logout_state(entity.characterId, now, sanctuary)) {
+        log::write("world: the logout state of character %s was not saved", entity.characterId.c_str());
+    }
+}
+
+void World::record_logout_all() {
+    for (auto& [id, entity] : m_entities) {
+        if (entity.kind == EntityKind::player) {
+            record_logout(entity);
+        }
+    }
+}
+
 void World::remove_entity(EntityId id) {
     const auto found = m_entities.find(id);
     if (found == m_entities.end()) {
@@ -355,6 +420,8 @@ void World::remove_entity(EntityId id) {
     m_index.erase(id, entity.space, entity.position);
     // The committed interaction of a character ends with its entity (stage 2.5a: the users of the object).
     if (entity.kind == EntityKind::player) {
+        // Stage B: the logout time and whether the character is in a settlement (the rested experience accrual).
+        record_logout(entity);
         m_interactions.left(entity);
         m_persons.left(entity);
         m_missions.left(entity);
@@ -429,6 +496,11 @@ void World::remove_entity(EntityId id) {
 }
 
 void World::damage_dealt(SessionId session, const DamageDealt& damage) {
+    if (const auto owned = m_owned.find(session); owned != m_owned.end()) {
+        if (const Entity* entity = find(owned->second); entity != nullptr) {
+            m_mounts.on_combat_event(entity->characterId, "damage_dealt");
+        }
+    }
     const auto sink = m_sinks.find(session);
     if (sink != m_sinks.end() && sink->second != nullptr) {
         sink->second->damage_dealt(damage);
@@ -464,6 +536,11 @@ void World::dungeon_result(SessionId session, std::uint64_t target, std::uint64_
 }
 
 void World::damage_taken(SessionId session, const DamageTaken& damage) {
+    if (const auto owned = m_owned.find(session); owned != m_owned.end()) {
+        if (const Entity* entity = find(owned->second); entity != nullptr) {
+            m_mounts.on_combat_event(entity->characterId, "damage_taken");
+        }
+    }
     const auto sink = m_sinks.find(session);
     if (sink != m_sinks.end() && sink->second != nullptr) {
         sink->second->damage_taken(damage);
@@ -545,8 +622,41 @@ EnterResult World::enter(SessionId session,
     }
     entity->owner = session;
     m_owned[session] = entity->id;
+    // Stage C1/C2: a character that has not completed the FTUE enters its synthetic ftue_v2 space when enabled.
+    // If ftuePrologue was turned off while the character was mid-FTUE, recover them safely onto Windsward beach in kMainSpace.
+    if (!character->ftueCompleted && m_soloTuning.ftuePrologue && entity->space == kMainSpace) {
+        (void)m_instances.enter_ftue(characterId);
+    } else if (!character->ftueCompleted && !m_soloTuning.ftuePrologue && entity->space == kMainSpace
+               && Instances::is_ftue_position(entity->position) && [&]() {
+                   for (const QuestInstance& quest : entity->quests.active) {
+                       if (quest.objective == "01_SoleSurvivor2") {
+                           return true;
+                       }
+                   }
+                   for (const state::QuestGrantRow& grant : m_store.list_quest_grants(characterId)) {
+                       if (grant.objective == "01_SoleSurvivor2") {
+                           return true;
+                       }
+                   }
+                   for (const state::QuestRow& row : m_store.list_quests(characterId)) {
+                       if (row.objective == "01_SoleSurvivor2") {
+                           return true;
+                       }
+                   }
+                   return false;
+               }()) {
+        const state::WorldPosition beach{9622.62F, 2306.48F, 40.24F};
+        m_index.move(entity->id, entity->space, entity->position, beach);
+        entity->position = beach;
+        entity->savedPosition = beach;
+        (void)m_store.set_character_position(characterId, beach);
+        log::write("world: character %s recovered from mid-FTUE position to Windsward beach because ftuePrologue is off",
+                   characterId.c_str());
+    }
     m_sinks[session] = &sink;
     result.entity = entity;
+    // Phase 5E: shrine and inn discovery at the world entry.
+    m_travelNetwork.on_world_entry(characterId);
     return result;
 }
 
@@ -624,6 +734,8 @@ bool World::remove_character(const std::string& characterId, LostCause cause) {
             lost->character_lost(cause);
         }
     }
+    m_mounts.on_character_removed(characterId);
+    m_guard.removed(characterId);
     remove_entity(id);
     return true;
 }
@@ -1303,9 +1415,11 @@ PositionVerdict World::report_position(SessionId session, const PositionReport& 
         // that becomes Active, or an object that respawns, while the character stands in the sphere). The set of the marks makes one look
         // for each character at a tick (the cells of the grid near it, as for a move).
         m_questObjects.moved(*entity);
+        m_travelNetwork.on_position(entity->characterId); // Phase 5E
         return verdict;
     }
     place(*entity, position, false, moved >= kReportMoveDistance);
+    m_travelNetwork.on_position(entity->characterId); // Phase 5E
     // In the movement of a cast (a dash), the observers of the character get its position (stage 3.3b-S4).
     m_abilities.caster_moved(*entity);
     return verdict;

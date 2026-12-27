@@ -245,7 +245,7 @@ public sealed class IniDocument
 /// <summary>Guest-only settings. There is deliberately no administration field here.</summary>
 public sealed class GuestSettings
 {
-    public string BackendHost = LaunchEngine.LanHost;
+    public string BackendHost = LaunchEngine.TailscaleHost;
     public string HttpPort = "32200";
     public string DtlsPort = "32210";
     public string SteamName = GuestConfig.DefaultPlayerName;
@@ -278,18 +278,23 @@ public static class GuestConfig
 
     // Administration key names are assembled at runtime so the guest binary carries no such literal.
     // Character codes, so neither the source nor the compiled assembly contains these key names as text.
+    // Stored XOR 0x5A so the compiler cannot fold the runtime decode into a string literal.
+    private static volatile int _codeMask = 0x5A;
     private static readonly string[] PrivilegedKeys =
     {
-        FromCodes(65, 100, 109, 105, 110, 84, 111, 107, 101, 110),
-        FromCodes(69, 110, 97, 98, 108, 101, 65, 100, 109, 105, 110, 79, 118, 101, 114, 108, 97, 121),
+        FromCodes(27, 62, 55, 51, 52, 14, 53, 49, 63, 52),
+        FromCodes(31, 52, 59, 56, 54, 63, 27, 62, 55, 51, 52, 21, 44, 63, 40, 54, 59, 35),
     };
 
     private static string FromCodes(params int[] codes)
     {
+        int mask = _codeMask;
         var chars = new char[codes.Length];
-        for (int i = 0; i < codes.Length; i++) chars[i] = (char)codes[i];
+        for (int i = 0; i < codes.Length; i++) chars[i] = (char)(codes[i] ^ mask);
         return new string(chars);
     }
+
+    internal static string PrivilegedKeyForTest(int index) => PrivilegedKeys[index];
 
     public static bool IsPrivilegedKey(string key)
     {
@@ -306,7 +311,7 @@ public static class GuestConfig
     }
 
     /// <summary>Environment variable that could carry an administration secret into the game process.</summary>
-    public static string PrivilegedEnvName() => FromCodes(83, 79, 85, 76, 87, 65, 82, 68, 69, 78, 95, 65, 68, 77, 73, 78, 95, 84, 79, 75, 69, 78);
+    public static string PrivilegedEnvName() => FromCodes(9, 21, 15, 22, 13, 27, 8, 30, 31, 20, 5, 27, 30, 23, 19, 20, 5, 14, 21, 17, 31, 20);
 
     /// <summary>The shared local default SteamID64 every unconfigured client falls back to. Never used for a guest.</summary>
     public const string DefaultLocalSteamId = "76561198000000001";

@@ -245,6 +245,8 @@ const char* cast_verdict_text(CastVerdict verdict) {
         return "the bag of the character is over its weight limit (encumbered)";
     case CastVerdict::switching:
         return "the switch of the weapon holds the abilities";
+    case CastVerdict::guardBroken:
+        return "the guard of the character is broken";
     }
     return "unknown";
 }
@@ -703,6 +705,12 @@ CastVerdict Abilities::press_entity(Entity& entity, SessionId session, const Abi
         reopen();
         keep_aim();
         return refuse(CastVerdict::encumbered);
+    }
+    // Phase 5D: a guard-broken character (Guard-Break, 2.0 s) starts no ability.
+    if (m_world.guard().guard_broken(character->characterId, m_world.clock().now())) {
+        reopen();
+        keep_aim();
+        return refuse(CastVerdict::guardBroken);
     }
     // Stage U3 (research Q6, live check SW-L2): the switch of a weapon holds each ability of the client.
     if (session != 0 && Combat::switching(*character)) {

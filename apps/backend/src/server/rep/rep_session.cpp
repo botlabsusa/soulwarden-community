@@ -24,6 +24,7 @@
 #include "server/rep/time_messages.h"
 #include "server/rep/housing_messages.h"
 #include "server/rep/fishing_messages.h"
+#include "server/rep/mount_messages.h"
 #include "server/rep/travel_messages.h"
 #include "state/identity.h"
 
@@ -447,6 +448,11 @@ void RepSession::on_message(std::uint8_t channel, std::span<const std::uint8_t> 
     case kTypeFishingStateReceived:
         check_route(route, type, body, firstOfType);
         handle_fishing_request(body, type);
+        break;
+    case kTypeMountRequest:
+    case kTypeMountAction:
+        check_route(route, type, body, firstOfType);
+        handle_mount_request(body, type);
         break;
     case kTypeRequestLeaveGameMode:
     case kTypeGameModeClientEvent:
@@ -2743,6 +2749,17 @@ void RepSession::handle_salvage(std::span<const std::uint8_t> body) {
                    request->containerType);
         return;
     }
+    // Phase 5C: an item that is not a loot container (and has no container table or container event) is a gear salvage.
+    const bool inBag = request->slot < own->bag.slots.size() && own->bag.slots[request->slot].item.has_value();
+    if (inBag && !m_world.inventory().loot_container_item(own->bag.slots[request->slot].item->itemId)) {
+        const world::SalvageResult salvaged =
+            m_world.inventory().salvage(own->characterId, request->slot, request->quantity, &request->instance);
+        log::write("rep: salvage request (type %u, bag slot %u, quantity %u, location quantity %u): gear salvage of %s: %s%s",
+                   kTypeInitiateSalvage, request->slot, request->quantity, request->locationQuantity, salvaged.itemId.c_str(),
+                   salvaged.ok() ? "done" : (salvaged.error != world::ItemError::none ? world::item_error_text(salvaged.error) : salvaged.detail.c_str()),
+                   salvaged.ok() ? "" : " (no change)");
+        return;
+    }
     const world::OpenResult result = m_world.item_containers().open(*own, request->slot, request->instance, request->quantity);
     log::write("rep: salvage request (type %u, bag slot %u, quantity %u, location quantity %u): %s%s%s", kTypeInitiateSalvage, request->slot,
                request->quantity, request->locationQuantity, world::open_error_text(result.error),
@@ -4122,6 +4139,42 @@ void RepSession::handle_housing_request(std::span<const std::uint8_t> body, std:
     }
 }
 
+
+void RepSession::handle_mount_request(std::span<const std::uint8_t> body, std::uint32_t type) {
+    world::Entity* own = m_world.find(m_observer.own());
+    if (own == nullptr) {
+        return;
+    }
+    const auto req = read_mount_request(body, type);
+    if (!req) {
+        log::write("rep: mount message %u ignored (body size=%zu)", type, body.size());
+        return;
+    }
+    log::write("rep: mount message %u for character %s (size=%zu action=%u hasAction=%s)",
+               type, own->characterId.c_str(), body.size(),
+               static_cast<unsigned>(req->action), req->hasActionByte ? "true" : "false");
+    switch (req->action) {
+    case MountWireAction::dismount:
+        (void)m_world.mounts().dismount(own->characterId, "wire");
+        break;
+    case MountWireAction::summon:
+        (void)m_world.mounts().summon(own->characterId);
+        break;
+    case MountWireAction::sprint:
+        (void)m_world.mounts().sprint(own->characterId);
+        break;
+    case MountWireAction::feed:
+        (void)m_world.mounts().feed(own->characterId, req->extraArg != 0 ? req->extraArg : 1U);
+        break;
+    case MountWireAction::toggle:
+        if (m_world.mounts().is_mounted(own->characterId)) {
+            (void)m_world.mounts().dismount(own->characterId, "wire_toggle");
+        } else {
+            (void)m_world.mounts().summon(own->characterId);
+        }
+        break;
+    }
+}
 
 void RepSession::handle_fishing_request(std::span<const std::uint8_t> body, std::uint32_t type) {
     world::Entity* own = m_world.find(m_observer.own());

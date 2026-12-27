@@ -16,7 +16,7 @@ The system list comes from the client, not from memory of the game:
 
 The tables below are the upstream roadmap of Project Soulwarden, with the status of
 2026-10-13 and the upstream stage notes. Soulwarden Community builds on that work. This
-section gives the status of the Community systems today (SQLite schema v28). See
+section gives the status of the Community systems today (SQLite schema v32). See
 [COMMUNITY-EDITION.md](../COMMUNITY-EDITION.md) for the overview.
 
 | Area | Upstream row | Status in Soulwarden Community |
@@ -27,14 +27,21 @@ section gives the status of the Community systems today (SQLite schema v28). See
 | Trading post | 5.3 | Implemented as the Solo Trading Post through `/admin/v1/market`: orders keep gear score and perks, a character cannot buy its own order, synthetic listings, and an NPC auto-buyback tick. The native Trading Post window of the client is not wired to it. |
 | Territory standing and town projects | 5.4 | Territory standing is upstream work. Town Projects and Territory Planning are implemented: 13 settlements, 10 station types, 12 mission templates, and 12 lifestyle buffs of 3 days, through `/admin/v1/territory` and the Admin launcher. |
 | Housing | 5.5 | Implemented: 215 settlement house plots, buying and entering a house, Recall to House, placing, moving, and removing furniture and trophies (up to 5 active trophy buffs), and upkeep. The client sends the housing requests. |
-| Expeditions | 7.1 | Implemented for three expeditions with solo entry: Amrine Excavation, Starstone Barrows (Alectos the Relentless and Greundgul the Regent), and The Depths. Other expeditions are not part of this set. |
+| Expeditions | 7.1 | Implemented for three expeditions with solo entry: Amrine Excavation, Starstone Barrows (Alectos the Relentless and Greundgul the Regent), and The Depths. Also implemented: Garden of Genesis, The Lazarus Instrumentality, Dynasty Shipyard, Barnacles & Black Powder, Empyrean Forge, Tempest's Heart, The Ennead, Savage Divide, Glacial Tarn, and the Catacombs, with solo puzzle chains and latches, plus mutated expeditions M1-M3 (`/admin/v1/mutators`) and solo/co-op scaling presets. |
 | More than one player | 6.x | Small-group co-op over LAN or Tailscale is supported by the hosting changes (bind address, TLS SANs, dynamic `RepAddress`) and guest accounts. Chat, friends, groups, trade, companies, and PvP are not implemented. |
 | Solo Tuning, Solo Exchange, backups | — | Implemented: `/admin/v1/tuning`, the F8 Solo Exchange tab, and hot SQLite backups at `/admin/v1/backups`. |
 | Guest accounts and client manifest | — | Implemented: `/v1/auth/*`, `/admin/v1/guests`, `requireGuestAuth` (off by default), and the whitelisted `/v1/client/manifest.json` and `/v1/client/files/{name}`. |
-| Launchers | — | Implemented: the Windows Admin launcher, the Windows Guest launcher, and the CachyOS / Linux Steam-free launcher (`tools/linux-launcher`). |
+| Launchers | — | Implemented: the Windows Admin launcher, the "Soulwarden Community Edition" Windows Guest launcher, and the "Soulwarden Community Edition" CachyOS / Linux Steam-free launcher (`tools/linux-launcher`). All three open maximized. |
+| New-player parity | — | Implemented: archetype starting trade skills, the beach arrival baseline, rested XP, transmog unlocks (schema v29). The optional `ftue_v2` prologue is off by default. |
+| Main story Soul Trials | — | Implemented: solo Soul Trials unblocked, Ezra crosspiece drop. |
+| Mounts | — | Implemented: level 20 unlock, Riding to 250, Vittles (schema v30), `/admin/v1/mounts`. |
+| Salvage, repair, durability | 3.7 | Implemented: gear salvage, repair with Repair Kits or coin and Repair Parts, configurable PvE death durability loss, `/admin/v1/salvage-repair`. |
+| Grit and blocking | — | Implemented: blocking stamina, block mitigation, guard-break lockout, grit windows. |
+| Azoth and fast travel | — | Implemented: spendable Azoth, shrine and place discovery (schema v31), fast-travel Azoth cost, `/admin/v1/travel-network`. |
+| Heartrunes, Gypsum Kiln, Aptitude, elite chests | — | Implemented: nine heartrunes besides Detonate, Gypsum Kiln recipes, Trade Skill Aptitude, and 23 h elite chest lockouts (schema v32). |
 
 Still future work: the native client windows of the Trading Post and the storage shed,
-mounts, cosmetics,
+cosmetics,
 music, the social systems, world events, wars, and the other upstream limits listed in the
 [README](../README.md#what-does-not-work-yet).
 

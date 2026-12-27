@@ -1156,6 +1156,8 @@ int main(int argc, char** argv) {
     // No thread calls the game server now. The world saves the position of each character.
     repServer.stop();
     // The position of the day cycle (stage 2.2, decision D3): the next start continues from it.
+    // Stage B: the logout of each character that is still in the world (the rested experience accrual).
+    world.record_logout_all();
     if (world.world_time().save("orderly stop")) {
         log::write("backend: the world time is saved");
     }

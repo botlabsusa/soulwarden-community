@@ -17,6 +17,8 @@
 #include "state/store.h"
 #include "world/entity.h"
 #include "world/ids.h"
+#include "world/expedition_puzzles.h"
+#include "world/mutators.h"
 #include "world/world_clock.h"
 
 // The instances (stage DG1, docs/systems/instances.md): the story instances of the quests and the expeditions. An instance is a space of
@@ -155,6 +157,11 @@ struct Instance {
     /** The map row of the game modes (GameModeMapId) and its mode (GameModeId). */
     std::string map;
     std::string mode;
+    /** Stage C1: a synthetic ftue_v2 instance. It has no game mode entry. */
+    bool ftue{false};
+    /** Stage C2: tracks one-time Waterlogged Satchel and Ancient Chest loot inside this ftue_v2 instance. */
+    bool ftueSatchelLooted{false};
+    bool ftueChestLooted{false};
     SpaceLevel level;
     /** The start place of the map (team 0) and its heading in degrees. */
     state::WorldPosition start;
@@ -202,6 +209,12 @@ struct Instance {
     std::vector<gamedata::LevelBossEncounter> bossEncounters;
     std::set<std::string> defeatedBosses;
     bool expeditionCompleted{false};
+    /** Phase 6A: the solo puzzle chain and latches of the expedition of this instance (world/expedition_puzzles.h). */
+    ExpeditionPuzzleState puzzles;
+    /** Phase 6D: the difficulty of the entry (0: the normal mode, 1 to 3: a mutation tier M1 to M3). */
+    std::uint32_t difficulty{0};
+    /** Phase 6D: the affixes and the run counters of a mutated instance. */
+    MutationRun mutation;
 };
 
 enum class InstanceError {
@@ -291,13 +304,41 @@ public:
      * of the map.
      */
     [[nodiscard]] InstanceResult enter(const std::string& characterId, const std::string& mapId, std::uint64_t join = 0,
-                                       const std::function<void()>& committed = {});
+                                       const std::function<void()>& committed = {}, std::uint32_t difficulty = 0);
 
     /**
      * A character leaves its instance and goes to its return place (the development command "instance return"). The rows of the exit
      * are one transaction; with no commit nothing changes. An instance with no member ends (this stage: an instance has no content).
      */
     [[nodiscard]] InstanceResult leave(const std::string& characterId, InstanceLeave cause = InstanceLeave::command);
+
+    /** Stage C1: the ship spawn of ftue_v2 when the level set has no playerSpawn. */
+    static constexpr float kFtueSpawnX = 479.4876708984375F;
+    static constexpr float kFtueSpawnY = 849.7000122070312F;
+    static constexpr float kFtueSpawnZ = 89.53244018554688F;
+    /** Stage C1: puts a prologue character into its own synthetic ftue_v2 space. */
+    [[nodiscard]] InstanceResult enter_ftue(const std::string& characterId);
+    /** Stage C1: marks the FTUE complete and returns the character to the Windsward beach in the main world. */
+    [[nodiscard]] InstanceResult complete_ftue(const std::string& characterId);
+    [[nodiscard]] bool in_ftue(const std::string& characterId) const;
+    /** Stage C2: result of interacting with the FTUE Waterlogged Satchel or Ancient Chest. */
+    struct FtueLootResult {
+        bool ok{false};
+        std::vector<std::string> items;
+        std::string error;
+    };
+    /** Stage C2: true when a world position lies inside the standalone ftue_v2 island bounds. */
+    [[nodiscard]] static bool is_ftue_position(const state::WorldPosition& position);
+    /** Stage C2: rolls FTUE_ArchetypesLoot1 for the character's archetype and unlocks MSQ_Tutorial_Loot. */
+    [[nodiscard]] FtueLootResult loot_ftue_satchel(const std::string& characterId);
+    /** Stage C2: rolls LootSmallT1_FTUE_V2 (PotionHealthT1) for the Ancient Chest in ftue_v2. */
+    [[nodiscard]] FtueLootResult loot_ftue_chest(const std::string& characterId);
+    /**
+     * SD-52: the live FTUE loot. The ftue_v2 level set has no server interaction objects, so the Waterlogged Satchel and the Ancient
+     * Chest are given by proximity while their task is active: the satchel near 720.68 356.98 19.97 while a beach weapon pickup task
+     * (01_SoleSurvivor2_Tutorial_Take*) is active, the chest near 663.95 414.02 26.49 while Tutorial_TakeChestLoot is active.
+     */
+    void look_ftue_loot(Instance& instance);
 
     /**
      * Stage QG9a: the checks of an entry request at the entrance of a game mode (the handler of the Enter option, action 72): the backend has
@@ -310,6 +351,11 @@ public:
     /** Stage DG3: @return The number of the group of a character for an entry (the backend has no group: 1, the character). */
     [[nodiscard]] std::uint32_t group_size(const Entity& character) const;
     /**
+     * Phase 6C: @return True when a group of groupSize players can enter the mode: the Catacombs (1-3 players, TeamCapacity 3) take 1, 2, or
+     * 3 players and refuse 4 or more; each other mode keeps the rule of TeamCapacity (0: no limit).
+     */
+    [[nodiscard]] bool group_size_allowed(std::string_view mode, std::uint32_t groupSize) const;
+    /**
      * Stage DG3: @return True when the backend runs the content of a mode (the one rule of the entrance and of the support manifest): the
      * game modes have one map of the mode, and an expedition (IsDungeon) of an own level has an accepted data set of its level
      * (Levels::available, the first read of the set), each other mode the content of the encounter system (Encounters::runs_mode); stage
@@ -321,7 +367,14 @@ public:
      * Stage QG9a: the entry of a character at the entrance of a mode: it joins again the empty instance of the mode that it left (the timer
      * of the instance runs), else it enters a new instance (enter). The checks of entrance_result first.
      */
-    [[nodiscard]] InstanceResult enter_mode(const std::string& characterId, const std::string& mode, const std::function<void()>& committed = {});
+    [[nodiscard]] InstanceResult enter_mode(const std::string& characterId, const std::string& mode, const std::function<void()>& committed = {},
+                                            std::uint32_t difficulty = 0);
+    /** Phase 6D: a player of an instance died (the death penalty of a mutated run). */
+    void player_died(const Entity& character);
+    /** Phase 6D: true when the space is an expedition instance (a mode Dungeon*), not the Catacombs, a trial, or the main world. */
+    [[nodiscard]] bool expedition_space(SpaceId space) const;
+    /** Phase 6D: the difficulty of the instance of a space (0 in the main world or a normal run). */
+    [[nodiscard]] std::uint32_t difficulty_of_space(SpaceId space) const;
     /**
      * Stage QG9a (the evaluator of TaskGameMode, docs/systems/quests.md): @return True while the character is a member of an instance of the
      * mode (IsInGameMode 0x32BA3B0 compares the mode CRC of each active game mode; the comparison of the text ignores the case).
@@ -382,6 +435,16 @@ public:
     /** Phase 4B: records expedition boss kills, grants SoloTuning-scaled rewards, and marks completion. */
     void creature_died(const Entity& creature);
 
+    /**
+     * Phase 6A: a member does an action of the expedition puzzles of its instance (world/expedition_puzzles.h): a step id, "glyph:<pad>",
+     * "survival_button", "flame_drop", "boulder_cover", "cilla_orb".
+     */
+    PuzzleActionResult puzzle_action(const std::string& characterId, std::string_view action);
+    /** Phase 6A: the puzzle state of the instance of a member, or null. */
+    [[nodiscard]] const ExpeditionPuzzleState* puzzles_of(const std::string& characterId) const;
+    /** Phase 6A: a health sample of Alluvium Marl in the instance of the character (the tick does it for the live Marl). */
+    void puzzle_observe_marl(const std::string& characterId, EntityId boss, float health, float healthMax);
+
 private:
     void end_instance(std::uint64_t id, const char* cause);
     /** Stage QG9a: a member went from an instance (leave, character_left): the instance ends now, or waits empty for its timer. */
@@ -435,6 +498,10 @@ private:
     /** Stage QG9a: the handlers of the entrance (OpenDungeonMenu, the Enter options) and of the exit portal (ExitDungeon). */
     std::unique_ptr<InteractionHandler> m_entranceHandler;
     std::unique_ptr<InteractionHandler> m_exitHandler;
+    /** Phase 6A: the expedition puzzles. */
+    ExpeditionPuzzles m_puzzles;
+    /** Phase 6A: gives the members the rewards of a credited boss kill, and completes the expedition at its final boss. */
+    void credit_boss(Instance& instance, const gamedata::LevelBossEncounter& boss);
 };
 
 } // namespace soulwarden::backend::world

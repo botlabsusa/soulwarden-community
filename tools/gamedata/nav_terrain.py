@@ -153,7 +153,7 @@ def read_heightmap(data: bytes) -> array:
         raw = value[:size] if size <= 4 else data[struct.unpack("<I", value)[0]:struct.unpack("<I", value)[0] + size]
         tags[tag] = struct.unpack("<" + str(values) + {1: "B", 2: "B", 3: "H", 4: "I"}[kind], raw)
     width, height = tags.get(256, (0,))[0], tags.get(257, (0,))[0]
-    if (width, height) != (REGION_SIZE, REGION_SIZE) or tags.get(258) != (16,) or tags.get(277, (1,)) != (1,):
+    if width != height or width not in (1024, REGION_SIZE) or tags.get(258) != (16,) or tags.get(277, (1,)) != (1,):
         raise Failure(f"the height map has {width} x {height} samples of {tags.get(258)} bits, not 2048 x 2048 of 16")
     if tags.get(259) != (5,) or tags.get(317, (1,))[0] not in (1, 2):
         raise Failure(f"the height map has compression {tags.get(259)} and predictor {tags.get(317)}")
@@ -183,6 +183,17 @@ def read_heightmap(data: bytes) -> array:
             target = (height - 1 - row) * width
             image[target:target + width] = line
             row += 1
+    if width < REGION_SIZE:
+        padded = array("H", bytes(2 * REGION_SIZE * REGION_SIZE))
+        for y in range(REGION_SIZE):
+            sy = min(y, height - 1)
+            src = image[sy * width:(sy + 1) * width]
+            dst = y * REGION_SIZE
+            padded[dst:dst + width] = src
+            edge = src[width - 1]
+            for x in range(width, REGION_SIZE):
+                padded[dst + x] = edge
+        return padded
     return image
 
 
@@ -195,7 +206,7 @@ def read_water(data: bytes) -> tuple[array, array, dict]:
     root = roots[0]
     size = number(root.child(SIZE_FIELD))
     nodes_field = root.child(NODES_FIELD)
-    if size != REGION_SIZE or nodes_field is None:
+    if size not in (1024, REGION_SIZE) or nodes_field is None:
         raise Failure(f"the water file has the region size {size}")
     def flags_of(node) -> int:
         field = node.child(FLAGS_FIELD)
@@ -210,7 +221,7 @@ def read_water(data: bytes) -> tuple[array, array, dict]:
     if not nodes:
         return surface, floor, counts
     # Level order: `level` has the squares of one level, and the children of its nodes follow.
-    level = [(0, 0, REGION_SIZE)]
+    level = [(0, 0, size)]
     position = 0
     while level:
         following = []

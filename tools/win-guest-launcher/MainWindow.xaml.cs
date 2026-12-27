@@ -17,16 +17,10 @@ public partial class MainWindow : Window
     private bool _loading = true;
     private bool _launching;
     private bool _busySync;
-    private bool _busyAssemble;
-    private bool _autoExpandedSetupOnce;
 
     private ClientManifest? _manifest;
     private GuestSession? _session;
-    private SteamDepotScan? _depotScan;
     private bool _orbBreathing;
-    private bool _clientReady;
-    private int _setupStep = 1;
-    private string? _customDepotDir;
 
     private readonly DispatcherTimer _poll = new() { Interval = TimeSpan.FromSeconds(12) };
     private readonly DispatcherTimer _saveDebounce = new() { Interval = TimeSpan.FromMilliseconds(600) };
@@ -95,7 +89,7 @@ public partial class MainWindow : Window
         }
 
         string host = _cfg.BackendHost;
-        if (!string.IsNullOrEmpty(LaunchEngine.TailscaleHost) && string.Equals(host, LaunchEngine.TailscaleHost, StringComparison.OrdinalIgnoreCase)) TsRadio.IsChecked = true;
+        if (string.Equals(host, LaunchEngine.TailscaleHost, StringComparison.OrdinalIgnoreCase)) TsRadio.IsChecked = true;
         else if (string.Equals(host, LaunchEngine.LanHost, StringComparison.OrdinalIgnoreCase)) LanRadio.IsChecked = true;
         else CustomRadio.IsChecked = true;
 
@@ -105,11 +99,6 @@ public partial class MainWindow : Window
         NameBox.Text = _cfg.SteamName;
         UsernameBox.Text = _cfg.LastUsername;
         FolderExpander.IsExpanded = _cfg.FolderExpanded;
-
-        string defaultTarget = !string.IsNullOrWhiteSpace(_cfg.GameDir)
-            ? _cfg.GameDir
-            : (LaunchEngine.ResolveGameDir(LaunchEngine.LauncherDir, "") ?? @"C:\Games\Soulwarden");
-        TargetInstallDirBox.Text = defaultTarget;
 
         UpdateHostEditable();
         UpdateGameFolder();
@@ -126,23 +115,21 @@ public partial class MainWindow : Window
             GameDirStatus.Text = "Found Bin64\\NewWorld.exe in " + gameDir;
             GameDirStatus.Foreground = Green;
             FolderSummary.Text = gameDir;
-            if (string.IsNullOrWhiteSpace(TargetInstallDirBox.Text))
-                TargetInstallDirBox.Text = gameDir!;
         }
         else
         {
             GameDirStatus.Text = gameDir == null
-                ? "Game folder not found. Use First-Time Setup above or click Browse."
+                ? "Game folder not found. Open GAME FOLDER & LOGS and click Browse."
                 : "Bin64\\NewWorld.exe was not found in " + gameDir;
             GameDirStatus.Foreground = Amber;
-            FolderSummary.Text = "not found - use First-Time Setup or Browse";
+            FolderSummary.Text = "not found - click Browse";
         }
         FooterInfo.Text = (ok ? "Game: " + gameDir : "Game folder not found") + "   ·   settings: " + _iniPath;
     }
 
     private void UpdateHostEditable()
     {
-        bool custom = CustomRadio.IsChecked == true || (TsRadio.IsChecked == true && string.IsNullOrEmpty(LaunchEngine.TailscaleHost));
+        bool custom = CustomRadio.IsChecked == true;
         HostBox.IsReadOnly = !custom;
         HostBox.Opacity = custom ? 1.0 : 0.75;
         HttpPortBox.IsReadOnly = !custom;
@@ -161,12 +148,11 @@ public partial class MainWindow : Window
         }
         else if (TsRadio.IsChecked == true)
         {
-            if (!string.IsNullOrEmpty(LaunchEngine.TailscaleHost)) HostBox.Text = LaunchEngine.TailscaleHost;
-            else if (string.Equals(HostBox.Text.Trim(), LaunchEngine.LanHost, StringComparison.OrdinalIgnoreCase)) HostBox.Text = "";
+            HostBox.Text = LaunchEngine.TailscaleHost;
             ResetPorts();
         }
         UpdateHostEditable();
-        if (CustomRadio.IsChecked == true || (TsRadio.IsChecked == true && string.IsNullOrEmpty(LaunchEngine.TailscaleHost))) HostBox.Focus();
+        if (CustomRadio.IsChecked == true) HostBox.Focus();
         ScheduleSave();
         _ = RefreshAllAsync(isBackgroundPoll: false);
     }
@@ -231,11 +217,6 @@ public partial class MainWindow : Window
         SaveSettings();
     }
 
-    private void SetupToggleButton_Click(object sender, RoutedEventArgs e)
-    {
-        SetupExpander.IsExpanded = !SetupExpander.IsExpanded;
-    }
-
     private async void RefreshButton_Click(object sender, RoutedEventArgs e)
     {
         await RefreshAllAsync(isBackgroundPoll: false);
@@ -257,20 +238,17 @@ public partial class MainWindow : Window
             StatusDetail.Text = $"{GuestApiClient.BuildBaseUrl(host, port)}/v1/tls/ca.pem";
         }
 
-        // 1. Run CA probe, manifest fetch, and Steam depot scan in parallel.
+        // 1. Run CA probe and manifest fetch in parallel.
         var probeTask = LaunchEngine.ProbeAsync(host, port, cts.Token);
         var manifestTask = GuestApiClient.FetchManifestAsync(host, port, cts.Token);
-        var depotTask = Task.Run(() => SteamDepotAssistant.ScanSteamDepots(_customDepotDir), cts.Token);
 
         ProbeResult probe;
         ManifestFetchResult manifestRes;
-        SteamDepotScan depotScan;
         try
         {
-            await Task.WhenAll(probeTask, manifestTask, depotTask);
+            await Task.WhenAll(probeTask, manifestTask);
             probe = probeTask.Result;
             manifestRes = manifestTask.Result;
-            depotScan = depotTask.Result;
         }
         catch (OperationCanceledException)
         {
@@ -278,7 +256,6 @@ public partial class MainWindow : Window
         }
         if (cts.IsCancellationRequested) return;
 
-        _depotScan = depotScan;
         if (manifestRes.Ok && manifestRes.Manifest != null)
             _manifest = manifestRes.Manifest;
 
@@ -333,42 +310,8 @@ public partial class MainWindow : Window
         }
         SetOrbBreathing(probe.CaOk);
 
-        // 4. Update Steam Depot Cache pill & Setup Assistant scan summary.
-        UpdateDepotUi(depotScan);
-
-        // 5. Inspect Client Build (22469132), Hook (steam_api64.dll), and Launcher self-update.
+        // 4. Inspect Client Build (22469132), Hook (steam_api64.dll), and Launcher self-update.
         await UpdateClientAndPatchPillsAsync(cts.Token);
-    }
-
-    private void UpdateDepotUi(SteamDepotScan scan)
-    {
-        UpdateSetupStepper();
-        DepotFolderBox.Text = scan.ContentRoot ?? "";
-        if (scan.BothReady)
-        {
-            DepotDot.Fill = Green;
-            DepotStatusText.Text = "Depots ready to assemble";
-            DepotDetailText.Text = $"depot_1063731 ({scan.Depot1Files} files) + depot_1063732 ({scan.Depot2Files} files)";
-            DepotScanSummary.Text = $"Found both build 22469132 depots in {scan.ContentRoot} (depot_1063731: {scan.Depot1Files} files, depot_1063732: {scan.Depot2Files} files). Ready to assemble!";
-            DepotScanSummary.Foreground = Green;
-        }
-        else if (scan.SteamFound)
-        {
-            bool partial = scan.Depot1Found || scan.Depot2Found;
-            DepotDot.Fill = partial ? Amber : Grey;
-            DepotStatusText.Text = partial ? "Partial depot download" : "Steam found · depots not downloaded";
-            DepotDetailText.Text = $"1063731: {(scan.Depot1Found ? scan.Depot1Files + " files" : "missing")} · 1063732: {(scan.Depot2Found ? scan.Depot2Files + " files" : "missing")}";
-            DepotScanSummary.Text = $"Steam detected at {scan.SteamRoot}. Depot 1063731: {(scan.Depot1Found ? "found (" + scan.Depot1Files + " files)" : "missing")} · Depot 1063732: {(scan.Depot2Found ? "found (" + scan.Depot2Files + " files)" : "missing")}.";
-            DepotScanSummary.Foreground = partial ? Amber : new SolidColorBrush(Color.FromRgb(0x8D, 0x98, 0xA8));
-        }
-        else
-        {
-            DepotDot.Fill = Grey;
-            DepotStatusText.Text = "Steam not detected";
-            DepotDetailText.Text = "Install Steam or click Browse Depot Folder…";
-            DepotScanSummary.Text = "Steam install not auto-detected. Install Steam (or pick an existing depot folder with Browse Depot Folder…).";
-            DepotScanSummary.Foreground = new SolidColorBrush(Color.FromRgb(0x8D, 0x98, 0xA8));
-        }
     }
 
     private async Task UpdateClientAndPatchPillsAsync(CancellationToken ct)
@@ -377,7 +320,6 @@ public partial class MainWindow : Window
         string? gameDir = LaunchEngine.ResolveGameDir(LaunchEngine.LauncherDir, _cfg.GameDir);
         string expectedExeSha = _manifest?.RequiredExeSha256 ?? LaunchEngine.ExpectedExeHash;
         bool clientReady = false;
-        _clientReady = false;
 
         if (gameDir != null && LaunchEngine.HasGame(gameDir))
         {
@@ -399,7 +341,7 @@ public partial class MainWindow : Window
             {
                 ClientDot.Fill = Amber;
                 ClientStatusText.Text = "NewWorld.exe OK · assets\\ missing";
-                ClientDetailText.Text = "Run First-Time Setup to assemble both depots";
+                ClientDetailText.Text = "assets\\ folder missing from the game folder";
             }
             else
             {
@@ -412,17 +354,7 @@ public partial class MainWindow : Window
         {
             ClientDot.Fill = Amber;
             ClientStatusText.Text = "Not installed yet";
-            ClientDetailText.Text = "Use First-Time Setup below or Browse";
-        }
-
-        _clientReady = clientReady;
-
-        // Auto-expand First-Time Setup once on startup if build 22469132 isn't ready yet.
-        if (!_autoExpandedSetupOnce)
-        {
-            _autoExpandedSetupOnce = true;
-            if (!clientReady)
-                SetupExpander.IsExpanded = true;
+            ClientDetailText.Text = "Open GAME FOLDER & LOGS and click Browse";
         }
 
         // Check Soulwarden Hook (steam_api64.dll) against manifest.
@@ -481,7 +413,7 @@ public partial class MainWindow : Window
         UpdateLauncherButton.Visibility = launcherNeedsUpdate ? Visibility.Visible : Visibility.Collapsed;
 
         if (!clientReady)
-            StatusLine.Text = "Client build 22469132 not ready — use First-Time Setup or Browse.";
+            StatusLine.Text = "Client build 22469132 not ready — open GAME FOLDER & LOGS and click Browse.";
         else if (hookNeedsUpdate)
             StatusLine.Text = "A Soulwarden hook update is available — click Update Hook.";
         else if (launcherNeedsUpdate)
@@ -490,7 +422,7 @@ public partial class MainWindow : Window
             StatusLine.Text = "Server requires Guest Sign In before playing.";
         else
             StatusLine.Text = "Ready to play Soulwarden.";
-        UpdateSetupStepper();
+        UpdatePatchPill(clientReady, hookNeedsUpdate, launcherNeedsUpdate, _manifest != null);
     }
 
     // ─── Guest Sign In / Sign Out ──────────────────────────────────────────────
@@ -667,9 +599,6 @@ public partial class MainWindow : Window
         }
     }
 
-    // ─── First-Time Steam Depot Setup Assistant ────────────────────────────────
-
-
     /// <summary>Subtle breathing pulse on the server status orb while Online; static otherwise.</summary>
     private void SetOrbBreathing(bool online)
     {
@@ -694,193 +623,28 @@ public partial class MainWindow : Window
         }
     }
 
-    /// <summary>Highlights the active First-Time Setup step with a 220 ms border color transition.</summary>
-    private void UpdateSetupStepper()
+    /// <summary>Auto-Patch pill: hook and launcher updates advertised by the server manifest.</summary>
+    private void UpdatePatchPill(bool clientReady, bool hookNeedsUpdate, bool launcherNeedsUpdate, bool manifestOk)
     {
-        bool depotsReady = _depotScan?.BothReady == true;
-        int active = _clientReady ? 0 : depotsReady ? 3 : _setupStep;
-        PaintStep(Step1Border, _clientReady ? "#2F5D45" : active == 1 ? "#D4A44C" : "#263140");
-        PaintStep(Step2Border, _clientReady ? "#2F5D45" : active == 2 ? "#D4A44C" : depotsReady ? "#2F5D45" : "#263140");
-        PaintStep(Step3Border, _clientReady ? "#4CC38A" : active == 3 ? "#D4A44C" : "#263140");
-    }
-
-    private static void PaintStep(System.Windows.Controls.Border step, string hex)
-    {
-        var target = (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(hex)!;
-        var brush = step.BorderBrush as System.Windows.Media.SolidColorBrush;
-        if (brush == null || brush.IsFrozen)
+        if (!manifestOk)
         {
-            brush = new System.Windows.Media.SolidColorBrush(brush?.Color ?? target);
-            step.BorderBrush = brush;
+            PatchDot.Fill = Grey;
+            PatchStatusText.Text = "Waiting for server manifest";
+            PatchDetailText.Text = "manifest.json is checked on Verify & Sync";
         }
-        if (brush.Color == target && !brush.HasAnimatedProperties) return;
-        var anim = new System.Windows.Media.Animation.ColorAnimation(target, TimeSpan.FromMilliseconds(220))
+        else if (hookNeedsUpdate || launcherNeedsUpdate)
         {
-            EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut }
-        };
-        brush.BeginAnimation(System.Windows.Media.SolidColorBrush.ColorProperty, anim);
-    }
-
-    private void OpenSteamConsole_Click(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            SteamDepotAssistant.OpenSteamConsole();
-            if (_setupStep < 2) _setupStep = 2;
-            UpdateSetupStepper();
-            AppendLog("Opened Steam Console (steam://open/console).", LogLevel.Ok);
+            PatchDot.Fill = Amber;
+            PatchStatusText.Text = hookNeedsUpdate && launcherNeedsUpdate
+                ? "Hook and launcher updates available"
+                : hookNeedsUpdate ? "Hook update available" : "Launcher update available";
+            PatchDetailText.Text = "Use the update button above · SHA-256 verified";
         }
-        catch (Exception ex)
+        else
         {
-            AppendLog("Could not launch steam://open/console: " + ex.Message, LogLevel.Error);
-        }
-    }
-
-    private void CopyDepot1_Click(object sender, RoutedEventArgs e)
-    {
-        Clipboard.SetText(SteamDepotAssistant.Depot1Command);
-        CopyCmd1Btn.Content = "Copied!";
-        if (_setupStep < 2) _setupStep = 2;
-        UpdateSetupStepper();
-        AppendLog("Copied depot 1063731 command to clipboard.", LogLevel.Info);
-    }
-
-    private void CopyDepot2_Click(object sender, RoutedEventArgs e)
-    {
-        Clipboard.SetText(SteamDepotAssistant.Depot2Command);
-        CopyCmd2Btn.Content = "Copied!";
-        AppendLog("Copied depot 1063732 command to clipboard.", LogLevel.Info);
-    }
-
-    private async void RescanDepots_Click(object sender, RoutedEventArgs e)
-    {
-        var scan = await Task.Run(() => SteamDepotAssistant.ScanSteamDepots(_customDepotDir));
-        _depotScan = scan;
-        UpdateDepotUi(scan);
-    }
-
-    private void BrowseDepotFolder_Click(object sender, RoutedEventArgs e)
-    {
-        var dlg = new Microsoft.Win32.OpenFolderDialog
-        {
-            Title = "Select Steam depot content folder (contains depot_1063731 and depot_1063732)"
-        };
-        if (!string.IsNullOrWhiteSpace(DepotFolderBox.Text) && Directory.Exists(DepotFolderBox.Text))
-            dlg.InitialDirectory = DepotFolderBox.Text;
-        if (dlg.ShowDialog(this) == true)
-        {
-            _customDepotDir = dlg.FolderName;
-            _depotScan = SteamDepotAssistant.ScanSteamDepots(_customDepotDir);
-            UpdateDepotUi(_depotScan);
-        }
-    }
-
-    private void BrowseTargetDir_Click(object sender, RoutedEventArgs e)
-    {
-        var dlg = new Microsoft.Win32.OpenFolderDialog
-        {
-            Title = "Choose target folder for your assembled Soulwarden build 22469132 client"
-        };
-        if (!string.IsNullOrWhiteSpace(TargetInstallDirBox.Text) && Directory.Exists(TargetInstallDirBox.Text))
-            dlg.InitialDirectory = TargetInstallDirBox.Text;
-        if (dlg.ShowDialog(this) == true)
-            TargetInstallDirBox.Text = dlg.FolderName;
-    }
-
-    private async void AssembleButton_Click(object sender, RoutedEventArgs e)
-    {
-        if (_busyAssemble) return;
-        var scan = SteamDepotAssistant.ScanSteamDepots(_customDepotDir);
-        _depotScan = scan;
-        UpdateDepotUi(scan);
-
-        if (!scan.BothReady || scan.Depot1Path == null || scan.Depot2Path == null)
-        {
-            AssemblyStatusText.Text = "Both depot_1063731 and depot_1063732 must finish downloading in Steam Console first.";
-            AssemblyStatusText.Foreground = Amber;
-            return;
-        }
-
-        string targetDir = TargetInstallDirBox.Text.Trim();
-        if (string.IsNullOrWhiteSpace(targetDir))
-        {
-            AssemblyStatusText.Text = "Choose a target Soulwarden client folder first.";
-            AssemblyStatusText.Foreground = Amber;
-            return;
-        }
-
-        _busyAssemble = true;
-        AssembleButton.IsEnabled = false;
-        AssemblyProgressBar.Visibility = Visibility.Visible;
-        AssemblyProgressBar.Value = 0;
-        AssemblyStatusText.Text = "Merging depots into " + targetDir + "…";
-        AssemblyStatusText.Foreground = new SolidColorBrush(Color.FromRgb(0xAE, 0xB8, 0xC6));
-
-        try
-        {
-            var prog = new Progress<(int done, int total, string currentFile)>(p =>
-            {
-                if (p.total > 0) AssemblyProgressBar.Value = (double)p.done / p.total * 100.0;
-                AssemblyStatusText.Text = $"Copying {p.done}/{p.total}: {p.currentFile}";
-            });
-
-            var res = await SteamDepotAssistant.AssembleDepotsAsync(scan.Depot1Path, scan.Depot2Path, targetDir, prog);
-            if (!res.Ok)
-            {
-                AssemblyStatusText.Text = res.Detail;
-                AssemblyStatusText.Foreground = Red;
-                AppendLog("Depot assembly failed: " + res.Detail, LogLevel.Error);
-                return;
-            }
-            AppendLog(res.Detail, LogLevel.Ok);
-
-            // Download & verify steam_api64.dll into target Bin64 if manifest is available.
-            PatchFileInfo? hookInfo = _manifest?.FindFile("steam_api64.dll");
-            if (hookInfo != null)
-            {
-                AssemblyStatusText.Text = "Downloading & verifying Soulwarden steam_api64.dll hook…";
-                string host = string.IsNullOrWhiteSpace(HostBox.Text) ? LaunchEngine.TailscaleHost : HostBox.Text.Trim();
-                string port = string.IsNullOrWhiteSpace(HttpPortBox.Text) ? "32200" : HttpPortBox.Text.Trim();
-                var dl = await GuestApiClient.DownloadVerifiedAsync(
-                    host, port, hookInfo, Path.Combine(targetDir, "Bin64", "steam_api64.dll"), backupOriginalOnce: true);
-                AppendLog(dl.Detail, dl.Ok ? LogLevel.Ok : LogLevel.Warn);
-            }
-
-            // Verify Bin64\NewWorld.exe SHA-256 against manifest.
-            string exePath = Path.Combine(targetDir, "Bin64", "NewWorld.exe");
-            string expectedSha = _manifest?.RequiredExeSha256 ?? LaunchEngine.ExpectedExeHash;
-            string verified = await GuestApiClient.VerifyFileSha256Async(exePath, expectedSha);
-
-            _cfg.GameDir = targetDir;
-            SaveSettings();
-            UpdateGameFolder();
-
-            if (!string.IsNullOrEmpty(verified))
-            {
-                AssemblyStatusText.Text = $"Client assembled & verified (build 22469132)! You're ready to click Play.";
-                AssemblyStatusText.Foreground = Green;
-                AppendLog("Build 22469132 verified at " + targetDir, LogLevel.Ok);
-            }
-            else
-            {
-                AssemblyStatusText.Text = "Depots copied, but Bin64\\NewWorld.exe did not match build 22469132 SHA-256. Double-check both depot downloads.";
-                AssemblyStatusText.Foreground = Amber;
-                AppendLog("Assembled client hash mismatch for Bin64\\NewWorld.exe.", LogLevel.Warn);
-            }
-
-            await RefreshAllAsync(isBackgroundPoll: true);
-        }
-        catch (Exception ex)
-        {
-            AssemblyStatusText.Text = "Assembly error: " + ex.Message;
-            AssemblyStatusText.Foreground = Red;
-            AppendLog("Assembly error: " + ex.Message, LogLevel.Error);
-        }
-        finally
-        {
-            _busyAssemble = false;
-            AssembleButton.IsEnabled = true;
-            AssemblyProgressBar.Visibility = Visibility.Collapsed;
+            PatchDot.Fill = clientReady ? Green : Amber;
+            PatchStatusText.Text = "Up to date";
+            PatchDetailText.Text = "Hook and launcher match the server manifest";
         }
     }
 

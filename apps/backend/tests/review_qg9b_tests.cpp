@@ -184,13 +184,13 @@ void trigger_gate(const Options&) {
     constexpr const char* pressureEvent = "Review_PressurePlate";
     constexpr const char* introEvent = "Review_Intro_Complete";
     constexpr const char* secondKey = "e4c00000-0000-4000-8000-0000000000f2/17";
-    json document = document_of({stage_json("Hallway", 0xD00, 11, true, timed(1), json::array())}, {0});
+    json document = document_of(json::array({stage_json("Hallway", 0xD00, 11, true, timed(1), json::array())}), {0});
     document["recipes"][0]["successEvent"] = hallwayEvent;
     json intro = document["recipes"][0];
     intro["key"] = secondKey;
     intro["successEvent"] = introEvent;
-    intro["stages"] = {stage_json("Intro pressure plate", 0xD10, 12, true, destroyed(1, area),
-                                  json::array({{{"member", area}, {"delay", 0}, {"count", 1}, {"locations", json::array({place_json(kStoryStart)})}}}))};
+    intro["stages"] = json::array({stage_json("Intro pressure plate", 0xD10, 12, true, destroyed(1, area),
+                                  json::array({{{"member", area}, {"delay", 0}, {"count", 1}, {"locations", json::array({place_json(kStoryStart)})}}}))});
     document["recipes"].push_back(intro);
     document["members"][area] = {{"kind", "object"}, {"variant", ""}, {"table", ""}, {"row", "Review_Plate"}, {"event", pressureEvent},
                                  {"tag", ""}, {"onlyOnQuest", false}, {"proximity", true}, {"interact", false}, {"radius", 10.0}};

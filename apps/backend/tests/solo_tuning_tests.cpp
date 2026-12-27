@@ -183,7 +183,7 @@ void solo_tuning_admin_routes_and_exchange_buy(const Options&) {
     const json j1 = json::parse(get1.body);
     check(j1["ok"].get<bool>() && j1["tuning"]["preset"].get<std::string>() == "vanilla", "default tuning is vanilla");
     check(j1["presets"].contains("solo-balanced"), "presets include solo-balanced");
-    check(j1["hooks"]["characterXp"].get<bool>() && !j1["hooks"]["fastTravelAzothCost"].get<bool>(), "hooks report active & upstream-missing accurately");
+    check(j1["hooks"]["characterXp"].get<bool>() && j1["hooks"]["fastTravelAzothCost"].get<bool>(), "hooks report active accurately (Phase 5E: fast-travel Azoth cost)");
 
     const auto set1 = s.send("POST", "/admin/v1/tuning", "", R"({"preset":"solo-balanced"})");
     check(set1.status == 200 && json::parse(set1.body)["tuning"]["preset"].get<std::string>() == "solo-balanced", "POST preset solo-balanced");

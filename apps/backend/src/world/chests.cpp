@@ -150,6 +150,54 @@ std::size_t Chests::open_count() const {
     return count;
 }
 
+double Chests::lockout_remaining(const std::string& characterId, std::string_view key) const {
+    const auto found = m_own.find(characterId);
+    if (found == m_own.end()) {
+        return 0.0;
+    }
+    const auto claim = found->second.claims.find(lower_ascii(std::string(key)));
+    if (claim == found->second.claims.end() || claim->second.state != ClaimState::looted) {
+        return 0.0;
+    }
+    const double rem = std::chrono::duration<double>(claim->second.reset - m_world.clock().now()).count();
+    return std::max(0.0, rem);
+}
+
+std::size_t Chests::reset_elite_claims(const std::string& characterId) {
+    if (data() == nullptr) {
+        return 0;
+    }
+    std::vector<std::string> keys;
+    const auto found = m_own.find(characterId);
+    if (found != m_own.end()) {
+        for (const auto& [claimKey, claim] : found->second.claims) {
+            if (claim.chest < m_data->chests().size() && m_data->chests()[claim.chest].kind == gamedata::ChestKind::elite) {
+                keys.push_back(m_data->chests()[claim.chest].key);
+            }
+        }
+    } else {
+        for (const state::LootClaimRow& row : m_world.store().list_loot_claims(characterId)) {
+            const std::optional<std::uint32_t> idx = m_data->find(row.objectKey);
+            if (idx && m_data->chests()[*idx].kind == gamedata::ChestKind::elite) {
+                keys.push_back(row.objectKey);
+            }
+        }
+    }
+    if (keys.empty() || !m_world.store().delete_loot_claims(characterId, keys)) {
+        return 0;
+    }
+    if (found != m_own.end()) {
+        for (const std::string& k : keys) {
+            found->second.claims.erase(lower_ascii(k));
+        }
+        if (Entity* character = m_world.find_character(characterId)) {
+            refresh_tracker(*character, found->second);
+        }
+    }
+    m_counts.resets += keys.size();
+    return keys.size();
+}
+
 std::optional<std::uint32_t> Chests::chest_of(const InteractionContext& context) const {
     if (data() == nullptr || context.object == nullptr || context.instance != 0) {
         return std::nullopt;
@@ -176,17 +224,31 @@ state::LootClaimRow Chests::row_of(const std::string& key, const ChestClaim& cla
     return row;
 }
 
+bool Chests::is_available(const gamedata::ChestDefinition& chest) const {
+    if (chest.available) {
+        return true;
+    }
+    return m_world.solo_tuning().unlockLockedEliteChests && chest.kind == gamedata::ChestKind::elite
+           && m_data != nullptr && m_data->gatherable_of(chest) != nullptr && !chest.root.empty();
+}
+
 std::chrono::milliseconds Chests::reset_time(const gamedata::ChestDefinition& chest) {
-    // The reset values of the gatherable row (the elite chests: 82,800 s), else the reset of an instanced chest of the base attributes of
-    // a player (60 minutes; research Q1 "Resets and counts"). A range: a time from the smallest to the largest value with the generator of
-    // the world (the rule of the respawn of a spawn point, world/rewards.h).
+    // The reset values of the gatherable row (the elite chests: 82,800 s = 23 h), else the reset of an instanced chest of the base
+    // attributes of a player (60 minutes; research Q1 "Resets and counts"). A range: a time from the smallest to the largest value with
+    // the generator of the world (the rule of the respawn of a spawn point, world/rewards.h).
     const gamedata::ChestGatherable* gatherable = m_data->gatherable_of(chest);
     if (gatherable != nullptr && gatherable->resetMax > 0.0F) {
         float seconds = gatherable->resetMin;
         if (gatherable->resetMax > gatherable->resetMin) {
             seconds += m_world.random_unit() * (gatherable->resetMax - gatherable->resetMin);
         }
+        if (chest.kind == gamedata::ChestKind::elite && seconds < static_cast<float>(chest_rules::kEliteChestLockoutSeconds)) {
+            seconds = static_cast<float>(chest_rules::kEliteChestLockoutSeconds);
+        }
         return std::chrono::milliseconds(static_cast<long long>(std::lround(std::max(seconds, 1.0F) * 1000.0F)));
+    }
+    if (chest.kind == gamedata::ChestKind::elite) {
+        return std::chrono::seconds(chest_rules::kEliteChestLockoutSeconds);
     }
     return std::chrono::minutes(m_data->rules().resetMinutes);
 }
@@ -311,7 +373,7 @@ InteractionVerdict Chests::begin(Entity& character, const InteractionContext& co
         return refuse(ChestRefusal::notChest, character, key, nullptr);
     }
     const gamedata::ChestDefinition& chest = m_data->chests()[*index];
-    if (!chest.available) {
+    if (!is_available(chest)) {
         return refuse(ChestRefusal::unavailable, character, key, chest.reason.c_str());
     }
     const gamedata::LootTables* tables = m_world.rewards().tables();
@@ -322,9 +384,13 @@ InteractionVerdict Chests::begin(Entity& character, const InteractionContext& co
     const WorldClock::time_point now = m_world.clock().now();
     const auto claim = own.claims.find(lower_ascii(chest.key));
     if (claim != own.claims.end() && claim->second.state == ClaimState::looted) {
-        char detail[96];
-        std::snprintf(detail, sizeof(detail), "looted, the reset in %.0f s",
-                      std::chrono::duration<double>(claim->second.reset - now).count());
+        const double remSec = std::max(0.0, std::chrono::duration<double>(claim->second.reset - now).count());
+        const long long total = static_cast<long long>(std::llround(remSec));
+        const long long hrs = total / 3600;
+        const long long mins = (total % 3600) / 60;
+        const long long secs = total % 60;
+        char detail[128];
+        std::snprintf(detail, sizeof(detail), "already looted, resets in %lldh %02lldm %02llds (%.0f s)", hrs, mins, secs, remSec);
         return refuse(ChestRefusal::claimed, character, key, detail);
     }
     const gamedata::ChestGatherable& gatherable = *m_data->gatherable_of(chest);
@@ -541,7 +607,7 @@ void Chests::refresh_tracker(Entity& character, Own& own) {
             character.position, chest_rules::kTrackerRange,
             [&](std::uint32_t index) {
                 const gamedata::ChestDefinition& chest = m_data->chests()[index];
-                if (chest.available || own.claims.count(lower_ascii(chest.key)) != 0) {
+                if (is_available(chest) || own.claims.count(lower_ascii(chest.key)) != 0) {
                     return;
                 }
                 LootTrackerEntry entry;

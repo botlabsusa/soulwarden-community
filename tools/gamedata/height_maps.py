@@ -160,7 +160,7 @@ def read_heightmap(data: bytes) -> array:
         tags[tag] = struct.unpack(f"<{count}{letter}", raw)
     width = tags.get(TAG_WIDTH, (0,))[0]
     height = tags.get(TAG_HEIGHT, (0,))[0]
-    if (width, height) != (REGION_SIZE, REGION_SIZE) or tags.get(TAG_BITS) != (16,) or tags.get(TAG_SAMPLES, (1,)) != (1,):
+    if width != height or width not in (1024, REGION_SIZE) or tags.get(TAG_BITS) != (16,) or tags.get(TAG_SAMPLES, (1,)) != (1,):
         raise Failure(f"a height map has {width} x {height} samples of {tags.get(TAG_BITS)} bits, not 2048 x 2048 of 16 bits")
     predictor = tags.get(TAG_PREDICTOR, (1,))[0]
     if tags.get(TAG_COMPRESSION) != (COMPRESSION_LZW,) or predictor not in (1, PREDICTOR_HORIZONTAL):
@@ -190,6 +190,17 @@ def read_heightmap(data: bytes) -> array:
             target = (height - 1 - row) * width
             image[target:target + width] = line
             row += 1
+    if width < REGION_SIZE:
+        padded = array("H", bytes(2 * REGION_SIZE * REGION_SIZE))
+        for y in range(REGION_SIZE):
+            sy = min(y, height - 1)
+            src = image[sy * width:(sy + 1) * width]
+            dst = y * REGION_SIZE
+            padded[dst:dst + width] = src
+            edge = src[width - 1]
+            for x in range(width, REGION_SIZE):
+                padded[dst + x] = edge
+        return padded
     return image
 
 

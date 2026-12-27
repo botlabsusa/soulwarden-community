@@ -1,3 +1,6 @@
+#include <algorithm>
+#include <cstdint>
+
 #include "server/rep/replication.h"
 #include "server/rep/states/state_codecs.h"
 
@@ -37,7 +40,9 @@ hub::Bytes encode_progression_state(const world::Entity& entity, View view, cons
     state.field(0, kBonusLevel).u32(0);
     if (view == View::owner) {
         state.field(kExperienceGroup, kExperiencePoints).u32(progression.experience);
-        state.field(kExperienceGroup, kRestedExperience).u32(0);
+        // Stage B: the rested experience pool of the character (the grey part of the experience bar of the client).
+        state.field(kExperienceGroup, kRestedExperience)
+            .u32(static_cast<std::uint32_t>(std::min<std::uint64_t>(progression.restedExperience, 0xFFFFFFFFULL)));
     }
     return state.finish();
 }

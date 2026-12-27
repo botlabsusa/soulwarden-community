@@ -56,12 +56,16 @@
 #include "world/skills.h"
 #include "world/factions.h"
 #include "world/solo_tuning.h"
+#include "world/mutators.h"
 #include "world/projectiles.h"
 #include "world/missions.h"
 #include "world/housing.h"
 #include "world/fishing.h"
 #include "world/storage_shed.h"
 #include "world/trading_post.h"
+#include "world/guard.h"
+#include "world/mounts.h"
+#include "world/travel_network.h"
 #include "world/territory.h"
 #include "world/shops.h"
 #include "world/persons.h"
@@ -648,6 +652,16 @@ public:
      */
     bool remove_character(const std::string& characterId, LostCause cause);
 
+    /**
+     * Stage B: true when the character is in the main world inside a settlement: inside a point of interest whose tag ends with
+     * "_settlement_01" (not a corrupted settlement), or within 60 m of a house plot of a settlement (housing-data.json).
+     */
+    [[nodiscard]] bool in_settlement(const Entity& entity) const;
+    /** Stage B: saves the logout time (Unix seconds) and the settlement flag of a character (the rested experience accrual). */
+    void record_logout(const Entity& entity);
+    /** Stage B: record_logout for each character in the world (the orderly stop of the backend). */
+    void record_logout_all();
+
     [[nodiscard]] Entity* find(EntityId id);
     /** @return The entity of a character, or null. It never gives a creature. */
     [[nodiscard]] Entity* find_character(const std::string& characterId);
@@ -1151,6 +1165,34 @@ public:
     [[nodiscard]] const TerritorySystem& territory() const {
         return m_territory;
     }
+    /** Phase 5D: Player Grit, Blocking Stamina & Guard-Break. */
+    [[nodiscard]] Guard& guard() {
+        return m_guard;
+    }
+    [[nodiscard]] const Guard& guard() const {
+        return m_guard;
+    }
+    /** Phase 5B: Mounts & Riding trade skill. */
+    [[nodiscard]] Mounts& mounts() {
+        return m_mounts;
+    }
+    [[nodiscard]] const Mounts& mounts() const {
+        return m_mounts;
+    }
+    /** Phase 5E: Spendable Azoth, shrine discovery, and fast-travel cost. */
+    /** Phase 6D: the mutated expeditions (rotation, affixes, scoring, medals). */
+    [[nodiscard]] Mutators& mutators() {
+        return m_mutators;
+    }
+    [[nodiscard]] const Mutators& mutators() const {
+        return m_mutators;
+    }
+    [[nodiscard]] TravelNetwork& travel_network() {
+        return m_travelNetwork;
+    }
+    [[nodiscard]] const TravelNetwork& travel_network() const {
+        return m_travelNetwork;
+    }
     [[nodiscard]] const Quests& quests() const {
         return m_quests;
     }
@@ -1359,6 +1401,10 @@ private:
     StorageShed m_storageShed;
     TradingPost m_tradingPost;
     TerritorySystem m_territory;
+    Mounts m_mounts;
+    TravelNetwork m_travelNetwork;
+    Mutators m_mutators;
+    Guard m_guard;
     /** The build presets (stage B0): they use the inventory, the progress, the skill, and the ownership systems. */
     BuildPresets m_presets;
     /** The instances (stage DG1): the spaces of the world after the main world. */

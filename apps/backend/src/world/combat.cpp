@@ -297,6 +297,8 @@ StepOutcome Combat::step(SessionId session, std::uint32_t inputSequence, std::ui
         actions = weapon != nullptr ? actions_of(*weapon) : nullptr;
     }
     checked.dodgeAllowed = m_world.stamina().can_dodge(*character, bits.locked);
+    // Phase 5D: the block press (bit 484) holds the block; an attack press or a dodge ends it. A guard-broken character starts no attack.
+    m_world.guard().note_input(*character, bits.block, checked.press, bits.dodge, m_world.clock().now());
     outcome.press = checked.press;
     outcome.kept = checked.press && !bits.press;
     outcome.held = bits.press && !checked.press;
@@ -306,6 +308,10 @@ StepOutcome Combat::step(SessionId session, std::uint32_t inputSequence, std::ui
     if (checked.press && weapon != nullptr) {
         const Encumbrance weight = m_world.inventory().encumbrance(*character);
         checked.attackAllowed = !weight.overencumbered;
+        // Phase 5D: a guard-broken character (Guard-Break, 2.0 s) starts no attack.
+        if (!m_world.guard().attacks_allowed(character->characterId, m_world.clock().now())) {
+            checked.attackAllowed = false;
+        }
         const AttackVisit* playing = actions != nullptr ? m_sequences.newest(character->characterId) : nullptr;
         outcome.allowed = !weight.overencumbered || (playing != nullptr && !playing->ended);
         if (weight.overencumbered && (playing == nullptr || playing->ended)) {
@@ -327,6 +333,8 @@ StepOutcome Combat::step(SessionId session, std::uint32_t inputSequence, std::ui
         visit != nullptr && visit->number != lastNumber && visit->cast == 0) {
         m_world.stamina().attack_started(*character, visit->startedAt);
     }
+    // Phase 5D: a new visit of a grit action of the character starts its grit window.
+    m_world.guard().attack_started(*character);
     // The dodge (stage 3.4f-B): the sequence permits a dodge input at rest, in a cancel window of the fragment of an attack, or at the end
     // of a buffered window; a weapon with no attack graph (a bow, a staff, no weapon) has no fragment that refuses it. The stamina system
     // decides it with its own stamina (world/stamina.h).
@@ -826,6 +834,11 @@ CreatureDamage Combat::creature_damage(const Entity& creature,
     damage.raw = damage.base * contact.factor + contact.added;
     if (is_elite_or_boss(*creature.creature.kind)) {
         damage.raw *= m_world.solo_tuning().eliteBossDamageMultiplier;
+    }
+    // Phase 6D: the Solo/Co-op Scaling Preset inside expedition instances, and the mutation tier, multiplied together.
+    if (creature.space != kMainSpace && m_world.instances().expedition_space(creature.space)) {
+        damage.raw *= m_world.solo_tuning().expeditionEnemyDamageMultiplier;
+        damage.raw *= m_world.mutators().damage_multiplier(m_world.instances().difficulty_of_space(creature.space));
     }
     if (m_tables != nullptr) {
         // The level difference: a creature that is some levels above a character does more damage.

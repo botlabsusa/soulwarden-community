@@ -169,7 +169,11 @@ public:
      * of the next level or above it. At the largest level the experience stays at the start of
      * that level.
      */
-    ProgressResult add_experience(const std::string& characterId, std::uint64_t amount, bool applyTuning = true);
+    /**
+     * Stage B: `applyRested` false: the gain takes nothing from the rested experience pool (an explicit admin grant).
+     */
+    ProgressResult add_experience(const std::string& characterId, std::uint64_t amount, bool applyTuning = true,
+                                  bool applyRested = true);
 
     /**
      * Sets the value of one attribute (a development command). The value is the minimum of
@@ -192,6 +196,25 @@ public:
      * have the coin, nothing changes.
      */
     ProgressResult reset_attributes(const std::string& characterId);
+
+    /**
+     * Stage B: the experience that one level of a character needs (the start of the next level minus the start of the level). At the
+     * largest level: the span of the level before it. 0 with no tables.
+     */
+    [[nodiscard]] std::uint64_t level_experience(std::uint32_t level) const;
+    /** Stage B: the rested experience pool of a character (the entity in the world, else the row). */
+    [[nodiscard]] std::uint64_t rested_experience(const std::string& characterId);
+    /**
+     * Stage B: sets the rested experience pool of a character and persists it. The entity in the world gets the value, and its
+     * Progression state is marked so that restedExp goes to the client.
+     */
+    [[nodiscard]] bool set_rested_experience(const std::string& characterId, std::uint64_t restedXp);
+    /**
+     * Stage B: a character comes into the world (World::make_entity, after load). When its last logout was in a settlement and more
+     * than 8 hours ago, adds 1% of the experience of its level for each hour past the 8 hours, up to 150% of that experience. The
+     * logout time is then cleared, so that the same logout never accrues twice. An existing pool never decays.
+     */
+    void accrue_rested_on_entry(Entity& entity);
 
 private:
     /** The values of a character that a change works on. */
@@ -240,7 +263,8 @@ public:
      * Stage 1.8b: plans a gain of experience (the rules of add_experience) for one change of more than one system (the hand-in of a quest,
      * world/quests.h). No write.
      */
-    [[nodiscard]] Plan plan_experience(const std::string& characterId, std::uint64_t amount, bool applyTuning = true);
+    [[nodiscard]] Plan plan_experience(const std::string& characterId, std::uint64_t amount, bool applyTuning = true,
+                                       bool applyRested = true);
     /** Writes the row of a plan (in a batch: a savepoint). @return False: the database did not take it. */
     [[nodiscard]] bool write(const Plan& plan);
     /** Changes the entity of a written plan and marks its states. */

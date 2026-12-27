@@ -19,10 +19,14 @@
     <DebugType>embedded</DebugType>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <Version>1.0.0</Version>
-    <Product>Soulwarden Guest Launcher</Product>
+    <Product>Soulwarden Community Edition</Product>
     <Company>Soulwarden (personal)</Company>
-    <Description>Soulwarden Guest Launcher for New World build 22469132 (no admin access)</Description>
+    <Description>Soulwarden Community Edition launcher for New World build 22469132 (no admin access)</Description>
     <Copyright>Personal use</Copyright>
     <InvariantGlobalization>false</InvariantGlobalization>
   </PropertyGroup>
+  <ItemGroup>
+    <!-- Embedded so the single-file exe stays self-contained. -->
+    <Resource Include="Assets\hero-aeternum.jpg" />
+  </ItemGroup>
 </Project>

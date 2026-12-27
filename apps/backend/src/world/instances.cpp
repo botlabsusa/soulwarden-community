@@ -1,6 +1,8 @@
 #include "world/instances.h"
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <cctype>
 
 #include "core/logging/log.h"
@@ -13,6 +15,12 @@
 #include "world/interactions.h"
 #include "world/levels.h"
 #include "world/quests.h"
+#include "world/inventory.h"
+#include "world/ownership.h"
+#include "world/progress.h"
+#include "world/solo_tuning.h"
+#include "world/rewards.h"
+#include "gamedata/loot_tables.h"
 #include "world/world.h"
 
 namespace soulwarden::backend::world {
@@ -58,10 +66,11 @@ public:
         // Code review of stage QG9a, finding QG9AR-R6: the result 3094 comes from the entry of the next tick: Success after the commit of its
         // rows and before the level change; EntranceActivationFailure when the entry fails (a store that refused the rows).
         m_world.after(std::chrono::milliseconds(0), [characterId = character.characterId, owner = character.owner, mode = entrance.mode,
-                                                     target = entrance.target, group = context.object->group](World& world) {
+                                                     target = entrance.target, group = context.object->group,
+                                                     difficulty = context.difficulty](World& world) {
             const InstanceResult entered = world.instances().enter_mode(characterId, mode, [&world, owner, target, group]() {
                 world.dungeon_result(owner, target, group, dungeon_result::kSuccess);
-            });
+            }, difficulty);
             if (entered.error != InstanceError::none) {
                 world.dungeon_result(owner, target, group, dungeon_result::kEntranceActivationFailure);
             }
@@ -151,7 +160,7 @@ const char* instance_error_text(InstanceError error) {
 
 Instances::Instances(World& world, state::Store& store, const gamedata::GameModes* data)
     : m_world(world), m_store(store), m_data(data), m_entranceHandler(std::make_unique<EntranceHandler>(world)),
-      m_exitHandler(std::make_unique<ExitHandler>(world)) {
+      m_exitHandler(std::make_unique<ExitHandler>(world)), m_puzzles(world) {
     // Stage QG9a: each option of an entrance (OpenDungeonMenu and the Enter options of action 72) and of an exit portal (ExitDungeon). The
     // handlers test the action of the option.
     world.interactions().register_kind_handler(gamedata::InteractionKind::dungeonEntrance, *m_entranceHandler);
@@ -210,6 +219,21 @@ void Instances::tick() {
         if (!instance.checkpoints.empty()) {
             look_checkpoints(instance);
         }
+        // SD-52: the FTUE satchel and ancient chest by proximity (the ftue_v2 level set has no server interaction objects).
+        if (instance.ftue) {
+            look_ftue_loot(instance);
+        }
+        // Phase 6A: the expedition puzzles (only the instances of an expedition with puzzle steps: MP-8).
+        if (!instance.puzzles.expedition.empty()) {
+            m_puzzles.tick(instance);
+            for (const std::string& bossId : m_puzzles.take_ready_bosses(instance)) {
+                for (const gamedata::LevelBossEncounter& boss : instance.bossEncounters) {
+                    if (boss.id == bossId && instance.defeatedBosses.count(boss.id) == 0) {
+                        credit_boss(instance, boss);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -217,6 +241,16 @@ std::uint32_t Instances::group_size(const Entity& character) const {
     (void)character;
     // [agent] The backend has no group system (roadmap 6.3, stage DG6): the group of an entry is the character.
     return 1;
+}
+
+bool Instances::group_size_allowed(std::string_view mode, std::uint32_t groupSize) const {
+    if (same_text(mode, "Catacombs")) {
+        // Phase 6C: the Catacombs are a mode for 1-3 players.
+        return groupSize >= 1 && groupSize <= 3;
+    }
+    const gamedata::GameModes* modes = data();
+    const gamedata::GameMap* map = modes != nullptr ? modes->find(std::string(mode)) : nullptr;
+    return map == nullptr || map->teamCapacity == 0 || groupSize <= map->teamCapacity;
 }
 
 bool Instances::mode_runs(std::string_view mode) const {
@@ -236,6 +270,14 @@ bool Instances::mode_runs(std::string_view mode) const {
         // Stage DG3 [orchestrator scope: the encounters of an expedition are stage DG5]: an expedition runs with the content of the data set
         // of its level (its creatures, its navigation, its objects, its checkpoints).
         return m_world.levels().available(map->level);
+    }
+    if (same_text(map->mode, "Catacombs")) {
+        // Phase 6C: the Catacombs (nw_catacomb_00, IsDungeon 0) run with an accepted data set of their level.
+        return m_world.levels().available(map->level);
+    }
+    if (map->dungeon && same_text(map->mode, "DungeonEbonscale00")) {
+        // Phase 6B: Dynasty Shipyard runs on newworld_vitaeeterna with scripted boss encounters and solo puzzles.
+        return true;
     }
     return m_world.encounters().runs_mode(std::string(mode));
 }
@@ -257,10 +299,13 @@ std::uint32_t Instances::entrance_result(const Entity& character, const gamedata
     } else if (character.space != kMainSpace || m_byCharacter.contains(character.characterId)) {
         cause = "the character is in an instance";
         result = dungeon_result::kGroupAlreadyInDungeon;
-    } else if (difficulty != 0) {
-        // Stage DG3 [data: IsMutable, the tiers 1 to 3 of DifficultyProgressionId; agent: the mutations are stage DG7]: the normal mode only.
-        cause = map->mutableMode ? "a mutation tier: the backend has no mutation (the tiers and their ranks are a later stage)"
-                                 : "a mutation tier of a mode that is not mutable (IsMutable 0)";
+    } else if (difficulty != 0
+               && !(difficulty <= 3 && map->mutableMode && m_world.mutators().active(map->mode))) {
+        // Stage DG3 / Phase 6D: a mutation tier 1 to 3 is accepted on a mutable mode that is in the active rotation (all 11 by default).
+        // A tier of 4 or more, a tier of a mode that is not mutable, and a tier of a mode outside the rotation are refused with 14.
+        cause = !map->mutableMode ? "a mutation tier of a mode that is not mutable (IsMutable 0)"
+                : difficulty > 3  ? "a mutation tier above M3"
+                                  : "a mutation tier of a mutable mode that is not in the active mutation rotation";
         result = dungeon_result::kMutationDifficultyReq;
     } else if (character.progression.level < map->requiredLevel) {
         cause = "the level of the character is below RequiredLevel of the mode";
@@ -277,7 +322,7 @@ std::uint32_t Instances::entrance_result(const Entity& character, const gamedata
     } else if (group < kMinimumGroupSize) {
         cause = "the group is smaller than the minimum group size (decision D7: 1)";
         result = dungeon_result::kNotEnoughMembers;
-    } else if (map->teamCapacity != 0 && group > map->teamCapacity) {
+    } else if ((map->teamCapacity != 0 && group > map->teamCapacity) || !group_size_allowed(map->mode, group)) {
         cause = "the group is larger than TeamCapacity of the mode";
         result = dungeon_result::kTooManyMembers;
     } else if (const std::string_view off = encounter_rules::mode_off(entrance.mode, m_world.options().questMedusaRuns); !off.empty()) {
@@ -303,7 +348,8 @@ std::uint32_t Instances::entrance_result(const Entity& character, const gamedata
     return result;
 }
 
-InstanceResult Instances::enter_mode(const std::string& characterId, const std::string& mode, const std::function<void()>& committed) {
+InstanceResult Instances::enter_mode(const std::string& characterId, const std::string& mode, const std::function<void()>& committed,
+                                     std::uint32_t difficulty) {
     InstanceResult result;
     const gamedata::GameModes* modes = data();
     const gamedata::GameMap* map = modes != nullptr ? modes->find(mode) : nullptr;
@@ -318,12 +364,14 @@ InstanceResult Instances::enter_mode(const std::string& characterId, const std::
     std::uint64_t join = 0;
     for (const auto& [id, instance] : m_instances) {
         if (instance.map == map->id && instance.members.empty() && instance.emptyUntil && !instance.succeeded
-            && instance.former.contains(characterId)) {
+            && instance.former.contains(characterId)
+            && instance.difficulty == (difficulty <= 3 ? difficulty : 0)) {
+            // Phase 6D: a join again only of an instance of the same difficulty (a normal run does not join a mutated one, or the other way).
             join = id;
             break;
         }
     }
-    result = enter(characterId, map->id, join, committed);
+    result = enter(characterId, map->id, join, committed, difficulty);
     if (result.error == InstanceError::none && join != 0) {
         ++m_counts.rejoined;
     }
@@ -355,7 +403,10 @@ void Instances::membership_changed(const std::string& characterId) {
     }
     // The GameModeParticipant state (static read E2 of stage QG9a): the entry of the instance of the character, or the empty map.
     const Instance* instance = instance_of(characterId);
-    if (instance != nullptr && character->space == instance->space) {
+    if (instance != nullptr && instance->ftue && character->space == instance->space) {
+        // Stage C1: the client has no FTUE game mode.
+        character->gameModeMembership.reset();
+    } else if (instance != nullptr && character->space == instance->space) {
         GameModeMembership membership;
         membership.actor = instance->modeActor;
         membership.group = instance->modeEntity;
@@ -564,6 +615,8 @@ Instances::ModeRootFiles Instances::mode_root_files(SpaceId space) const {
 }
 
 void Instances::start_content(Instance& instance) {
+    // Phase 6D: the affixes of a mutated instance.
+    m_world.mutators().start(instance);
     const std::size_t encounters = m_world.encounters().start_space(instance.space, instance.mode);
     instance.content = encounters > 0;
     // The exit portal of the mode (a server child of the mode root: interactobject_portalstone of Medea, 6 m from the start of the map) at
@@ -600,12 +653,136 @@ void Instances::start_content(Instance& instance) {
     instance.content = instance.content || portals > 0;
     const std::size_t checkpoints = make_checkpoints(instance);
     const gamedata::LevelData* level = m_world.levels().data_of(instance.space);
+    // Phase 6A: the solo puzzle steps of Garden of Genesis and The Lazarus Instrumentality.
+    m_puzzles.start(instance);
     if (level != nullptr && !level->boss_encounters().empty()) {
         instance.bossEncounters = level->boss_encounters();
         log::write("instances: loaded %zu scripted boss encounters for instance %llu (%s)",
                    instance.bossEncounters.size(),
                    static_cast<unsigned long long>(instance.id),
                    instance.map.c_str());
+    } else if (same_text(instance.mode, "DungeonEbonscale00")) {
+        // Phase 6B: Dynasty Shipyard (newworld_vitaeeterna) scripted boss encounters, entrance checkpoint, and exit portal.
+        gamedata::LevelBossEncounter chen;
+        chen.id = "commander_chen";
+        chen.spawnId = "dynasty-boss-chen-0001";
+        chen.vitalsId = "Dynasty_Warrior_Named_DG_Ebonscale_00";
+        chen.name = "Commander Chen";
+        chen.role = "miniboss";
+        chen.level = 55;
+        chen.posX = 4730.0F;
+        chen.posY = 4390.0F;
+        chen.posZ = 60.0F;
+        chen.triggerRadius = 28.0F;
+        chen.coinRewardCents = 20000;
+        chen.xpReward = 3000;
+
+        gamedata::LevelBossEncounter isa;
+        isa.id = "isabella";
+        isa.spawnId = "dynasty-boss-isabella-0002";
+        isa.vitalsId = "Isabella_DG_Ebonscale_00";
+        isa.name = "Isabella";
+        isa.role = "boss";
+        isa.level = 55;
+        isa.posX = 4725.0F;
+        isa.posY = 4250.0F;
+        isa.posZ = 47.0F;
+        isa.triggerRadius = 34.0F;
+        isa.coinRewardCents = 35000;
+        isa.xpReward = 5000;
+        isa.requiresBosses = {"commander_chen"};
+
+        gamedata::LevelBossEncounter zhou;
+        zhou.id = "empress_zhou";
+        zhou.spawnId = "dynasty-boss-zhou-0003";
+        zhou.vitalsId = "Dynasty_Empress";
+        zhou.name = "Empress Zhou";
+        zhou.role = "final_boss";
+        zhou.level = 55;
+        zhou.posX = 4854.70F;
+        zhou.posY = 4364.34F;
+        zhou.posZ = 83.75F;
+        zhou.triggerRadius = 38.0F;
+        zhou.coinRewardCents = 50000;
+        zhou.xpReward = 7500;
+        zhou.requiresBosses = {"isabella"};
+
+        instance.bossEncounters = {std::move(chen), std::move(isa), std::move(zhou)};
+        if (instance.checkpoints.empty()) {
+            InstanceCheckpoint entrance;
+            entrance.index = 0;
+            entrance.center = instance.start;
+            entrance.radius = 30.0F;
+            entrance.point.id = "Checkpoint_Dynasty_Entrance";
+            entrance.point.name = "Dynasty Shipyard Entrance";
+            entrance.point.position = instance.start;
+            entrance.point.unique = 1;
+            instance.checkpoints.push_back(std::move(entrance));
+            ++m_counts.checkpointsMade;
+        }
+        if (portals == 0 && catalog != nullptr) {
+            for (std::uint32_t ti = 0; ti < catalog->templates().size(); ++ti) {
+                if (catalog->templates()[ti].kind == gamedata::InteractionKind::dungeonExit) {
+                    const state::WorldPosition portalPos{instance.start.x - 5.0F, instance.start.y, instance.start.z};
+                    const Interactions::SpawnedContainer made = m_world.interactions().spawn_container(
+                        ti, portalPos, 0.0F, "dynasty_exit/instance/" + std::to_string(instance.id), instance.space, files.own);
+                    if (made.entity != nullptr) {
+                        instance.objects.push_back(made.entity->id);
+                        ++portals;
+                    }
+                    break;
+                }
+            }
+        }
+        log::write("instances: loaded %zu scripted Dynasty Shipyard boss encounters for instance %llu (%s)",
+                   instance.bossEncounters.size(), static_cast<unsigned long long>(instance.id), instance.map.c_str());
+    }
+    if (same_text(instance.mode, "Catacombs")) {
+        // Phase 6C: the Catacombs have no static checkpoints or exit portals (procedural rooms): a scripted entrance checkpoint and an
+        // extraction portal near the start (492, 761, 120). The level set has no exit portal template, so the portal comes from the
+        // templates of the main world (a null catalog). m_puzzles.start above started the run and its 30-minute timer.
+        if (instance.checkpoints.empty()) {
+            InstanceCheckpoint entrance;
+            entrance.index = 0;
+            entrance.center = instance.start;
+            entrance.radius = 30.0F;
+            entrance.point.id = "Checkpoint_Catacombs_Entrance";
+            entrance.point.name = "Catacombs Entrance";
+            entrance.point.position = instance.start;
+            entrance.point.unique = 1;
+            instance.checkpoints.push_back(std::move(entrance));
+            ++m_counts.checkpointsMade;
+        }
+        // The exit portal template of the level set (phase6c_catacombs_bosses.py adds the portal stone), else the main world templates
+        // (a null catalog).
+        const gamedata::InteractionData* ownCatalog = files.own;
+        const bool ownPortal = ownCatalog != nullptr && std::any_of(ownCatalog->templates().begin(), ownCatalog->templates().end(),
+                                                                   [](const gamedata::InteractionTemplate& t) {
+                                                                       return t.kind == gamedata::InteractionKind::dungeonExit;
+                                                                   });
+        const gamedata::InteractionData* portalCatalog = ownPortal ? ownCatalog : m_world.interactions().data();
+        const gamedata::InteractionData* portalOwn = ownPortal ? ownCatalog : nullptr;
+        bool hasPortal = false;
+        if (portals == 0 && portalCatalog != nullptr) {
+            for (std::uint32_t ti = 0; ti < portalCatalog->templates().size(); ++ti) {
+                if (portalCatalog->templates()[ti].kind == gamedata::InteractionKind::dungeonExit) {
+                    const state::WorldPosition portalPos{instance.start.x - 5.0F, instance.start.y, instance.start.z};
+                    const Interactions::SpawnedContainer made = m_world.interactions().spawn_container(
+                        ti, portalPos, 0.0F, "catacombs_extraction/instance/" + std::to_string(instance.id), instance.space, portalOwn);
+                    if (made.entity != nullptr) {
+                        instance.objects.push_back(made.entity->id);
+                        ++portals;
+                        hasPortal = true;
+                    }
+                    break;
+                }
+            }
+        }
+        instance.content = true;
+        log::write("instances: Catacombs instance %llu (%s): %zu boss encounter(s), %zu checkpoint(s), extraction portal %s, run %s",
+                   static_cast<unsigned long long>(instance.id), instance.map.c_str(), instance.bossEncounters.size(),
+                   instance.checkpoints.size(), hasPortal ? "spawned" : "not spawned",
+                   instance.puzzles.catacombs.active ? "started" : "not started");
     }
     instance.content = instance.content || checkpoints > 0 || !instance.bossEncounters.empty()
                        || (level != nullptr && level->creature_part().loaded && !level->creatures().spawn_points().empty());
@@ -826,7 +1003,7 @@ void Instances::recover() {
 }
 
 InstanceResult Instances::enter(const std::string& characterId, const std::string& mapId, std::uint64_t join,
-                                const std::function<void()>& committed) {
+                                const std::function<void()>& committed, std::uint32_t difficulty) {
     InstanceResult result;
     const auto refuse = [&](InstanceError error) {
         ++m_counts.refused;
@@ -914,6 +1091,8 @@ InstanceResult Instances::enter(const std::string& characterId, const std::strin
         made.heading = map->starts.front().heading;
         made.capacity = map->teamCapacity == 0 ? 1 : map->teamCapacity;
         made.started = member.entered;
+        // Phase 6D: a new instance keeps the difficulty of its entry (a join again keeps the difficulty of the instance).
+        made.difficulty = difficulty <= 3 ? difficulty : 0;
         const ActorId modeActor = m_world.reserve_actor();
         made.modeActor = modeActor.bytes;
         made.modeEntity = entity_group_id(modeActor);
@@ -978,6 +1157,10 @@ InstanceResult Instances::leave(const std::string& characterId, InstanceLeave ca
         return result;
     }
     Instance& instance = m_instances.at(owned->second);
+    // Phase 6C: the extraction portal of a Catacombs run banks the Splintered Souls and pays the run rewards before the member leaves.
+    if (cause == InstanceLeave::exitPortal && instance.puzzles.expedition == "catacombs" && !instance.puzzles.catacombs.ended) {
+        (void)m_puzzles.catacombs_extract(instance, false);
+    }
     const InstanceMember member = instance.members.at(characterId);
     // Code review of stage DG1, finding DG1R-R4: the move of the exit must be possible before its rows and the end of the membership (a
     // return place of a row of an earlier backend can be outside the travel limits).
@@ -1026,7 +1209,11 @@ void Instances::character_left(const Entity& character) {
         return;
     }
     Instance& instance = m_instances.at(owned->second);
-    const InstanceMember member = instance.members.at(character.characterId);
+    InstanceMember member = instance.members.at(character.characterId);
+    // Stage C2: an unfinished FTUE prologue character keeps its in-prologue position on disconnect so reconnect resumes inside ftue_v2.
+    if (instance.ftue && !character.ftueCompleted && is_ftue_position(character.position)) {
+        member.returnPlace = character.position;
+    }
     // Decision D9: the next world entry of the character is at its return place. A transaction that the database did not accept keeps the
     // member row: the recovery of the next start removes it (the position row has the return place since the entry).
     const bool written = write_exit(member);
@@ -1086,6 +1273,7 @@ void Instances::creature_died(const Entity& creature) {
     }
     Instance& instance = instIt->second;
     if (instance.bossEncounters.empty()) {
+        m_world.mutators().creature_died(instance, false);
         return;
     }
     const gamedata::CreatureKind& kind = *creature.creature.kind;
@@ -1096,10 +1284,38 @@ void Instances::creature_died(const Entity& creature) {
             break;
         }
     }
-    if (matched == nullptr || instance.defeatedBosses.count(matched->id) > 0) {
+    if (matched == nullptr) {
+        m_world.mutators().creature_died(instance, false);
         return;
     }
+    if (instance.defeatedBosses.count(matched->id) > 0) {
+        return;
+    }
+    m_world.mutators().creature_died(instance, true);
+    // Phase 6A: a boss of an expedition with puzzle steps is credited only after its steps and its earlier bosses are done.
+    if (!m_puzzles.boss_died(instance, matched->id)) {
+        return;
+    }
+    credit_boss(instance, *matched);
+    // Phase 6C: a Catacombs boss kill adds Splintered Souls and advances the depth; the final boss or a full clear completes the run and
+    // banks its rewards.
+    if (instance.puzzles.expedition == "catacombs") {
+        m_puzzles.catacombs_boss_killed(instance);
+        if (instance.expeditionCompleted && !instance.puzzles.catacombs.ended) {
+            (void)m_puzzles.catacombs_extract(instance, false);
+        }
+    }
+    for (const std::string& bossId : m_puzzles.take_ready_bosses(instance)) {
+        for (const gamedata::LevelBossEncounter& boss : instance.bossEncounters) {
+            if (boss.id == bossId && instance.defeatedBosses.count(boss.id) == 0) {
+                credit_boss(instance, boss);
+            }
+        }
+    }
+}
 
+void Instances::credit_boss(Instance& instance, const gamedata::LevelBossEncounter& boss) {
+    const gamedata::LevelBossEncounter* matched = &boss;
     instance.defeatedBosses.insert(matched->id);
     const SoloTuning& tuning = m_world.solo_tuning();
     const std::uint64_t scaledCoin = scale_solo_amount(matched->coinRewardCents, tuning.coinMultiplier, kWalletLimit);
@@ -1111,6 +1327,7 @@ void Instances::creature_died(const Entity& creature) {
                 (void)m_world.inventory().set_coin(characterId, nextCoin);
             }
             if (matched->xpReward > 0) {
+                // Progress::add_experience applies the SoloTuning character XP multiplier.
                 (void)m_world.progress().add_experience(characterId, matched->xpReward, true);
             }
         }
@@ -1121,13 +1338,396 @@ void Instances::creature_died(const Entity& creature) {
                static_cast<unsigned long long>(instance.id), instance.map.c_str(),
                instance.defeatedBosses.size(), instance.bossEncounters.size());
 
-    if (matched->role == "final_boss" || instance.defeatedBosses.size() >= instance.bossEncounters.size()) {
+    const bool allDefeated = instance.defeatedBosses.size() >= instance.bossEncounters.size();
+    const bool enneadDuo = same_text(instance.map, "DungeonBrimstoneSands00");
+    if (allDefeated || (!enneadDuo && matched->role == "final_boss")) {
         instance.expeditionCompleted = true;
         instance.succeeded = true;
         log::write("instances: expedition completed: %s (instance %llu, %zu/%zu bosses defeated)",
                    instance.map.c_str(), static_cast<unsigned long long>(instance.id),
                    instance.defeatedBosses.size(), instance.bossEncounters.size());
+        // Phase 6D: the score, the medal, and the rewards of a mutated run.
+        m_world.mutators().complete(instance);
     }
+}
+
+void Instances::player_died(const Entity& character) {
+    const auto found = m_byCharacter.find(character.characterId);
+    if (found == m_byCharacter.end() || character.space == kMainSpace) {
+        return;
+    }
+    m_world.mutators().player_died(m_instances.at(found->second));
+}
+
+bool Instances::expedition_space(SpaceId space) const {
+    const auto found = m_bySpace.find(space);
+    if (found == m_bySpace.end()) {
+        return false;
+    }
+    const std::string& mode = m_instances.at(found->second).mode;
+    return mode.size() >= 7 && same_text(std::string_view(mode).substr(0, 7), "Dungeon");
+}
+
+std::uint32_t Instances::difficulty_of_space(SpaceId space) const {
+    const auto found = m_bySpace.find(space);
+    return found == m_bySpace.end() ? 0U : m_instances.at(found->second).difficulty;
+}
+
+PuzzleActionResult Instances::puzzle_action(const std::string& characterId, std::string_view action) {
+    const auto found = m_byCharacter.find(characterId);
+    if (found == m_byCharacter.end()) {
+        PuzzleActionResult result;
+        result.reason = "the character is not in an instance";
+        return result;
+    }
+    return m_puzzles.action(m_instances.at(found->second), characterId, action);
+}
+
+const ExpeditionPuzzleState* Instances::puzzles_of(const std::string& characterId) const {
+    const Instance* instance = instance_of(characterId);
+    return instance != nullptr ? &instance->puzzles : nullptr;
+}
+
+void Instances::puzzle_observe_marl(const std::string& characterId, EntityId boss, float health, float healthMax) {
+    const auto found = m_byCharacter.find(characterId);
+    if (found != m_byCharacter.end()) {
+        m_puzzles.observe_marl(m_instances.at(found->second), boss, health, healthMax, false);
+    }
+}
+
+
+namespace {
+constexpr const char* kFtueLevel = "ftue_v2";
+constexpr const char* kFtueTerrain = "coatlicue/ftue_v2";
+constexpr const char* kFtueMap = "ftue_v2";
+}
+
+bool Instances::in_ftue(const std::string& characterId) const {
+    const Instance* instance = instance_of(characterId);
+    return instance != nullptr && instance->ftue;
+}
+
+InstanceResult Instances::enter_ftue(const std::string& characterId) {
+    InstanceResult result;
+    recover();
+    Entity* character = m_world.find_character(characterId);
+    if (character == nullptr) {
+        ++m_counts.refused;
+        result.error = InstanceError::notInWorld;
+        return result;
+    }
+    if (in_ftue(characterId) && character->space != kMainSpace) {
+        result.instance = *instance_of(characterId);
+        result.place = character->position;
+        return result;
+    }
+    if (character->space != kMainSpace || m_byCharacter.contains(characterId)) {
+        ++m_counts.refused;
+        result.error = InstanceError::inInstance;
+        return result;
+    }
+    const state::WorldPosition savedPos = character->position;
+    const bool resumeFtuePos = is_ftue_position(savedPos);
+    state::WorldPosition start = resumeFtuePos ? savedPos : state::WorldPosition{kFtueSpawnX, kFtueSpawnY, kFtueSpawnZ};
+    InstanceMember member;
+    member.characterId = characterId;
+    member.returnPlace = state::WorldPosition{9622.62F, 2306.48F, 40.24F};
+    member.entered = m_world.clock().now();
+    const std::uint64_t id = m_nextInstance;
+    {
+        state::Store::Batch batch(m_store);
+        state::InstanceMemberRow row;
+        row.characterId = characterId;
+        row.instanceId = id;
+        row.map = kFtueMap;
+        row.returnPlace = member.returnPlace;
+        row.enteredNs = m_world.clock().wall_time_ns(member.entered);
+        if (!batch.open() || !m_store.set_character_position(characterId, member.returnPlace) || !m_store.write_instance_member(row)
+            || !batch.commit()) {
+            ++m_counts.refused;
+            result.error = InstanceError::storage;
+            return result;
+        }
+    }
+    ++m_nextInstance;
+    Instance made;
+    made.id = id;
+    made.space = m_nextSpace++;
+    made.map = kFtueMap;
+    made.mode.clear();
+    made.ftue = true;
+    made.level = SpaceLevel{kFtueLevel, kFtueTerrain};
+    made.start = start;
+    made.capacity = 1;
+    made.started = member.entered;
+    Instance* instance = &m_instances.emplace(id, std::move(made)).first->second;
+    m_bySpace[instance->space] = id;
+    ++m_counts.made;
+    m_world.levels().space_started(instance->space, instance->level.level);
+    if (const gamedata::LevelData* data = m_world.levels().data_of(instance->space); data != nullptr) {
+        if (!resumeFtuePos && data->has_player_spawn()) {
+            const auto& spawn = data->player_spawn();
+            instance->start = state::WorldPosition{spawn[0], spawn[1], spawn[2]};
+        }
+        if (!data->boss_encounters().empty()) {
+            instance->bossEncounters = data->boss_encounters();
+        }
+    }
+    instance->members[characterId] = member;
+    m_byCharacter[characterId] = id;
+    ++m_counts.entries;
+    result.instance = *instance;
+    result.place = instance->start;
+    const SpaceMoveError moved = m_world.move_to_space(characterId, instance->space, instance->start);
+    if (moved != SpaceMoveError::none) {
+        log::write("world: the move of character %s into the ftue_v2 instance %llu failed (%d)", characterId.c_str(),
+                   static_cast<unsigned long long>(id), static_cast<int>(moved));
+    }
+    membership_changed(characterId);
+    log::write("world: character %s enters the synthetic ftue_v2 instance %llu at %.2f %.2f %.2f",
+               characterId.c_str(), static_cast<unsigned long long>(id), static_cast<double>(instance->start.x),
+               static_cast<double>(instance->start.y), static_cast<double>(instance->start.z));
+    return result;
+}
+
+InstanceResult Instances::complete_ftue(const std::string& characterId) {
+    InstanceResult result;
+    const state::WorldPosition beach{9622.62F, 2306.48F, 40.24F};
+    if (!m_store.set_ftue_completed(characterId, true)) {
+        ++m_counts.refused;
+        result.error = InstanceError::storage;
+        return result;
+    }
+    Entity* character = m_world.find_character(characterId);
+    if (character != nullptr) {
+        character->ftueCompleted = true;
+    }
+    if (character != nullptr && in_ftue(characterId)) {
+        const auto owned = m_byCharacter.find(characterId);
+        Instance& instance = m_instances.at(owned->second);
+        instance.members.at(characterId).returnPlace = beach;
+        result = leave(characterId, InstanceLeave::command);
+    } else if (character != nullptr && character->space != kMainSpace) {
+        (void)m_world.move_to_space(characterId, kMainSpace, beach);
+        result.place = beach;
+    } else {
+        (void)m_store.set_character_position(characterId, beach);
+        if (character != nullptr) {
+            (void)m_world.set_position(character->id, beach, false);
+        }
+        result.place = beach;
+    }
+    character = m_world.find_character(characterId);
+    if (character != nullptr && character->space == kMainSpace) {
+        const auto beachNow = character->position;
+        if (std::fabs(beachNow.x - beach.x) > 0.05F || std::fabs(beachNow.y - beach.y) > 0.05F) {
+            (void)m_world.set_position(character->id, beach, false);
+        }
+        result.place = beach;
+        if (character->quests.loaded) {
+            (void)m_world.quests().grant(*character, "06_getoffbeach", "territory", 6);
+        }
+    } else if (character == nullptr) {
+        state::QuestGrantRow grant;
+        grant.source = "territory";
+        grant.key = "6";
+        grant.objective = "06_getoffbeach";
+        grant.state = "pending";
+        (void)m_store.write_quest_grant(characterId, grant);
+    }
+    log::write("world: character %s completed the FTUE and returns to the Windsward beach", characterId.c_str());
+    return result;
+}
+
+bool Instances::is_ftue_position(const state::WorldPosition& position) {
+    return std::isfinite(position.x) && std::isfinite(position.y) && std::isfinite(position.z)
+           && position.x >= 100.0F && position.x <= 1100.0F && position.y >= 100.0F && position.y <= 1100.0F;
+}
+
+namespace {
+constexpr std::array<const char*, 7> kFtueWeaponPickups{
+    "01_SoleSurvivor2_Tutorial_TakeLongsword", "01_SoleSurvivor2_Tutorial_TakeGreatAxe", "01_SoleSurvivor2_Tutorial_TakeBow",
+    "01_SoleSurvivor2_Tutorial_TakeRapier",    "01_SoleSurvivor2_Tutorial_TakeFireStaff", "01_SoleSurvivor2_Tutorial_TakeVoidGauntlet",
+    "01_SoleSurvivor2_Tutorial_TakeGreatSword"};
+constexpr float kFtueLootRadius = 10.0F;
+
+bool near_place(const state::WorldPosition& at, float x, float y, float z) {
+    const float dx = at.x - x;
+    const float dy = at.y - y;
+    const float dz = at.z - z;
+    return dx * dx + dy * dy <= kFtueLootRadius * kFtueLootRadius && std::fabs(dz) <= 6.0F;
+}
+
+bool task_is_active(const Quests& quests, const Entity& character, const std::string& task) {
+    const auto state = quests.task_state(character, "01_SoleSurvivor2", task);
+    return state && *state == quest_state::kActive;
+}
+} // namespace
+
+void Instances::look_ftue_loot(Instance& instance) {
+    if (!instance.ftue) {
+        return;
+    }
+    const std::vector<std::string> pickups(kFtueWeaponPickups.begin(), kFtueWeaponPickups.end());
+    for (const auto& [characterId, member] : instance.members) {
+        (void)member;
+        Entity* character = m_world.find_character(characterId);
+        if (character == nullptr || character->space != instance.space || character->positionEstimated) {
+            continue;
+        }
+        Quests& quests = m_world.quests();
+        bool pickupActive = false;
+        for (const std::string& task : pickups) {
+            if (task_is_active(quests, *character, task)) {
+                pickupActive = true;
+                break;
+            }
+        }
+        if (pickupActive && (instance.ftueSatchelLooted || near_place(character->position, 720.6843F, 356.9841F, 19.9692F))) {
+            if (!instance.ftueSatchelLooted) {
+                const FtueLootResult satchel = loot_ftue_satchel(characterId);
+                if (!satchel.ok) {
+                    log::write("world: the FTUE Waterlogged Satchel of character %s was not given (%s)", characterId.c_str(),
+                               satchel.error.c_str());
+                    continue;
+                }
+            }
+            character = m_world.find_character(characterId);
+            if (character == nullptr) {
+                continue;
+            }
+            const std::size_t done = m_world.quests().complete_active_tasks(*character, "01_SoleSurvivor2", pickups);
+            if (done != 0) {
+                log::write("world: character %s has the FTUE archetype weapons of the Waterlogged Satchel: %zu beach weapon pickup task(s) complete",
+                           characterId.c_str(), done);
+            }
+        }
+        character = m_world.find_character(characterId);
+        if (character == nullptr || instance.ftueChestLooted) {
+            continue;
+        }
+        if (task_is_active(m_world.quests(), *character, "01_SoleSurvivor2_Tutorial_TakeChestLoot")
+            && near_place(character->position, 663.9484F, 414.0244F, 26.4870F)) {
+            const FtueLootResult chest = loot_ftue_chest(characterId);
+            if (!chest.ok) {
+                log::write("world: the FTUE Ancient Chest of character %s was not given (%s)", characterId.c_str(), chest.error.c_str());
+            }
+        }
+    }
+}
+
+Instances::FtueLootResult Instances::loot_ftue_satchel(const std::string& characterId) {
+    FtueLootResult result;
+    Entity* character = m_world.find_character(characterId);
+    if (character == nullptr || !in_ftue(characterId)) {
+        result.error = "character is not in ftue_v2";
+        return result;
+    }
+    Instance& instance = m_instances.at(m_byCharacter.at(characterId));
+    if (instance.ftueSatchelLooted) {
+        result.error = "satchel already looted";
+        return result;
+    }
+    const gamedata::LootTables* lootTables = m_world.options().lootTables;
+    if (lootTables == nullptr || !lootTables->loaded()) {
+        result.error = "loot tables not loaded";
+        return result;
+    }
+    const auto tableIdx = lootTables->table_index("FTUE_ArchetypesLoot1");
+    if (!tableIdx) {
+        result.error = "FTUE_ArchetypesLoot1 missing";
+        return result;
+    }
+    LootContext context;
+    context.characterLevel = std::max<std::uint32_t>(1, character->progression.level);
+    context.creatureLevel = 1;
+    context.tags.push_back(character->archetype.empty() ? "Archetype_Soldier" : character->archetype);
+    const std::vector<LootDrop> drops = m_world.rewards().roll_root(*tableIdx, context);
+    std::vector<GrantItem> grantItems;
+    grantItems.reserve(drops.size());
+    for (const LootDrop& drop : drops) {
+        if (!drop.itemId.empty() && drop.quantity > 0) {
+            GrantItem gi;
+            gi.itemId = drop.itemId;
+            gi.quantity = drop.quantity;
+            gi.gearScore = drop.gearScore;
+            grantItems.push_back(std::move(gi));
+            result.items.push_back(drop.itemId);
+        }
+    }
+    if (!grantItems.empty()) {
+        const ItemResult granted = m_world.inventory().grant(characterId, grantItems, 0, nullptr, false);
+        if (!granted.ok()) {
+            result.error = "failed to grant satchel items";
+            result.items.clear();
+            return result;
+        }
+        m_world.quests().items_touched(*character);
+    }
+    if (const gamedata::QuestData* qd = m_world.options().questData; qd != nullptr && qd->loaded()) {
+        if (const auto bit = qd->achievement_index("MSQ_Tutorial_Loot")) {
+            (void)m_world.ownership().unlock_achievement(*character, "MSQ_Tutorial_Loot", *bit);
+        }
+    }
+    instance.ftueSatchelLooted = true;
+    result.ok = true;
+    log::write("world: character %s looted the FTUE Waterlogged Satchel (archetype %s, %zu item(s))",
+               characterId.c_str(), context.tags.front().c_str(), result.items.size());
+    return result;
+}
+
+Instances::FtueLootResult Instances::loot_ftue_chest(const std::string& characterId) {
+    FtueLootResult result;
+    Entity* character = m_world.find_character(characterId);
+    if (character == nullptr || !in_ftue(characterId)) {
+        result.error = "character is not in ftue_v2";
+        return result;
+    }
+    Instance& instance = m_instances.at(m_byCharacter.at(characterId));
+    if (instance.ftueChestLooted) {
+        result.error = "ancient chest already looted";
+        return result;
+    }
+    const gamedata::LootTables* lootTables = m_world.options().lootTables;
+    if (lootTables == nullptr || !lootTables->loaded()) {
+        result.error = "loot tables not loaded";
+        return result;
+    }
+    const auto tableIdx = lootTables->table_index("LootSmallT1_FTUE_V2");
+    if (!tableIdx) {
+        result.error = "LootSmallT1_FTUE_V2 missing";
+        return result;
+    }
+    LootContext context;
+    context.characterLevel = std::max<std::uint32_t>(1, character->progression.level);
+    context.creatureLevel = 1;
+    const std::vector<LootDrop> drops = m_world.rewards().roll_root(*tableIdx, context);
+    std::vector<GrantItem> grantItems;
+    grantItems.reserve(drops.size());
+    for (const LootDrop& drop : drops) {
+        if (!drop.itemId.empty() && drop.quantity > 0) {
+            GrantItem gi;
+            gi.itemId = drop.itemId;
+            gi.quantity = drop.quantity;
+            gi.gearScore = drop.gearScore;
+            grantItems.push_back(std::move(gi));
+            result.items.push_back(drop.itemId);
+        }
+    }
+    if (!grantItems.empty()) {
+        const ItemResult granted = m_world.inventory().grant(characterId, grantItems, 0, nullptr, false);
+        if (!granted.ok()) {
+            result.error = "failed to grant ancient chest items";
+            result.items.clear();
+            return result;
+        }
+        m_world.quests().items_touched(*character);
+    }
+    instance.ftueChestLooted = true;
+    result.ok = true;
+    log::write("world: character %s looted the FTUE Ancient Chest (%zu item(s))",
+               characterId.c_str(), result.items.size());
+    return result;
 }
 
 } // namespace soulwarden::backend::world

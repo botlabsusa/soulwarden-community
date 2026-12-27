@@ -1039,6 +1039,10 @@ void Encounters::look_proximity() {
     }
 }
 
+namespace {
+bool same_mode(std::string_view a, std::string_view b);
+} // namespace
+
 void Encounters::update_participants(EncounterInstance& instance) {
     if (instance.phase != EncounterPhase::running) {
         return;
@@ -1081,6 +1085,16 @@ void Encounters::update_participants(EncounterInstance& instance) {
                 event.kind = QuestEventKind::gameEvent;
                 event.keys = {recipe.participantEvent};
                 (void)m_world.quests().event(*character, event);
+            }
+            if (!recipe.mode.empty() && same_mode(recipe.mode, "QuestMotherwell")) {
+                // Phase 5A: advance the Motherwell Azoth Staff ritual interact steps on arena entry
+                // so KillEnemyType Elk_Motherwell_Stag becomes active immediately for solo play.
+                for (const char* ritualEvent : {"99E_Motherwell_MSQ_PlaceStaff_interact", "99E_Motherwell_MSQ_PurifyStaff_interact"}) {
+                    QuestEvent ev;
+                    ev.kind = QuestEventKind::gameEvent;
+                    ev.keys = {ritualEvent};
+                    (void)m_world.quests().event(*character, ev);
+                }
             }
         }
     }
@@ -2343,6 +2357,21 @@ void Encounters::succeed(EncounterInstance& instance) {
                    payout.pending.size());
         m_payouts.push_back(std::move(payout));
         pay(m_payouts.size() - 1);
+        if (!recipe.mode.empty() && same_mode(recipe.mode, "QuestLiang")
+            && recipe.successEvent == "99F_MSQ_08_Liang_Soul_Separation_interact") {
+            // Phase 5A: 99F_MSQ_ER_FightLiang chains MSQ_AbominableLiang_Soul_interact right after
+            // 99F_MSQ_08_Liang_Soul_Separation_interact. Fire it cleanly on Liang's defeat.
+            EncounterPayout followUp;
+            followUp.placement = instance.placement;
+            followUp.generation = instance.generation;
+            followUp.event = "MSQ_AbominableLiang_Soul_interact";
+            followUp.result = 0xE4C0000000000001ULL ^ (static_cast<std::uint64_t>(instance.placement) << 32) ^ instance.generation;
+            for (const auto& [characterId, participant] : instance.participants) {
+                followUp.pending.push_back(characterId);
+            }
+            m_payouts.push_back(std::move(followUp));
+            pay(m_payouts.size() - 1);
+        }
     } else {
         log::write("world: encounters: the encounter %s (generation %llu) succeeded (no success event of the recipe)", recipe.key.c_str(),
                    static_cast<unsigned long long>(instance.generation));

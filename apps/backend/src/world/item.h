@@ -46,6 +46,11 @@ inline constexpr std::uint8_t kLoad = 0x11;
  */
 inline constexpr std::uint8_t kOpenRewardChest = 26;
 inline constexpr std::uint8_t kLockStateChanged = 28;
+/**
+ * Phase 5C: the salvage of gear (SalvageReward; client notice dispatcher 0x48E2CC0 at 0x48E2EAA: the salvage branch). The salvaged
+ * slot of the bag gets this cause.
+ */
+inline constexpr std::uint8_t kSalvageReward = 33;
 /** Largest value that the wire form can hold (6 bits). */
 inline constexpr std::uint8_t kLargest = 63;
 } // namespace sync

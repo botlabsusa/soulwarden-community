@@ -80,6 +80,14 @@ public:
      *         volume is never tested: only the cause of a task of the tag uses it.
      */
     [[nodiscard]] const std::vector<std::string>* elsewhere(std::string_view tag) const;
+    /** Stage C1: true when a volume of the tag is recorded for this other world (ftue_v2). */
+    [[nodiscard]] bool knows_in_world(std::string_view tag, std::string_view world) const;
+    /**
+     * Stage C1: true when the point is within `radius` meters of a recorded center of the tag in `world`.
+     * The ftue_v2 volumes are stored only as centers in the member elsewhere.
+     */
+    [[nodiscard]] bool inside_world(std::string_view tag, std::string_view world, float x, float y, float z, float radius,
+                                    std::uint64_t* visits = nullptr) const;
     /** Stage QG3: @return The volumes that hold the point (a grid of 256 m: only the volumes near the cell of the point; the place view). */
     [[nodiscard]] std::vector<const TriggerVolume*> at(float x, float y, float z) const;
     /** Stage QG3: the volumes of the member `volumes` of another world (not used), and the tags of the other worlds. */
@@ -99,6 +107,12 @@ private:
     std::string m_error;
     /** Stage QG3: the worlds of each tag of the other worlds, the cells of the grid, and the count of the volumes of another world. */
     std::unordered_map<std::string, std::vector<std::string>> m_elsewhere;
+    struct ElsewhereCenter {
+        std::string tag;
+        std::string world;
+        std::array<float, 3> center{};
+    };
+    std::vector<ElsewhereCenter> m_elsewhereCenters;
     std::unordered_map<std::uint64_t, std::vector<std::uint32_t>> m_cells;
     std::size_t m_otherWorld{0};
     /** Code review of stage QG3, findings QG3R-R2 and QG3R-R3: the volumes that the grid does not hold; each lookup tests them. */

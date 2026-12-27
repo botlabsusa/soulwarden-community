@@ -168,6 +168,11 @@ def build_document(sources: Sources) -> dict:
 MAIN_LEVEL = "newworld_vitaeeterna"
 
 
+STANDALONE_LEVELS: dict[str, str] = {
+    "ftue_v2": "coatlicue/ftue_v2",
+}
+
+
 def level_terrain(sources: Sources, name: str) -> tuple[str, str, list[dict]]:
     """Stage DG2 (docs/systems/instances.md, "The level data"): the terrain project of an own level, from the map table of the game copy
     (not from a constant of a tool).
@@ -182,6 +187,8 @@ def level_terrain(sources: Sources, name: str) -> tuple[str, str, list[dict]]:
         if by_id is not None:
             rows = [entry for entry in maps if entry["level"] == by_id["level"]]
     if not rows:
+        if wanted in STANDALONE_LEVELS:
+            return wanted, STANDALONE_LEVELS[wanted], []
         raise Failure(f"no map row of {MAPS_TABLE} has the level or the map id {name!r}")
     level = rows[0]["level"]
     if level == MAIN_LEVEL:

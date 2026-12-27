@@ -481,6 +481,21 @@ bool QuestData::load_text(const std::string& text) {
         backstory.objectives = text_list(row.contains("objectives") ? row["objectives"] : json());
         backstory.achievements = text_list(row.contains("achievements") ? row["achievements"] : json());
         backstory.archetype = row.contains("archetype") && row["archetype"].is_boolean() && row["archetype"].get<bool>();
+        // Stage A: the starting trade skill ranks of an archetype (a file of an earlier tool has no such member).
+        if (row.contains("tradeSkills") && row["tradeSkills"].is_array()) {
+            for (const json& skill : row["tradeSkills"]) {
+                if (!skill.is_object() || !skill.contains("id") || !skill["id"].is_string() || !skill.contains("rank")
+                    || !skill["rank"].is_number_unsigned() || skill["rank"].get<std::uint64_t>() > 1000) {
+                    continue;
+                }
+                QuestBackstoryTradeSkill entry;
+                entry.id = skill["id"].get<std::string>();
+                entry.rank = static_cast<std::uint32_t>(skill["rank"].get<std::uint64_t>());
+                if (!entry.id.empty() && entry.rank > 0) {
+                    backstory.tradeSkills.push_back(std::move(entry));
+                }
+            }
+        }
         if (!m_backstoryById.emplace(lower_text(backstory.id), m_backstories.size()).second) {
             return fail("two backstory rows have the id " + backstory.id);
         }

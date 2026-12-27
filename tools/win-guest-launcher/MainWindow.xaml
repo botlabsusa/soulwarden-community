@@ -1,8 +1,9 @@
 <Window x:Class="SoulwardenGuestLauncher.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Soulwarden Guest Launcher"
-        Width="860" Height="960" MinWidth="760" MinHeight="680"
+        Title="Soulwarden Community Edition"
+        Width="1180" Height="780" MinWidth="760" MinHeight="600"
+        WindowState="Maximized"
         WindowStartupLocation="CenterScreen"
         Background="#0F141B" Foreground="#E6E1D6"
         FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="14"
@@ -12,9 +13,9 @@
         Closing="Window_Closing">
   <Window.Resources>
     <SolidColorBrush x:Key="Bg" Color="#0F141B"/>
-    <SolidColorBrush x:Key="Card" Color="#171E28"/>
-    <SolidColorBrush x:Key="CardBorder" Color="#263140"/>
-    <SolidColorBrush x:Key="Inset" Color="#11171F"/>
+    <SolidColorBrush x:Key="Card" Color="#D9141B26"/>
+    <SolidColorBrush x:Key="CardBorder" Color="#B33A4658"/>
+    <SolidColorBrush x:Key="Inset" Color="#E60E131A"/>
     <SolidColorBrush x:Key="Gold" Color="#D4A44C"/>
     <SolidColorBrush x:Key="GoldHover" Color="#E3B964"/>
     <SolidColorBrush x:Key="GoldDim" Color="#8A6E33"/>
@@ -32,7 +33,7 @@
     </Style>
 
     <Style x:Key="PillCardStyle" TargetType="Border">
-      <Setter Property="Background" Value="#11171F"/>
+      <Setter Property="Background" Value="#C910161E"/>
       <Setter Property="BorderBrush" Value="#263140"/>
       <Setter Property="BorderThickness" Value="1"/>
       <Setter Property="CornerRadius" Value="8"/>
@@ -472,9 +473,36 @@
     </Storyboard>
   </Window.Resources>
 
-  <DockPanel>
+  <Grid>
+    <!-- Full-bleed Aeternum background (embedded resource, self-contained single-file exe) -->
+    <Border IsHitTestVisible="False">
+      <Border.Background>
+        <ImageBrush ImageSource="pack://application:,,,/SoulwardenGuestLauncher;component/Assets/hero-aeternum.jpg"
+                    Stretch="UniformToFill" AlignmentX="Center" AlignmentY="Center"/>
+      </Border.Background>
+    </Border>
+    <!-- Dark atmospheric scrim: keeps text razor-sharp while the art stays visible -->
+    <Border IsHitTestVisible="False">
+      <Border.Background>
+        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+          <GradientStop Color="#B30A0E14" Offset="0"/>
+          <GradientStop Color="#8C0A0E14" Offset="0.45"/>
+          <GradientStop Color="#D90A0E14" Offset="1"/>
+        </LinearGradientBrush>
+      </Border.Background>
+    </Border>
+    <Border IsHitTestVisible="False">
+      <Border.Background>
+        <RadialGradientBrush Center="0.5,0.35" RadiusX="0.85" RadiusY="0.85">
+          <GradientStop Color="#00000000" Offset="0.35"/>
+          <GradientStop Color="#99050810" Offset="1"/>
+        </RadialGradientBrush>
+      </Border.Background>
+    </Border>
+
+  <DockPanel Background="Transparent">
     <!-- Bottom Play Bar: always visible regardless of scroll -->
-    <Border DockPanel.Dock="Bottom" Background="#131922" BorderBrush="#263140" BorderThickness="0,1,0,0" Padding="24,12,24,14">
+    <Border DockPanel.Dock="Bottom" Background="#E610161F" BorderBrush="#803A4658" BorderThickness="0,1,0,0" Padding="28,14,28,16">
       <StackPanel>
         <Grid Margin="0,0,0,8">
           <Grid.ColumnDefinitions>
@@ -494,8 +522,8 @@
       </StackPanel>
     </Border>
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-      <StackPanel Margin="24,18,24,14">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Background="Transparent">
+      <StackPanel Margin="28,22,28,16" MaxWidth="1240" HorizontalAlignment="Center">
         <!-- Header -->
         <Grid Margin="0,0,0,14">
           <Grid.ColumnDefinitions>
@@ -504,14 +532,17 @@
           </Grid.ColumnDefinitions>
           <StackPanel>
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-              <TextBlock Text="SOULWARDEN" FontSize="24" FontWeight="Bold" Foreground="#F1D38E"/>
-              <Border Background="#2A2416" BorderBrush="#8A6E33" BorderThickness="1" CornerRadius="12" Padding="10,2" Margin="12,0,0,0" VerticalAlignment="Center">
-                <TextBlock Text="GUEST LAUNCHER" Foreground="#E3B964" FontSize="11" FontWeight="SemiBold"/>
+              <TextBlock Text="SOULWARDEN" FontSize="30" FontWeight="Bold" Foreground="#F1D38E">
+                <TextBlock.Effect><DropShadowEffect Color="#000000" BlurRadius="14" ShadowDepth="0" Opacity="0.85"/></TextBlock.Effect>
+              </TextBlock>
+              <Border Background="#CC2A2416" BorderBrush="#8A6E33" BorderThickness="1" CornerRadius="12" Padding="12,3" Margin="14,0,0,0" VerticalAlignment="Center">
+                <TextBlock Text="COMMUNITY EDITION" Foreground="#E3B964" FontSize="11.5" FontWeight="SemiBold"/>
               </Border>
             </StackPanel>
-            <TextBlock Text="Play on a friend's private Soulwarden world  ·  New World build 22469132" Foreground="#8D98A8" FontSize="13" Margin="0,3,0,0"/>
+            <TextBlock Text="New World: Aeternum  ·  build 22469132  ·  guest play" Foreground="#C3CBD6" FontSize="13.5" Margin="0,4,0,0">
+              <TextBlock.Effect><DropShadowEffect Color="#000000" BlurRadius="10" ShadowDepth="0" Opacity="0.8"/></TextBlock.Effect>
+            </TextBlock>
           </StackPanel>
-          <Button x:Name="SetupToggleButton" Grid.Column="1" Style="{StaticResource GoldOutlineButton}" Content="First-Time Setup" VerticalAlignment="Center" Click="SetupToggleButton_Click"/>
         </Grid>
 
         <!-- 1. Launch Readiness & Verify / Sync Card -->
@@ -570,15 +601,15 @@
                 </StackPanel>
               </Border>
 
-              <!-- Pill 3: Steam Depot Cache -->
+              <!-- Pill 3: Auto-Patch (hook + launcher updates served by manifest.json) -->
               <Border Grid.Row="2" Grid.Column="0" Style="{StaticResource PillCardStyle}">
                 <StackPanel>
                   <StackPanel Orientation="Horizontal">
-                    <Ellipse x:Name="DepotDot" Width="9" Height="9" Fill="#5F6B7A" Margin="0,0,8,0" VerticalAlignment="Center"/>
-                    <TextBlock Text="Steam Depot Cache" FontWeight="SemiBold" FontSize="13"/>
+                    <Ellipse x:Name="PatchDot" Width="9" Height="9" Fill="#E0A83A" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                    <TextBlock Text="Auto-Patch" FontWeight="SemiBold" FontSize="13"/>
                   </StackPanel>
-                  <TextBlock x:Name="DepotStatusText" Text="Scanning…" Foreground="#D6DCE5" FontSize="12.5" Margin="17,3,0,0"/>
-                  <TextBlock x:Name="DepotDetailText" Text="steamappscontentapp_1063730" Foreground="#7E8998" FontSize="11.5" Margin="17,1,0,0" TextTrimming="CharacterEllipsis"/>
+                  <TextBlock x:Name="PatchStatusText" Text="Checking…" Foreground="#D6DCE5" FontSize="12.5" Margin="17,3,0,0"/>
+                  <TextBlock x:Name="PatchDetailText" Text="manifest.json · hook + launcher" Foreground="#7E8998" FontSize="11.5" Margin="17,1,0,0" TextTrimming="CharacterEllipsis"/>
                 </StackPanel>
               </Border>
 
@@ -605,106 +636,6 @@
                          Foreground="#D4A44C" Background="#11171F" BorderThickness="0" Visibility="Collapsed"/>
           </StackPanel>
         </Border>
-
-        <!-- 2. Guided First-Time Steam Depot Setup Assistant (collapsible, auto-expands when build 22469132 not ready) -->
-        <Expander x:Name="SetupExpander" Style="{StaticResource CardExpander}">
-          <Expander.Header>
-            <StackPanel Orientation="Horizontal">
-              <TextBlock Text="FIRST-TIME STEAM DEPOT SETUP ASSISTANT (BUILD 22469132)" Style="{StaticResource SectionLabel}" VerticalAlignment="Center"/>
-              <TextBlock x:Name="SetupHeaderHint" Text="Get build 22469132 from your own Steam account" Foreground="#8D98A8" FontSize="12" Margin="12,0,0,0" VerticalAlignment="Center"/>
-            </StackPanel>
-          </Expander.Header>
-          <StackPanel>
-            <!-- Step 1 -->
-            <Border x:Name="Step1Border" Background="#11171F" BorderThickness="1" CornerRadius="8" Padding="14,10" Margin="0,0,0,10">
-              <Border.BorderBrush><SolidColorBrush Color="#263140"/></Border.BorderBrush>
-              <Grid>
-                <Grid.ColumnDefinitions>
-                  <ColumnDefinition Width="*"/>
-                  <ColumnDefinition Width="12"/>
-                  <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
-                <StackPanel>
-                  <TextBlock Text="Step 1 — Open Steam Console" FontWeight="SemiBold" Foreground="#F1D38E" FontSize="13.5"/>
-                  <TextBlock Text="Uses your already signed-in Steam client — never asks for your Steam password or 2FA." Foreground="#8D98A8" FontSize="12" Margin="0,2,0,0" TextWrapping="Wrap"/>
-                </StackPanel>
-                <Button Grid.Column="2" Style="{StaticResource GoldOutlineButton}" Content="Open Steam Console" VerticalAlignment="Center" Click="OpenSteamConsole_Click"/>
-              </Grid>
-            </Border>
-
-            <!-- Step 2 -->
-            <Border x:Name="Step2Border" Background="#11171F" BorderThickness="1" CornerRadius="8" Padding="14,10" Margin="0,0,0,10">
-              <Border.BorderBrush><SolidColorBrush Color="#263140"/></Border.BorderBrush>
-              <StackPanel>
-                <TextBlock Text="Step 2 — Paste Both Build 22469132 Commands into the Steam Console" FontWeight="SemiBold" Foreground="#F1D38E" FontSize="13.5"/>
-                <TextBlock Text="Run each command in the Steam Console tab and wait for both depot downloads to complete." Foreground="#8D98A8" FontSize="12" Margin="0,2,0,8" TextWrapping="Wrap"/>
-
-                <Grid Margin="0,0,0,6">
-                  <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="8"/>
-                    <ColumnDefinition Width="Auto"/>
-                  </Grid.ColumnDefinitions>
-                  <TextBox x:Name="DepotCmd1Box" IsReadOnly="True" FontFamily="Consolas" FontSize="12.5" Height="34"
-                           Text="download_depot 1063730 1063731 5202358862838894766"/>
-                  <Button x:Name="CopyCmd1Btn" Grid.Column="2" Style="{StaticResource GhostButton}" Content="Copy #1" Height="34" Click="CopyDepot1_Click"/>
-                </Grid>
-
-                <Grid>
-                  <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="8"/>
-                    <ColumnDefinition Width="Auto"/>
-                  </Grid.ColumnDefinitions>
-                  <TextBox x:Name="DepotCmd2Box" IsReadOnly="True" FontFamily="Consolas" FontSize="12.5" Height="34"
-                           Text="download_depot 1063730 1063732 5672526915328587099"/>
-                  <Button x:Name="CopyCmd2Btn" Grid.Column="2" Style="{StaticResource GhostButton}" Content="Copy #2" Height="34" Click="CopyDepot2_Click"/>
-                </Grid>
-              </StackPanel>
-            </Border>
-
-            <!-- Step 3 -->
-            <Border x:Name="Step3Border" Background="#11171F" BorderThickness="1" CornerRadius="8" Padding="14,10">
-              <Border.BorderBrush><SolidColorBrush Color="#263140"/></Border.BorderBrush>
-              <StackPanel>
-                <TextBlock Text="Step 3 — Auto-Detect, Assemble &amp; Verify Client" FontWeight="SemiBold" Foreground="#F1D38E" FontSize="13.5"/>
-                <TextBlock x:Name="DepotScanSummary" Text="Scanning Steam depot cache…" Foreground="#8D98A8" FontSize="12" Margin="0,3,0,8" TextWrapping="Wrap"/>
-
-                <TextBlock Text="Steam depot content folder (contains depot_1063731 and depot_1063732)" Foreground="#8D98A8" FontSize="11.5" Margin="2,0,0,3"/>
-                <Grid Margin="0,0,0,8">
-                  <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="8"/>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="8"/>
-                    <ColumnDefinition Width="Auto"/>
-                  </Grid.ColumnDefinitions>
-                  <TextBox x:Name="DepotFolderBox" Height="34" IsReadOnly="True" FontSize="12.5"/>
-                  <Button Grid.Column="2" Style="{StaticResource GhostButton}" Content="Rescan" Height="34" Click="RescanDepots_Click"/>
-                  <Button Grid.Column="4" Style="{StaticResource GhostButton}" Content="Browse Depot Folder…" Height="34" Click="BrowseDepotFolder_Click"/>
-                </Grid>
-
-                <TextBlock Text="Target Soulwarden client folder" Foreground="#8D98A8" FontSize="11.5" Margin="2,0,0,3"/>
-                <Grid Margin="0,0,0,10">
-                  <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="8"/>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="8"/>
-                    <ColumnDefinition Width="Auto"/>
-                  </Grid.ColumnDefinitions>
-                  <TextBox x:Name="TargetInstallDirBox" Height="34" FontSize="12.5"/>
-                  <Button Grid.Column="2" Style="{StaticResource GhostButton}" Content="Browse Target…" Height="34" Click="BrowseTargetDir_Click"/>
-                  <Button x:Name="AssembleButton" Grid.Column="4" Style="{StaticResource GoldOutlineButton}" Content="Assemble &amp; Verify Client" Height="34" Click="AssembleButton_Click"/>
-                </Grid>
-
-                <ProgressBar x:Name="AssemblyProgressBar" Style="{StaticResource GoldBusyBarStyle}" Height="5" Minimum="0" Maximum="100" Value="0"
-                             Foreground="#4CC37A" Background="#0F141B" BorderThickness="0" Visibility="Collapsed" Margin="0,0,0,6"/>
-                <TextBlock x:Name="AssemblyStatusText" Text="" Foreground="#AEB8C6" FontSize="12" TextWrapping="Wrap"/>
-              </StackPanel>
-            </Border>
-          </StackPanel>
-        </Expander>
 
         <!-- 3. Guest Sign In Card -->
         <Border Style="{StaticResource CardBorderStyle}">
@@ -827,7 +758,7 @@
             </Grid>
             <TextBlock x:Name="GameDirStatus" Text="" Foreground="#8D98A8" FontSize="12" Margin="2,6,0,10" TextWrapping="Wrap"/>
             <TextBlock Text="LOG" Foreground="#8D98A8" FontSize="11" FontWeight="SemiBold" Margin="2,0,0,4"/>
-            <Border Background="#11171F" BorderBrush="#2E3A4A" BorderThickness="1" CornerRadius="6" Padding="8,6">
+            <Border Background="#D90B1016" BorderBrush="#2E3A4A" BorderThickness="1" CornerRadius="6" Padding="8,6">
               <TextBox x:Name="LogBox" Height="108" IsReadOnly="True" BorderThickness="0" Background="Transparent" Padding="2"
                        FontFamily="Consolas" FontSize="12" Foreground="#AEB8C6" TextWrapping="Wrap"
                        VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top"/>
@@ -837,4 +768,5 @@
       </StackPanel>
     </ScrollViewer>
   </DockPanel>
+  </Grid>
 </Window>

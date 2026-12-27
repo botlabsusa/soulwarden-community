@@ -571,6 +571,11 @@ struct Progression {
     std::uint32_t level{1};
     /** Total experience points. A level has a range of them (the experience table of the game). */
     std::uint32_t experience{0};
+    /**
+     * Stage B (Aeternum parity): the rested experience pool (schema version 29, character_progress.rested_xp). The owner gets it as
+     * `restedExp` of the Progression state. Each gain of character experience takes the same amount from it as bonus experience.
+     */
+    std::uint64_t restedExperience{0};
 };
 
 /** Numbers of the attributes on the wire (`CharacterAttributeType` of the client). */
@@ -2231,6 +2236,10 @@ struct Entity {
     /** Players: the key of all rows of the character, and the account that owns it. Empty for a creature. */
     std::string characterId;
     std::string personaId;
+    /** Stage C1: copied from the character row. False: the character is still in the FTUE prologue. */
+    bool ftueCompleted{true};
+    /** Stage C2: the creation archetype id (e.g. Archetype_Occultist) for FTUE satchel loot rolls. */
+    std::string archetype;
     /** The name of the character, or the English name of the kind of a creature. */
     std::string name;
     /** Creatures: the kind, the level, the direction, and the life state. */

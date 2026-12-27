@@ -1,5 +1,9 @@
+#include <algorithm>
+#include <array>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
+#include <random>
 
 #include <nlohmann/json.hpp>
 
@@ -13,6 +17,13 @@
 #include "state/creation_data.h"
 #include "state/identity.h"
 #include "state/world.h"
+#include "gamedata/item_catalog.h"
+#include "gamedata/level_data.h"
+#include "gamedata/progression_tables.h"
+#include "gamedata/quest_data.h"
+#include "world/solo_tuning.h"
+#include "world/instances.h"
+#include "world/quests.h"
 
 // Javelin HTTP gateway ("JavelinGatewayService-CF"). The client sends the account token
 // in the x-nw-auth header and signs each call with the credentials from this service.
@@ -304,6 +315,160 @@ service::HttpResponse validate_character(const Services& services, const RouteCo
     return json_reply(200, "{}");
 }
 
+
+/**
+ * Stage A (Aeternum new-player parity): the starter weapons of each archetype of the character creation, as the weapon mastery
+ * progressions of the game tables. The first is the primary weapon (screen level 3 on the beach), the second the secondary weapon
+ * (screen level 2). A shield has no mastery.
+ */
+struct ArchetypeWeapons {
+    const char* archetype;
+    const char* primary;
+    const char* secondary;
+};
+constexpr std::array<ArchetypeWeapons, 7> kArchetypeWeapons{{
+    {"archetype_soldier", "SwordAbilityTable", "HatchetAbilityTable"},
+    {"archetype_destroyer", "GreatAxeAbilityTable", "WarHammerAbilityTable"},
+    {"archetype_ranger", "BowAbilityTable", "SpearAbilityTable"},
+    {"archetype_musketeer", "RapierAbilityTable", "MusketAbilityTable"},
+    {"archetype_occultist", "FireMagicAbilityTable", "IceMagicAbilityTable"},
+    {"archetype_mystic", "VoidGauntletAbilityTable", "LifeMagicAbilityTable"},
+    {"archetype_swordsman", "GreatSwordAbilityTable", "BlunderbussAbilityTable"},
+}};
+
+constexpr std::uint32_t kBeachArrivalExperience = 950;
+constexpr std::uint64_t kBeachArrivalCoin = 150;
+constexpr const char* kWeakHealthPotion = "PotionHealthT1";
+constexpr std::uint32_t kBeachArrivalPotions = 3;
+
+std::string lower_ascii_text(std::string_view text) {
+    std::string out(text);
+    for (char& ch : out) {
+        if (ch >= 'A' && ch <= 'Z') {
+            ch = static_cast<char>(ch - 'A' + 'a');
+        }
+    }
+    return out;
+}
+
+/** A new item instance id: 32 hexadecimal digits, not all zero. */
+std::string new_instance_text() {
+    static thread_local std::mt19937_64 generator{std::random_device{}()};
+    std::uint64_t high = 0;
+    std::uint64_t low = 0;
+    while (high == 0 && low == 0) {
+        high = generator();
+        low = generator();
+    }
+    char text[33];
+    std::snprintf(text, sizeof(text), "%016llx%016llx", static_cast<unsigned long long>(high), static_cast<unsigned long long>(low));
+    return std::string(text);
+}
+
+/**
+ * Stage A: the rows of a new character for the archetype trade skill boosts and, with the beach arrival baseline, the beach
+ * arrival grants. The trade skill boosts apply to each new character with an archetype. The beach arrival grants apply when
+ * beachArrivalBaseline is on and the character skips the FTUE (the backend has no tutorial world: each new character does).
+ */
+void apply_new_player_parity(const Services& services,
+                             const state::Character& character,
+                             std::vector<state::ItemRow>& startItems,
+                             state::NewCharacterRows& rows) {
+    const gamedata::ProgressionTables* tables = services.world.options().progressionTables;
+    const gamedata::QuestData* quests = services.world.options().questData;
+    const std::string archetype = lower_ascii_text(character.archetype);
+    const auto add_rank = [&](const std::string& id, std::uint32_t rank) {
+        if (tables == nullptr || !tables->loaded() || rank == 0) {
+            return;
+        }
+        const gamedata::ProgressionRow* progression = tables->progression(id);
+        if (progression == nullptr) {
+            return;
+        }
+        for (const state::SkillRows::Rank& existing : rows.ranks) {
+            if (existing.id == progression->wireId) {
+                return;
+            }
+        }
+        state::SkillRows::Rank entry;
+        entry.id = progression->wireId;
+        entry.name = progression->id;
+        entry.rank = rank;
+        // The points are the experience in the rank: 0 at the start of the rank (the rank is the level of the screen for a
+        // trade skill, and the level of the screen minus 1 for a weapon).
+        entry.points = 0;
+        rows.ranks.push_back(std::move(entry));
+    };
+
+    // The starting trade skill ranks of the archetype (the backstory table of build 22469132: level 50 in three trade skills).
+    if (quests != nullptr && quests->loaded() && !archetype.empty()) {
+        const gamedata::QuestBackstory* backstory = quests->backstory(archetype);
+        if (backstory != nullptr && backstory->archetype) {
+            for (const gamedata::QuestBackstoryTradeSkill& skill : backstory->tradeSkills) {
+                add_rank(skill.id, skill.rank);
+            }
+        }
+    }
+
+    const bool beach = services.world.solo_tuning().beachArrivalBaseline && character.ftueCompleted;
+    if (!beach) {
+        return;
+    }
+    state::ProgressRow progress;
+    progress.experience = kBeachArrivalExperience;
+    progress.level = 1;
+    if (tables != nullptr && tables->loaded()) {
+        for (std::uint32_t level = 1; level <= 100; ++level) {
+            const gamedata::LevelRow* row = tables->level(level);
+            if (row == nullptr || row->experience > kBeachArrivalExperience) {
+                break;
+            }
+            progress.level = level;
+        }
+    } else if (kBeachArrivalExperience >= 480) {
+        progress.level = 3;
+    }
+    rows.progress = progress;
+    rows.coin = kBeachArrivalCoin;
+
+    for (const ArchetypeWeapons& weapons : kArchetypeWeapons) {
+        if (archetype == weapons.archetype) {
+            add_rank(weapons.primary, 2);   // screen level 3
+            add_rank(weapons.secondary, 1); // screen level 2
+            break;
+        }
+    }
+
+    // 3 Weak Health Potions in the next free bag slot. A backend with no item catalog, or a catalog without the potion,
+    // gives no potion (the start items of the character stay as they were).
+    const gamedata::ItemCatalog* catalog = services.world.options().itemCatalog;
+    const gamedata::ItemDefinition* potionDefinition =
+        catalog != nullptr && catalog->loaded() ? catalog->find(kWeakHealthPotion) : nullptr;
+    if (potionDefinition == nullptr) {
+        return;
+    }
+    std::uint32_t slot = 0;
+    std::uint32_t chrono = 1;
+    for (const state::ItemRow& item : startItems) {
+        chrono = std::max(chrono, item.chrono + 1);
+        if (item.container == state::kContainerBag) {
+            slot = std::max(slot, item.slot + 1);
+        }
+    }
+    state::ItemRow potion;
+    potion.instanceId = new_instance_text();
+    potion.container = state::kContainerBag;
+    potion.slot = slot;
+    potion.itemId = kWeakHealthPotion;
+    potion.quantity = kBeachArrivalPotions;
+    potion.chrono = chrono;
+    potion.gearScore = potionDefinition->gearScoreOverride != 0 ? potionDefinition->gearScoreOverride : potionDefinition->minGearScore;
+    potion.durability = potionDefinition->durability;
+    potion.maxDurability = potionDefinition->durability;
+    potion.flags = potionDefinition->bindOnPickup ? 1U : 0U;
+    startItems.push_back(std::move(potion));
+}
+
 /**
  * POST /prod/game/worlds/{world}/characters: creates one character for the account of the
  * request. The client reads only Character.CharacterId of the reply (job at image RVA
@@ -330,9 +495,10 @@ service::HttpResponse create_character(const Services& services, const RouteCont
     character.worldId = context.parameters.at("world");
     character.createdDate = state::now_iso8601();
     character.modifiedDate = character.createdDate;
-    // The backend has no tutorial world: a new character starts in the open world. The
-    // member SkipFtue of the request is not kept.
-    character.ftueCompleted = true;
+    // Stage C1: SkipFtue is kept only when the prologue toggle is on. Otherwise a new character starts on the beach.
+    const bool skipFtue = body.contains("SkipFtue") && body["SkipFtue"].is_boolean() && body["SkipFtue"].get<bool>();
+    const bool prologue = services.world.solo_tuning().ftuePrologue && !skipFtue;
+    character.ftueCompleted = !prologue;
     if (character.worldId != state::local_world().worldId) {
         return gateway_error(404, kErrorWorldNotEligible, "World not found");
     }
@@ -387,7 +553,23 @@ service::HttpResponse create_character(const Services& services, const RouteCont
     if (startPosition) {
         character.position = startPosition;
     }
-    switch (services.store.insert_character(character, startItems, questRows)) {
+    state::NewCharacterRows rows = questRows;
+    if (prologue) {
+        // The prologue starts 01_SoleSurvivor2, not the Windsward beach objective.
+        rows.grants.clear();
+        rows.grants.push_back(state::QuestGrantRow{"ftue", "01_SoleSurvivor2", "01_SoleSurvivor2", "pending", 0});
+        state::WorldPosition spawn{world::Instances::kFtueSpawnX, world::Instances::kFtueSpawnY, world::Instances::kFtueSpawnZ};
+        if (const gamedata::LevelSource* source = services.world.options().levelSource) {
+            if (std::unique_ptr<gamedata::LevelData> data = source->open("ftue_v2"); data != nullptr && data->accepted() && data->has_player_spawn()) {
+                const auto& point = data->player_spawn();
+                spawn = state::WorldPosition{point[0], point[1], point[2]};
+            }
+        }
+        character.position = spawn;
+    }
+    // Stage A: the archetype trade skill boosts, and the beach arrival baseline when the character skips the FTUE.
+    apply_new_player_parity(services, character, startItems, rows);
+    switch (services.store.insert_character(character, startItems, rows)) {
     case state::InsertResult::inserted:
         break;
     case state::InsertResult::nameInUse:
@@ -400,6 +582,14 @@ service::HttpResponse create_character(const Services& services, const RouteCont
                    character.name.c_str(),
                    account->personaId.c_str());
         return gateway_error(400, kErrorCreateFailed, "Character was not created");
+    }
+    {
+        // Stage B: the starter gear of the new character counts as collected transmog appearances.
+        std::vector<std::string> startIds;
+        for (const state::ItemRow& row : startItems) {
+            startIds.push_back(row.itemId);
+        }
+        (void)services.world.inventory().record_transmog_unlocks(character.characterId, startIds);
     }
     if (!questRows.grants.empty() || !questRows.achievements.empty()) {
         log::write("gateway: character %s starts on the beach of territory %u with the pending start objective %s and %zu archetype "

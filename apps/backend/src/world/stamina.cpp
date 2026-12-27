@@ -167,7 +167,14 @@ bool Stamina::regenerate(Entity& character, WorldClock::time_point now) {
     if (now <= from) {
         return true;
     }
-    const float rate = regeneration(character);
+    float rate = regeneration(character);
+    // Phase 5D: while the character blocks, the stamina regenerates at blockRegenRate (10/s) instead of regenRate (33.33/s).
+    if (rate > 0.0F && m_world.guard().is_blocking(character.characterId, now)) {
+        const gamedata::StaminaTables& tables = m_world.options().staminaData->tables();
+        if (tables.regenRate > 0.0F) {
+            rate *= tables.blockRegenRate / tables.regenRate;
+        }
+    }
     last = now;
     if (rate <= 0.0F) {
         return true;

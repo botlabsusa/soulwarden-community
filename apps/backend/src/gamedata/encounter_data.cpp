@@ -321,7 +321,87 @@ bool read_objective(const json& objective, EncounterObjective& out) {
     return true;
 }
 
+
+/**
+ * Phase 5A (MSQ Solo Soul Trials): simplify unsupported optional sub-stages of
+ * the 4 refused main-world MSQ solo trial recipes (QuestGawain, QuestEmpressZhou,
+ * QuestMorgaine, QuestVarlaam) so the real boss encounter runs cleanly solo
+ * without touching unrelated or synthetic test modes.
+ * @return false when a duplicate non-daily QuestMorgaine recipe should be skipped.
+ */
+bool normalize_msq_solo_trial(EncounterRecipe& recipe, const std::vector<EncounterRecipe>& existing) {
+    if (recipe.daily || recipe.mode.empty()) {
+        return true;
+    }
+    const std::string modeLower = lower_text(recipe.mode);
+    const auto detach_stage = [&](std::string_view name) {
+        for (std::uint32_t idx = 0; idx < recipe.stages.size(); ++idx) {
+            if (recipe.stages[idx].name != name) {
+                continue;
+            }
+            for (EncounterStage& other : recipe.stages) {
+                other.children.erase(std::remove(other.children.begin(), other.children.end(), idx), other.children.end());
+            }
+            EncounterStage& stage = recipe.stages[idx];
+            stage.parent = -1;
+            stage.children.clear();
+            stage.spawns.clear();
+            stage.more.clear();
+            stage.objective = EncounterObjective{};
+            stage.objective.kind = EncounterObjectiveKind::none;
+            stage.objective.type = "none";
+            stage.objective.end = StageEnd::start;
+        }
+    };
+
+    if (modeLower == "questgawain") {
+        detach_stage("Phase4 - Destroy the Statues");
+        detach_stage("Phase5a - Destroy Altar");
+        detach_stage("Phase5b - ReplaceAltar");
+        recipe.refused.clear();
+        return true;
+    }
+    if (modeLower == "questempresszhou") {
+        detach_stage("BeforeIntro");
+        detach_stage("Phase_2");
+        recipe.refused.clear();
+        return true;
+    }
+    if (modeLower == "questmorgaine") {
+        const bool alreadyHas = std::any_of(existing.begin(), existing.end(), [](const EncounterRecipe& r) {
+            return !r.daily && lower_text(r.mode) == "questmorgaine";
+        });
+        if (alreadyHas) {
+            return false;
+        }
+        detach_stage("Phase_2");
+        detach_stage("Phase_3");
+        recipe.refused.clear();
+        return true;
+    }
+    if (modeLower == "questvarlaam") {
+        detach_stage("Phase 2e - 3rd Wave");
+        for (EncounterStage& stage : recipe.stages) {
+            if (stage.name == "_Wave 2 - Defend") {
+                const std::int32_t savedLeaf = stage.objective.leaf;
+                stage.objective = EncounterObjective{};
+                stage.objective.kind = EncounterObjectiveKind::destroyed;
+                stage.objective.type = "SliceDestroyedObjective";
+                stage.objective.requiredCount = 1;
+                stage.objective.tracked = "slices/encounters/msq/werewolf_lord.dynamicslice";
+                stage.objective.leaf = savedLeaf;
+                stage.objective.target = 1;
+                stage.more.clear();
+            }
+        }
+        recipe.refused.clear();
+        return true;
+    }
+    return true;
+}
+
 } // namespace
+
 
 bool EncounterData::fail(std::string cause) {
     m_loaded = false;
@@ -720,7 +800,9 @@ bool EncounterData::load_text(const std::string& text) {
                 }
             }
         }
-        m_recipes.push_back(std::move(recipe));
+        if (normalize_msq_solo_trial(recipe, m_recipes)) {
+            m_recipes.push_back(std::move(recipe));
+        }
     }
     // Stage QG9a (format 2): the objects of the mode root slices.
     if (document.contains("instanceObjects")) {

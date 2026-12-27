@@ -111,6 +111,67 @@ struct ItemRow {
     std::array<std::string, 5> perks{};
 };
 
+/** Stage B (schema version 29): the rested experience pool and the logout metadata of a character. */
+struct RestedRow {
+    std::uint64_t restedXp{0};
+    /** Unix seconds of the last logout (or of the last position save while in the world). 0: never. */
+    std::int64_t lastLogoutAt{0};
+    bool lastLogoutInSanctuary{false};
+};
+
+/** Stage B (schema version 29): one collected transmog appearance of a character. */
+struct TransmogUnlockRow {
+    std::string characterId;
+    /** CRC-32 of the lower-case ArmorAppearanceM or ArmorAppearanceF name. */
+    std::uint32_t appearanceCrc{0};
+    /** The item that gave the appearance. */
+    std::string itemId;
+    std::string unlockedAt;
+};
+
+/** Phase 5E (schema version 31): one travel place (spirit shrine or inn) that a character discovered. */
+struct DiscoveredPlaceRow {
+    std::string characterId;
+    std::string placeId;
+    /** "shrine" or "inn". */
+    std::string kind;
+    std::int64_t discoveredAtNs{0};
+};
+
+/** Phase 8A (schema version 32): Trade Skill Aptitude progress for a character and trade skill. */
+struct AptitudeRow {
+    std::string characterId;
+    std::string skillId;
+    std::uint32_t aptitudeLevel{0};
+    std::uint32_t aptitudeNotch{0};
+    std::uint64_t aptitudeXp{0};
+};
+
+/** Phase 8A (schema version 32): Daily Gypsum drop window counter for a character and gypsum item id. */
+struct GypsumDailyRow {
+    std::string characterId;
+    std::string gypsumId;
+    std::uint32_t count{0};
+    std::int64_t windowStartMs{0};
+};
+
+/** Phase 5B (schema version 30): one unlocked mount of a character. */
+struct MountUnlockRow {
+    std::string characterId;
+    std::string mountId;
+    std::string mountName;
+    std::string mountType;
+    std::string unlockedAt;
+};
+
+/** Phase 5B (schema version 30): active mount selection and daily Mount Vittles feed state. */
+struct MountStateRow {
+    std::string characterId;
+    std::string activeMountId;
+    std::uint32_t dailyFeeds{0};
+    std::string feedDay;
+};
+
 /**
  * The level, the experience, and the attribute points of a character (table
  * `character_progress`). A character with no row has these start values.
@@ -453,6 +514,12 @@ struct NewCharacterRows {
     std::vector<std::string> achievements;
     /** The pending grants (the start objective of the start territory). */
     std::vector<QuestGrantRow> grants;
+    /** Stage A: the level and experience of a new character (the beach arrival baseline). Empty: no row (level 1, 0 experience). */
+    std::optional<ProgressRow> progress;
+    /** Stage A: the starting trade skills of the archetype and the starter weapon masteries. */
+    std::vector<SkillRows::Rank> ranks;
+    /** Stage A: the starting coin (wallet units: 150 is 1.50 coin). 0: no row. */
+    std::uint64_t coin{0};
 };
 
 struct LootClaimRow {
@@ -812,6 +879,52 @@ public:
     /** Phase 4D: counts persisted fishing personal-best rows (optionally filtered by characterId). */
     [[nodiscard]] std::uint64_t count_fishing_records(
         std::optional<std::string_view> characterId = std::nullopt);
+    /** Stage B: the rested experience pool and the logout metadata of a character (schema version 29). */
+    [[nodiscard]] RestedRow rested(const std::string& characterId);
+    /** Stage B: writes the rested experience pool of a character (a character with no progress row gets one). In a batch: a savepoint. */
+    [[nodiscard]] bool set_rested_xp(const std::string& characterId, std::uint64_t restedXp);
+    /** Stage B: writes the logout time (Unix seconds) and whether it was in a settlement. In a batch: a savepoint. */
+    [[nodiscard]] bool set_logout_state(const std::string& characterId, std::int64_t lastLogoutAt, bool inSanctuary);
+    /** Stage B: the collected transmog appearances of a character, the oldest first. */
+    [[nodiscard]] std::vector<TransmogUnlockRow> list_transmog_unlocks(const std::string& characterId);
+    /**
+     * Stage B: adds collected transmog appearances that the character does not have (INSERT OR IGNORE). A row that is there stays.
+     * @param added When not null: the number of rows that were new.
+     */
+    [[nodiscard]] bool add_transmog_unlocks(const std::string& characterId, const std::vector<TransmogUnlockRow>& rows,
+                                            std::size_t* added = nullptr);
+    /** Stage B: removes every collected transmog appearance of a character (admin). */
+    [[nodiscard]] bool clear_transmog_unlocks(const std::string& characterId);
+
+    /** Phase 5B: lists all unlocked mounts of a character (schema version 30). */
+    [[nodiscard]] std::vector<MountUnlockRow> list_character_mounts(const std::string& characterId);
+    /** Phase 5B: unlocks a mount for a character (INSERT OR IGNORE). */
+    [[nodiscard]] bool unlock_character_mount(const MountUnlockRow& row, bool* inserted = nullptr);
+    /** Phase 5B: returns active mount selection and daily Mount Vittles feed counter. */
+    [[nodiscard]] MountStateRow mount_state(const std::string& characterId);
+    /** Phase 5B: saves active mount selection and daily Mount Vittles feed counter. */
+    [[nodiscard]] bool save_mount_state(const MountStateRow& row);
+    /** Phase 5B: clears all unlocked mounts and mount state for a character (admin/tests). */
+    [[nodiscard]] bool clear_character_mounts(const std::string& characterId);
+    /** Phase 5E: lists the travel places that a character discovered (schema version 31), the oldest first. */
+    [[nodiscard]] std::vector<DiscoveredPlaceRow> list_discovered_places(const std::string& characterId);
+    /** Phase 5E: marks a travel place as discovered (INSERT OR IGNORE: a place that is discovered stays as it is). */
+    [[nodiscard]] bool mark_place_discovered(const std::string& characterId, const std::string& placeId, const std::string& kind,
+                                             std::int64_t atNs);
+    /** Phase 5E: removes a discovered travel place (a place that is not there changes nothing). */
+    [[nodiscard]] bool remove_discovered_place(const std::string& characterId, const std::string& placeId);
+
+    /** Phase 8A (schema version 32): lists all Trade Skill Aptitude rows of a character. */
+    [[nodiscard]] std::vector<AptitudeRow> list_aptitude(const std::string& characterId);
+    /** Phase 8A (schema version 32): returns one Trade Skill Aptitude row (default zeroed if absent). */
+    [[nodiscard]] AptitudeRow aptitude_row(const std::string& characterId, const std::string& skillId);
+    /** Phase 8A (schema version 32): inserts or replaces a Trade Skill Aptitude row. Batch/savepoint-safe. */
+    [[nodiscard]] bool save_aptitude(const AptitudeRow& row);
+    /** Phase 8A (schema version 32): returns the daily Gypsum counter row (default zeroed if absent). */
+    [[nodiscard]] GypsumDailyRow gypsum_daily(const std::string& characterId, const std::string& gypsumId);
+    /** Phase 8A (schema version 32): inserts or replaces a daily Gypsum counter row. Batch/savepoint-safe. */
+    [[nodiscard]] bool save_gypsum_daily(const GypsumDailyRow& row);
+
     /** Stage DG1: @return Each member row of the instances (all characters), in the order of the character ids. */
     [[nodiscard]] std::vector<InstanceMemberRow> list_instance_members();
     /** Stage DG1: writes (inserts or replaces) the member row of a character. In a batch: a savepoint of its transaction. */

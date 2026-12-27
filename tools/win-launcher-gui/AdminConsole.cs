@@ -16,7 +16,7 @@ public sealed class BackupRow
     public string Schema { get; set; } = "";
 }
 
-public sealed record AdminJsonReply(TuningResultKind State, int Status, string Message, JsonDocument? Doc)
+public sealed record AdminJsonReply(TuningResultKind State, int Status, string Message, JsonDocument? Doc, string Body = "")
 {
     public bool Ok => State == TuningResultKind.Ok && Doc != null;
 }
@@ -51,7 +51,7 @@ public static class AdminApi
                 if (code == 401 || code == 403)
                     return new AdminJsonReply(TuningResultKind.Unauthorized, code, "AdminToken rejected by server", null);
                 if (code != 200)
-                    return new AdminJsonReply(TuningResultKind.Error, code, $"Server returned HTTP {code}" + Detail(text), null);
+                    return new AdminJsonReply(TuningResultKind.Error, code, $"Server returned HTTP {code}" + Detail(text), null, text);
                 try
                 {
                     return new AdminJsonReply(TuningResultKind.Ok, code, "ok", JsonDocument.Parse(text));
@@ -129,6 +129,11 @@ public partial class MainWindow
         RespecCheck.IsEnabled = enabled;
         CosmeticsCheck.IsEnabled = enabled;
         BuybackCheck.IsEnabled = enabled;
+        FtuePrologueCheck.IsEnabled = enabled;
+        BeachBaselineCheck.IsEnabled = enabled;
+        RestedXpCheck.IsEnabled = enabled;
+        SetPhase56Enabled(enabled);
+        SetEndgameEnabled(enabled);
         TuningReloadButton.IsEnabled = enabled;
         TuningApplyButton.IsEnabled = enabled;
         BackupLabelBox.IsEnabled = enabled;
@@ -157,13 +162,16 @@ public partial class MainWindow
         bool backups = TabBackups.IsChecked == true;
         bool world = TabWorld.IsChecked == true;
         bool guests = TabGuests.IsChecked == true;
+        bool endgame = TabEndgame.IsChecked == true;
         TuningPanel.Visibility = tuning ? Visibility.Visible : Visibility.Collapsed;
         BackupsPanel.Visibility = backups ? Visibility.Visible : Visibility.Collapsed;
         WorldPanel.Visibility = world ? Visibility.Visible : Visibility.Collapsed;
         GuestsPanel.Visibility = guests ? Visibility.Visible : Visibility.Collapsed;
+        EndgamePanel.Visibility = endgame ? Visibility.Visible : Visibility.Collapsed;
         if (backups) _ = LoadBackupsAsync();
         if (world) _ = LoadWorldAsync();
         if (guests) _ = LoadGuestsAsync();
+        if (endgame) _ = LoadEndgameAsync();
     }
 
     private void TuningExpander_RefreshAdmin()

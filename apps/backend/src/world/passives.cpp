@@ -841,8 +841,8 @@ bool Passives::own_status_pass(const gamedata::CellValues& row, const Entity& ch
 
 bool Passives::self_pass(const PassiveRule& rule, const Entity& character, const gamedata::StatusRow* adding) const {
     const gamedata::CellValues& row = *rule.cells;
-    if (row.number("HasGritActive") != 0.0F) {
-        return false; // The backend has no grit.
+    if (row.number("HasGritActive") != 0.0F && !m_world.guard().has_grit(character, m_world.clock().now())) {
+        return false; // Phase 5D: the row needs the grit of the character.
     }
     if (row.has("MyHealthPercent")
         && !compare(percent_of(character.vitals.health, character.vitals.healthMax), row.number("MyHealthPercent"), row.text("MyComparisonType"))) {
@@ -945,7 +945,11 @@ bool Passives::conditions_pass(const PassiveRule& rule, const Entity& attacker, 
         return false;
     }
     // The backend has no grit (a rule of this project): a row that needs grit does not pass.
-    if (row.number("HasGritActive") != 0.0F || row.number("TargetHasGritActive") != 0.0F) {
+    // Phase 5D: a row that needs grit passes only while the attacker (HasGritActive) or the target (TargetHasGritActive) has grit.
+    if (row.number("HasGritActive") != 0.0F && !m_world.guard().has_grit(attacker, m_world.clock().now())) {
+        return false;
+    }
+    if (row.number("TargetHasGritActive") != 0.0F && !m_world.guard().has_grit(target, m_world.clock().now())) {
         return false;
     }
     // The target of a hit is a creature, not a player.
@@ -1695,7 +1699,7 @@ float Passives::taken_reduction(const Entity& character, std::string_view attack
     for (const PassiveRule& rule : merged(rules_of(character, table_in_hand(character)))) {
         const gamedata::CellValues& row = *rule.cells;
         if (event_of(row) != "OnHitTaken" || row.number("BaseDamageReduction") == 0.0F || !unknown_columns(row).empty()
-            || !taken_unsourced(row).empty() || row.number("HasGritActive") != 0.0F || has_count_gate(row)) {
+            || !taken_unsourced(row).empty() || has_count_gate(row)) {
             continue;
         }
         if (const std::string_view types = row.text("AttackType"); !types.empty() && !list_has(types, attackType)) {
@@ -1888,7 +1892,7 @@ float Passives::heal_bonus(const Entity& healer, const Entity& target, const Hea
         }
         // The conditions of a heal (stage 3.3b-S6), with the comparator of the client: the target before the heal, the healer, the
         // row of the spell of the heal, the categories of the statuses of the target.
-        if (row.number("HasGritActive") != 0.0F) {
+        if (row.number("HasGritActive") != 0.0F && !m_world.guard().has_grit(healer, m_world.clock().now())) {
             continue;
         }
         if (row.has("TargetHealthPercent")
@@ -1953,7 +1957,8 @@ void Passives::hit_taken(Entity& character, float dealt, std::string_view attack
         // cooldown is spent: a condition with no source in a hit taken (the row does not pass), grit (none), the values of the
         // character after the damage of the hit (its health, stamina, and mana with the comparator of the client; a decision of an
         // agent: the event comes after the damage), a status that it must not have, and RequireReaction (damage above 0).
-        if (!taken_unsourced(row).empty() || row.number("HasGritActive") != 0.0F) {
+        if (!taken_unsourced(row).empty()
+            || (row.number("HasGritActive") != 0.0F && !m_world.guard().has_grit(character, m_world.clock().now()))) {
             continue;
         }
         if (row.has("MyHealthPercent")
@@ -2043,7 +2048,8 @@ void Passives::hit_evaded(Entity& character, float wouldDeal) {
     for (const PassiveRule& rule : rules_of(character, table)) {
         const gamedata::CellValues& row = *rule.cells;
         if (event_of(row) != "OnHitTakenWhileInvulnerable" || row.text("SelfApplyStatusEffect").empty() || !unknown_columns(row).empty()
-            || !evaded_unsourced(row).empty() || row.number("HasGritActive") != 0.0F) {
+            || !evaded_unsourced(row).empty()
+            || (row.number("HasGritActive") != 0.0F && !m_world.guard().has_grit(character, m_world.clock().now()))) {
             continue;
         }
         if (row.has("MyHealthPercent")

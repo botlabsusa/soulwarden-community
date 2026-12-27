@@ -1,6 +1,7 @@
 #include "world/inventory.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cctype>
 #include <mutex>
 #include <random>
@@ -9,6 +10,8 @@
 #include "core/logging/log.h"
 #include "gamedata/perk_data.h"
 #include "world/world.h"
+#include "gamedata/loot_tables.h"
+#include "world/rewards.h"
 
 namespace soulwarden::backend::world {
 namespace {
@@ -369,6 +372,46 @@ unsigned Inventory::resolve_perks(ItemInstance& item) const {
     return unknown;
 }
 
+std::size_t Inventory::record_transmog_unlocks(const std::string& characterId, const std::vector<std::string>& itemIds) {
+    if (m_catalog == nullptr || itemIds.empty()) {
+        return 0;
+    }
+    std::vector<state::TransmogUnlockRow> rows;
+    std::set<std::uint32_t> seen;
+    for (const std::string& itemId : itemIds) {
+        const gamedata::ItemDefinition* definition = m_catalog->find(itemId);
+        if (definition == nullptr) {
+            continue;
+        }
+        for (const std::uint32_t crc : {definition->armorAppearanceM, definition->armorAppearanceF}) {
+            if (crc != 0 && seen.insert(crc).second) {
+                state::TransmogUnlockRow row;
+                row.characterId = characterId;
+                row.appearanceCrc = crc;
+                row.itemId = itemId;
+                rows.push_back(std::move(row));
+            }
+        }
+    }
+    std::size_t added = 0;
+    if (!rows.empty() && !m_store.add_transmog_unlocks(characterId, rows, &added)) {
+        log::write("inventory: the transmog appearances of character %s were not recorded", characterId.c_str());
+        return 0;
+    }
+    if (added > 0) {
+        log::write("inventory: character %s collected %zu new transmog appearance(s)", characterId.c_str(), added);
+    }
+    return added;
+}
+
+std::size_t Inventory::record_transmog_unlocks_of_holdings(const std::string& characterId) {
+    std::vector<std::string> ids;
+    for (const state::ItemRow& row : m_store.list_items(characterId)) {
+        ids.push_back(row.itemId);
+    }
+    return record_transmog_unlocks(characterId, ids);
+}
+
 void Inventory::load(Entity& entity) {
     Carried carried = read_items(entity.characterId);
     entity.bag = std::move(carried.bag);
@@ -597,7 +640,18 @@ void Inventory::coin_written(const std::string& characterId, std::uint64_t coin)
 
 bool Inventory::write(const Plan& plan, std::optional<std::uint64_t> coin) {
     // All rows of the change are one transaction, with the coin of a grant.
-    return (plan.removed.empty() && plan.rows.empty() && !coin) || m_store.write_items(plan.characterId, plan.removed, plan.rows, coin);
+    const bool written =
+        (plan.removed.empty() && plan.rows.empty() && !coin) || m_store.write_items(plan.characterId, plan.removed, plan.rows, coin);
+    // Stage B: each item that the change writes (a new item, a move, an equip) records its armor appearances as collected. Idempotent.
+    if (written && !plan.rows.empty()) {
+        std::vector<std::string> ids;
+        ids.reserve(plan.rows.size());
+        for (const state::ItemRow& row : plan.rows) {
+            ids.push_back(row.itemId);
+        }
+        (void)record_transmog_unlocks(plan.characterId, ids);
+    }
+    return written;
 }
 
 ItemResult Inventory::finish(Plan& plan, const char* what) {
@@ -1895,6 +1949,441 @@ ItemResult Inventory::buy_item(const std::string& characterId,
         }
     }
     return result;
+}
+
+
+// ---- Phase 5C: real gear salvage, gear repair, and the durability loss of a PvE death -----------------------------------------
+
+namespace {
+
+std::string lower_ascii_copy(std::string_view text) {
+    std::string out(text);
+    for (char& ch : out) {
+        if (ch >= 'A' && ch <= 'Z') {
+            ch = static_cast<char>(ch - 'A' + 'a');
+        }
+    }
+    return out;
+}
+
+std::uint32_t perk_count(const ItemInstance& item) {
+    std::uint32_t count = 0;
+    for (const std::string& perk : item.perks) {
+        if (!perk.empty()) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+/** The tier of an item for the salvage and the repair (1 at least). */
+std::uint32_t tier_of(const gamedata::ItemDefinition* definition) {
+    return definition != nullptr ? std::max<std::uint32_t>(definition->tier, 1) : 1;
+}
+
+/** The tier of a repair kit RepairKitT1..T5, or 0 for a different item. */
+std::uint32_t repair_kit_tier(std::string_view itemId) {
+    const std::string id = lower_ascii_copy(itemId);
+    if (id.size() == 11 && id.compare(0, 10, "repairkitt") == 0 && id[10] >= '1' && id[10] <= '5') {
+        return static_cast<std::uint32_t>(id[10] - '0');
+    }
+    return 0;
+}
+
+std::uint64_t ceil_cost(double value) {
+    if (!(value > 0.0)) {
+        return 0;
+    }
+    return static_cast<std::uint64_t>(std::ceil(value - 1e-9));
+}
+
+} // namespace
+
+std::uint64_t Inventory::repair_parts(const std::string& characterId) {
+    return std::min(m_store.currency(characterId, kRepairPartsCurrency), kRepairPartsCap);
+}
+
+bool Inventory::set_repair_parts(const std::string& characterId, std::uint64_t amount) {
+    if (!m_store.find_character(characterId)) {
+        return false;
+    }
+    return m_store.set_currency(characterId, kRepairPartsCurrency, std::min(amount, kRepairPartsCap));
+}
+
+bool Inventory::loot_container_item(std::string_view itemId) const {
+    if (m_catalog != nullptr) {
+        const gamedata::ItemDefinition* definition = m_catalog->find(itemId);
+        if (definition != nullptr && lower_ascii_copy(definition->itemClass).find("lootcontainer") != std::string::npos) {
+            return true;
+        }
+    }
+    const gamedata::LootTables* tables = m_world.rewards().tables();
+    if (tables != nullptr && (tables->container_table(itemId).has_value() || !tables->container_event(itemId).empty())) {
+        return true;
+    }
+    return false;
+}
+
+bool Inventory::salvageable_gear(std::string_view itemId) const {
+    if (m_catalog == nullptr || loot_container_item(itemId)) {
+        return false;
+    }
+    const gamedata::ItemDefinition* definition = m_catalog->find(itemId);
+    if (definition == nullptr) {
+        return false;
+    }
+    const std::string type = lower_ascii_copy(definition->type);
+    return type == "weapon" || type == "armor";
+}
+
+SalvageResult Inventory::salvage(const std::string& characterId, std::uint32_t bagSlot, std::uint32_t quantity,
+                                 const InstanceId* instance) {
+    SalvageResult result;
+    std::uint64_t coinReward = 0;
+    std::uint64_t partsReward = 0;
+    Plan plan = stage(characterId, [&](Carried& items, Touched& touched) {
+        if (bagSlot >= items.bag.slots.size()) {
+            return ItemError::badSlot;
+        }
+        BagSlot& source = items.bag.slots[bagSlot];
+        if (!source.item) {
+            return ItemError::emptySlot;
+        }
+        ItemInstance& item = *source.item;
+        result.itemId = item.itemId;
+        if (instance != nullptr && item.instance != *instance) {
+            return ItemError::wrongInstance;
+        }
+        if (loot_container_item(item.itemId)) {
+            result.detail = "the item is a loot container: it opens, it is not salvaged as gear";
+            return ItemError::none;
+        }
+        if ((item.flags & kItemLocked) != 0) {
+            return ItemError::itemLocked;
+        }
+        if (removal_protected(m_catalog, item)) {
+            return ItemError::itemProtected;
+        }
+        if (!salvageable_gear(item.itemId)) {
+            result.detail = "the item is not gear that a salvage takes (weapons, armor, jewelry, tools, bags)";
+            return ItemError::none;
+        }
+        if (quantity == 0 || quantity > item.quantity) {
+            return ItemError::badQuantity;
+        }
+        const gamedata::ItemDefinition* definition = m_catalog != nullptr ? m_catalog->find(item.itemId) : nullptr;
+        const std::uint32_t tier = tier_of(definition);
+        const std::uint32_t perks = perk_count(item);
+        coinReward = (static_cast<std::uint64_t>(tier) * 100 + static_cast<std::uint64_t>(perks) * 50) * quantity;
+        partsReward = (static_cast<std::uint64_t>(tier) * 8 + static_cast<std::uint64_t>(perks) * 4) * quantity;
+        item.quantity -= quantity;
+        if (item.quantity == 0) {
+            source.item.reset();
+        }
+        source.action = sync::kSalvageReward;
+        touched.bag.insert(bagSlot);
+        result.salvaged = quantity;
+        return ItemError::none;
+    });
+    const auto refuse = [&](ItemError error, const char* why) {
+        result.error = error;
+        log::write("inventory: salvage of bag slot %u of character %s refused: %s%s%s", bagSlot, characterId.c_str(),
+                   item_error_text(error), why[0] != '\0' ? ": " : "", why);
+        return result;
+    };
+    if (!plan.ok()) {
+        return refuse(plan.error, "");
+    }
+    if (!result.detail.empty()) {
+        const std::string why = result.detail;
+        result.detail.clear();
+        result.detail = why;
+        log::write("inventory: salvage of bag slot %u (%s) of character %s refused: %s", bagSlot, result.itemId.c_str(),
+                   characterId.c_str(), why.c_str());
+        return result;
+    }
+    const Entity* entity = m_world.find_character(characterId);
+    const std::uint64_t coinBefore = entity != nullptr ? entity->wallet.coin : m_store.currency(characterId, state::kCurrencyCoin);
+    const std::uint64_t partsBefore = repair_parts(characterId);
+    const std::uint64_t coinAfter = coinBefore + std::min(coinReward, kWalletLimit - std::min(coinBefore, kWalletLimit));
+    const std::uint64_t partsAfter = std::min(partsBefore + partsReward, kRepairPartsCap);
+    bool stored = false;
+    {
+        state::Store::Batch batch(m_store);
+        stored = batch.open() && write(plan, coinAfter) && m_store.set_currency(characterId, kRepairPartsCurrency, partsAfter)
+                 && batch.commit();
+    }
+    if (!stored) {
+        return refuse(ItemError::storeFailed, "");
+    }
+    if (entity != nullptr && coinAfter != coinBefore) {
+        m_world.find_character(characterId)->wallet.coin = coinAfter;
+        m_world.touch(entity->id, ComponentKey::currency);
+    }
+    (void)finish(plan, "the salvage of gear");
+    result.coin = coinAfter - coinBefore;
+    result.repairParts = partsAfter - partsBefore;
+    result.coinAfter = coinAfter;
+    result.repairPartsAfter = partsAfter;
+    log::write("inventory: character %s salvaged %u %s (bag slot %u): +%llu coin units, +%llu repair parts (cause SalvageReward 33)",
+               characterId.c_str(), result.salvaged, result.itemId.c_str(), bagSlot, static_cast<unsigned long long>(result.coin),
+               static_cast<unsigned long long>(result.repairParts));
+    return result;
+}
+
+namespace {
+
+struct RepairTarget {
+    int container{state::kContainerBag};
+    std::uint32_t slot{0};
+};
+
+} // namespace
+
+
+RepairResult Inventory::repair_item(const std::string& characterId, int container, std::uint32_t slot, bool useRepairKit) {
+    return repair_targets(characterId, container, slot, useRepairKit, false);
+}
+
+RepairResult Inventory::repair_all(const std::string& characterId, bool useRepairKit) {
+    return repair_targets(characterId, 0, 0, useRepairKit, true);
+}
+
+RepairResult Inventory::repair_targets(const std::string& characterId, int container, std::uint32_t slot, bool useRepairKit,
+                                       bool all) {
+    RepairResult result;
+    if (!all && container != state::kContainerBag && container != state::kContainerPaperdoll) {
+        result.detail = "container must be 1 (the bag) or 2 (the paperdoll)";
+        return result;
+    }
+    std::uint64_t coinCost = 0;
+    std::uint64_t partsCost = 0;
+    std::uint32_t kitsUsed = 0;
+    std::uint32_t repaired = 0;
+    Plan plan = stage(characterId, [&](Carried& items, Touched& touched) {
+        struct Candidate {
+            ItemInstance* item;
+            int container;
+            std::uint32_t slot;
+        };
+        std::vector<Candidate> candidates;
+        if (all) {
+            for (auto& [paperSlot, entry] : items.equipment.slots) {
+                if (entry.item) {
+                    candidates.push_back({nullptr, state::kContainerPaperdoll, paperSlot});
+                }
+            }
+            for (std::uint32_t bagSlot = 0; bagSlot < items.bag.slots.size(); ++bagSlot) {
+                if (items.bag.slots[bagSlot].item) {
+                    candidates.push_back({nullptr, state::kContainerBag, bagSlot});
+                }
+            }
+        } else if (container == state::kContainerBag) {
+            if (slot >= items.bag.slots.size()) {
+                return ItemError::badSlot;
+            }
+            if (!items.bag.slots[slot].item) {
+                return ItemError::emptySlot;
+            }
+            candidates.push_back({nullptr, state::kContainerBag, slot});
+        } else {
+            const auto found = items.equipment.slots.find(slot);
+            if (found == items.equipment.slots.end() || !found->second.item) {
+                return ItemError::emptySlot;
+            }
+            candidates.push_back({nullptr, state::kContainerPaperdoll, slot});
+        }
+
+        // The kits of the bag, by slot.
+        struct Kit {
+            std::uint32_t slot;
+            std::uint32_t tier;
+        };
+        std::vector<Kit> kits;
+        for (std::uint32_t bagSlot = 0; bagSlot < items.bag.slots.size(); ++bagSlot) {
+            if (items.bag.slots[bagSlot].item) {
+                const std::uint32_t tier = repair_kit_tier(items.bag.slots[bagSlot].item->itemId);
+                if (tier != 0) {
+                    kits.push_back({bagSlot, tier});
+                }
+            }
+        }
+
+        for (Candidate& candidate : candidates) {
+            // Look the item up again: a kit taken before can have emptied a slot of the bag.
+            ItemInstance* found = nullptr;
+            if (candidate.container == state::kContainerBag) {
+                if (candidate.slot < items.bag.slots.size() && items.bag.slots[candidate.slot].item) {
+                    found = &*items.bag.slots[candidate.slot].item;
+                }
+            } else {
+                const auto entry = items.equipment.slots.find(candidate.slot);
+                if (entry != items.equipment.slots.end() && entry->second.item) {
+                    found = &*entry->second.item;
+                }
+            }
+            if (found == nullptr) {
+                continue;
+            }
+            ItemInstance& item = *found;
+            const bool durable = item.maxDurability > 0;
+            const bool damaged = durable && item.durability < item.maxDurability;
+            if (!all && !durable) {
+                result.detail = "the item has no durability";
+                return ItemError::none;
+            }
+            if (!all && !damaged) {
+                result.detail = "the item is at full durability";
+                return ItemError::none;
+            }
+            if (!damaged || repair_kit_tier(item.itemId) != 0) {
+                continue;
+            }
+            const gamedata::ItemDefinition* definition = m_catalog != nullptr ? m_catalog->find(item.itemId) : nullptr;
+            const std::uint32_t tier = tier_of(definition);
+            bool usedKit = false;
+            if (useRepairKit) {
+                const std::uint32_t needed = std::min<std::uint32_t>(tier, 5);
+                // The lowest kit tier that is enough.
+                Kit* best = nullptr;
+                for (Kit& kit : kits) {
+                    const BagSlot& kitSlot = items.bag.slots[kit.slot];
+                    if (!kitSlot.item || kitSlot.item->quantity == 0 || kit.tier < needed) {
+                        continue;
+                    }
+                    if (best == nullptr || kit.tier < best->tier) {
+                        best = &kit;
+                    }
+                }
+                if (best != nullptr) {
+                    BagSlot& kitSlot = items.bag.slots[best->slot];
+                    kitSlot.item->quantity -= 1;
+                    if (kitSlot.item->quantity == 0) {
+                        kitSlot.item.reset();
+                    }
+                    kitSlot.action = sync::kItemRemoved;
+                    touched.bag.insert(best->slot);
+                    usedKit = true;
+                    ++kitsUsed;
+                } else if (!all) {
+                    result.detail = "the bag has no repair kit of the tier of the item or higher";
+                    return ItemError::none;
+                }
+            }
+            if (!usedKit) {
+                const double missing = static_cast<double>(item.maxDurability - item.durability) / static_cast<double>(item.maxDurability);
+                coinCost += ceil_cost(missing * static_cast<double>(tier) * 200.0);
+                partsCost += ceil_cost(missing * static_cast<double>(tier) * 8.0);
+            }
+            item.durability = item.maxDurability;
+            ++repaired;
+            if (candidate.container == state::kContainerBag) {
+                items.bag.slots[candidate.slot].action = sync::kItemAdded;
+                touched.bag.insert(candidate.slot);
+            } else {
+                items.equipment.slots[candidate.slot].action = sync::kItemAdded;
+                touched.equipment.insert(candidate.slot);
+            }
+        }
+        return ItemError::none;
+    });
+    if (!plan.ok()) {
+        result.error = plan.error;
+        return result;
+    }
+    if (!result.detail.empty()) {
+        log::write("inventory: repair of character %s refused: %s", characterId.c_str(), result.detail.c_str());
+        return result;
+    }
+    const Entity* entity = m_world.find_character(characterId);
+    const std::uint64_t coinBefore = entity != nullptr ? entity->wallet.coin : m_store.currency(characterId, state::kCurrencyCoin);
+    const std::uint64_t partsBefore = repair_parts(characterId);
+    result.coinAfter = coinBefore;
+    result.repairPartsAfter = partsBefore;
+    if (repaired == 0) {
+        result.detail = all ? "no damaged durable item" : "nothing to repair";
+        return result;
+    }
+    if (coinBefore < coinCost) {
+        result.error = ItemError::notEnoughCoin;
+        result.detail = "not enough coin for the repair";
+        return result;
+    }
+    if (partsBefore < partsCost) {
+        result.detail = "not enough repair parts for the repair";
+        return result;
+    }
+    const std::uint64_t coinAfter = coinBefore - coinCost;
+    const std::uint64_t partsAfter = partsBefore - partsCost;
+    bool stored = false;
+    {
+        state::Store::Batch batch(m_store);
+        stored = batch.open() && write(plan, coinCost > 0 ? std::optional<std::uint64_t>(coinAfter) : std::nullopt)
+                 && (partsCost == 0 || m_store.set_currency(characterId, kRepairPartsCurrency, partsAfter)) && batch.commit();
+    }
+    if (!stored) {
+        result.error = ItemError::storeFailed;
+        return result;
+    }
+    if (Entity* live = m_world.find_character(characterId); live != nullptr && coinAfter != coinBefore) {
+        live->wallet.coin = coinAfter;
+        m_world.touch(live->id, ComponentKey::currency);
+    }
+    (void)finish(plan, "the repair of gear");
+    result.repaired = repaired;
+    result.kitsUsed = kitsUsed;
+    result.coinCost = coinCost;
+    result.repairPartsCost = partsCost;
+    result.coinAfter = coinAfter;
+    result.repairPartsAfter = partsAfter;
+    log::write("inventory: character %s repaired %u item(s): %u kit(s), %llu coin units, %llu repair parts", characterId.c_str(),
+               repaired, kitsUsed, static_cast<unsigned long long>(coinCost), static_cast<unsigned long long>(partsCost));
+    return result;
+}
+
+std::size_t Inventory::apply_death_durability_loss(const std::string& characterId, double percent) {
+    if (!(percent > 0.0) || !std::isfinite(percent)) {
+        return 0;
+    }
+    std::size_t changed = 0;
+    Plan plan = stage(characterId, [&](Carried& items, Touched& touched) {
+        const auto lose = [&](ItemInstance& item) {
+            if (item.maxDurability == 0 || item.durability == 0) {
+                return false;
+            }
+            const double loss = std::floor(static_cast<double>(item.maxDurability) * percent / 100.0);
+            const std::uint32_t amount = loss >= static_cast<double>(item.durability) ? item.durability : static_cast<std::uint32_t>(loss);
+            if (amount == 0) {
+                return false;
+            }
+            item.durability -= amount;
+            return true;
+        };
+        for (auto& [slot, entry] : items.equipment.slots) {
+            if (entry.item && lose(*entry.item)) {
+                ++changed;
+                touched.equipment.insert(slot);
+            }
+        }
+        for (std::uint32_t slot = 0; slot < items.bag.slots.size(); ++slot) {
+            if (items.bag.slots[slot].item && lose(*items.bag.slots[slot].item)) {
+                ++changed;
+                touched.bag.insert(slot);
+            }
+        }
+        return ItemError::none;
+    });
+    if (!plan.ok() || changed == 0) {
+        return 0;
+    }
+    if (!write(plan)) {
+        log::write("inventory: the durability loss of the death of character %s was not written", characterId.c_str());
+        return 0;
+    }
+    (void)finish(plan, "the durability loss of a death");
+    log::write("inventory: character %s died: %zu durable item(s) lost %.1f%% of their maximum durability (no item dropped)",
+               characterId.c_str(), changed, percent);
+    return changed;
 }
 
 } // namespace soulwarden::backend::world

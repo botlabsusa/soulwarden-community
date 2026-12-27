@@ -93,6 +93,32 @@ def spawn_entries(sources, terrain: str) -> dict:
     return counts
 
 
+
+def player_spawn(sources, terrain: str) -> dict | None:
+    """Decodes the player spawner capital (e.g. FTUE_V2_PlayerSpawner) from the level's capitals, if present."""
+    folder = f"sharedassets/{terrain}/regions/"
+    for path in sorted(sources.paths(folder, ".capitals.json")):
+        raw = sources.read(path)
+        if not raw:
+            continue
+        try:
+            doc = json.loads(raw)
+        except ValueError:
+            continue
+        for capital in doc.get("Capitals", []):
+            slice_name = str(capital.get("sliceName", ""))
+            if "playerspawner" in slice_name.lower():
+                pos = capital.get("worldPosition")
+                if isinstance(pos, dict) and all(k in pos for k in ("x", "y", "z")):
+                    return {
+                        "x": float(pos["x"]),
+                        "y": float(pos["y"]),
+                        "z": float(pos["z"]),
+                        "slice": slice_name,
+                        "id": str(capital.get("id", "")),
+                    }
+    return None
+
 def read_json(path: Path) -> dict:
     try:
         return json.loads(path.read_text())
@@ -164,9 +190,12 @@ def make_set(sources, name: str, output: Path, jobs: int, runner: ToolRunner = r
         else:
             (part / "encounter-data.json").unlink()
             parts["encounters"] = {"file": None, "recipes": 0}
+        spawn = player_spawn(sources, terrain)
         manifest = {"format": FORMAT, "tool": TOOL_VERSION, "level": level, "terrain": terrain, "maps": [row["id"] for row in rows],
                     "modes": sorted({row["mode"] for row in rows}), "parts": parts, "spawnEntries": spawn_entries(sources, terrain),
                     "bytes": bytes_of(part), "seconds": round(time.perf_counter() - started, 1)}
+        if spawn is not None:
+            manifest["playerSpawn"] = spawn
         manifest["bytes"] += len(json.dumps(manifest, indent=1)) + 1
         (part / MANIFEST).write_text(json.dumps(manifest, indent=1) + "\n")
     except BaseException:
@@ -191,10 +220,13 @@ def main() -> int:
     gamedata = Path(os.environ.get("SOULWARDEN_GAMEDATA_DIR") or data_home / "soulwarden/gamedata")
     parser = argparse.ArgumentParser(description="Write the level data set of an own level.")
     parser.add_argument("level", nargs="?", help="a level or a map id of the map table (DungeonAmrine)")
+    parser.add_argument("--level", dest="level_flag", default=None, help="explicit level name (e.g. ftue_v2)")
     parser.add_argument("output", nargs="?", default=str(gamedata), help="the game data folder of the set (default: SOULWARDEN_GAMEDATA_DIR)")
     parser.add_argument("--jobs", type=int, default=4, metavar="N", help="processes of the navigation tool (default 4)")
     parser.add_argument("--list", action="store_true", help="print each own level of the map table and its set in the output folder")
     arguments = parser.parse_args()
+    if arguments.level_flag and not arguments.level:
+        arguments.level = arguments.level_flag
     if arguments.list and arguments.level and arguments.output == str(gamedata):
         arguments.output = arguments.level
         arguments.level = None

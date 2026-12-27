@@ -72,6 +72,8 @@ inline constexpr float kTrackerRange = 192.0F;
 inline constexpr float kTrackerCell = 64.0F;
 /** The speed of the progress of an open (field 2 of the Gathering state; live check L3: 1 runs the time of the data). */
 inline constexpr float kGatherSpeed = 1.0F;
+/** Phase 8A: Per-character Elite Chest Run lockout duration (23 hours = 82,800 seconds). */
+inline constexpr std::int64_t kEliteChestLockoutSeconds = 82800;
 /** InstancedLootState values (client reflection 0x36FD370). */
 inline constexpr std::uint32_t kInitial = 0;
 inline constexpr std::uint32_t kRolled = 1;
@@ -241,6 +243,12 @@ public:
      * row. @param key The placement key of the chest.
      */
     ClaimError clear(const std::string& characterId, const std::string& key);
+    /** Phase 8A: Clears all elite chest 23h lockout claims for a character (returns number of claims cleared). */
+    std::size_t reset_elite_claims(const std::string& characterId);
+    /** Phase 8A: Returns remaining lockout seconds for a character on a chest key (0.0 if not locked out). */
+    [[nodiscard]] double lockout_remaining(const std::string& characterId, std::string_view key) const;
+    /** Phase 8A: True if a chest is lootable (ordinary, or a lock-gated elite chest unlocked by solo tuning). */
+    [[nodiscard]] bool is_available(const gamedata::ChestDefinition& chest) const;
     /**
      * Development aid (live check L8; only the development routes, which need SOULWARDEN_HARNESS=1): the looted claim of a character in the
      * world resets after `seconds` (1 s to a week), not at its time of the data. Not a rule of the product.

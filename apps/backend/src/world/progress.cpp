@@ -186,6 +186,7 @@ Progress::Sheet Progress::read_sheet(const std::string& characterId, bool log) c
     Sheet sheet;
     sheet.progression.level = row.level;
     sheet.progression.experience = row.experience;
+    sheet.progression.restedExperience = m_store.rested(characterId).restedXp;
     sheet.attributes.spent = row.spent;
     settle(sheet);
     if (log && (sheet.progression.level != row.level || sheet.progression.experience != row.experience
@@ -297,7 +298,13 @@ bool Progress::write(const Plan& plan) {
     row.level = plan.sheet.progression.level;
     row.experience = plan.sheet.progression.experience;
     row.spent = plan.sheet.attributes.spent;
-    return m_store.set_progress(plan.characterId, row);
+    // Stage B: a rested pool that the gain changed is written in the same transaction as the experience.
+    if (plan.sheet.progression.restedExperience == plan.before.progression.restedExperience) {
+        return m_store.set_progress(plan.characterId, row);
+    }
+    state::Store::Batch batch(m_store);
+    return batch.open() && m_store.set_progress(plan.characterId, row)
+           && m_store.set_rested_xp(plan.characterId, plan.sheet.progression.restedExperience) && batch.commit();
 }
 
 ProgressResult Progress::finish(Plan& plan, const char* what) {
@@ -313,7 +320,8 @@ ProgressResult Progress::finish(Plan& plan, const char* what) {
     if (entity != nullptr) {
         // One mark for each state that changed.
         if (sheet.progression.level != before.progression.level
-            || sheet.progression.experience != before.progression.experience) {
+            || sheet.progression.experience != before.progression.experience
+            || sheet.progression.restedExperience != before.progression.restedExperience) {
             m_world.touch(entity->id, ComponentKey::progression);
         }
         if (sheet.attributes.spent != before.attributes.spent || sheet.attributes.unspent != before.attributes.unspent) {
@@ -465,15 +473,128 @@ ProgressError Progress::experience_into(Sheet& sheet, std::uint64_t amount) cons
     return ProgressError::none;
 }
 
-ProgressResult Progress::add_experience(const std::string& characterId, std::uint64_t amount, bool applyTuning) {
-    const std::uint64_t effective = (applyTuning && amount > 0 && amount <= kExperienceLimit && m_world.solo_tuning().characterXpMultiplier > 1.0F) ? scale_solo_amount(amount, m_world.solo_tuning().characterXpMultiplier, kExperienceLimit) : amount;
-    const std::string what = "gain of " + std::to_string(effective) + " experience";
-    return change(characterId, what.c_str(), true, [&](Sheet& sheet, std::uint64_t&) { return experience_into(sheet, effective); });
+namespace {
+
+/**
+ * Stage B: the rested bonus of a gain of character experience: the same amount again, but not more than the pool. The pool loses
+ * the bonus (1 rested point for 1 bonus point). The bonus comes after the SoloTuning multiplier.
+ */
+std::uint64_t take_rested_bonus(Progression& progression, std::uint64_t awarded) {
+    if (awarded == 0 || progression.restedExperience == 0) {
+        return 0;
+    }
+    const std::uint64_t bonus = std::min<std::uint64_t>(awarded, progression.restedExperience);
+    progression.restedExperience -= bonus;
+    return bonus;
 }
 
-Progress::Plan Progress::plan_experience(const std::string& characterId, std::uint64_t amount, bool applyTuning) {
+} // namespace
+
+ProgressResult Progress::add_experience(const std::string& characterId, std::uint64_t amount, bool applyTuning, bool applyRested) {
     const std::uint64_t effective = (applyTuning && amount > 0 && amount <= kExperienceLimit && m_world.solo_tuning().characterXpMultiplier > 1.0F) ? scale_solo_amount(amount, m_world.solo_tuning().characterXpMultiplier, kExperienceLimit) : amount;
-    return stage(characterId, true, [&](Sheet& sheet, std::uint64_t&) { return experience_into(sheet, effective); });
+    const bool rested = applyRested && m_world.solo_tuning().restedXpEnabled;
+    std::uint64_t bonus = 0;
+    const std::string what = "gain of " + std::to_string(effective) + " experience";
+    const ProgressResult result = change(characterId, what.c_str(), true, [&](Sheet& sheet, std::uint64_t&) {
+        // An amount that add_experience refuses (0 or above the limit) stays refused: no rested bonus, no clamping.
+        if (effective == 0 || effective > kExperienceLimit) {
+            return experience_into(sheet, effective);
+        }
+        bonus = rested ? take_rested_bonus(sheet.progression, effective) : 0;
+        return experience_into(sheet, std::min<std::uint64_t>(effective + bonus, kExperienceLimit));
+    });
+    if (result.ok() && bonus > 0) {
+        log::write("progress: character %s got %llu rested bonus experience with the gain of %llu", characterId.c_str(),
+                   static_cast<unsigned long long>(bonus), static_cast<unsigned long long>(effective));
+    }
+    return result;
+}
+
+Progress::Plan Progress::plan_experience(const std::string& characterId, std::uint64_t amount, bool applyTuning, bool applyRested) {
+    const std::uint64_t effective = (applyTuning && amount > 0 && amount <= kExperienceLimit && m_world.solo_tuning().characterXpMultiplier > 1.0F) ? scale_solo_amount(amount, m_world.solo_tuning().characterXpMultiplier, kExperienceLimit) : amount;
+    const bool rested = applyRested && m_world.solo_tuning().restedXpEnabled;
+    return stage(characterId, true, [&](Sheet& sheet, std::uint64_t&) {
+        if (effective == 0 || effective > kExperienceLimit) {
+            return experience_into(sheet, effective);
+        }
+        const std::uint64_t bonus = rested ? take_rested_bonus(sheet.progression, effective) : 0;
+        return experience_into(sheet, std::min<std::uint64_t>(effective + bonus, kExperienceLimit));
+    });
+}
+
+std::uint64_t Progress::level_experience(std::uint32_t level) const {
+    if (tables() == nullptr) {
+        return 0;
+    }
+    level = std::max(level, 1U);
+    const std::uint32_t cap = tables()->level_cap();
+    if (level >= cap) {
+        level = cap > 1 ? cap - 1 : 1;
+    }
+    const gamedata::LevelRow* start = tables()->level(level);
+    const gamedata::LevelRow* next = tables()->level(level + 1);
+    if (start == nullptr || next == nullptr || next->experience <= start->experience) {
+        return 0;
+    }
+    return next->experience - start->experience;
+}
+
+std::uint64_t Progress::rested_experience(const std::string& characterId) {
+    if (const Entity* entity = m_world.find_character(characterId)) {
+        return entity->progression.restedExperience;
+    }
+    return m_store.rested(characterId).restedXp;
+}
+
+bool Progress::set_rested_experience(const std::string& characterId, std::uint64_t restedXp) {
+    restedXp = std::min<std::uint64_t>(restedXp, 0xFFFFFFFFULL);
+    if (!m_store.find_character(characterId)) {
+        return false;
+    }
+    if (!m_store.set_rested_xp(characterId, restedXp)) {
+        return false;
+    }
+    if (Entity* entity = m_world.find_character(characterId)) {
+        if (entity->progression.restedExperience != restedXp) {
+            entity->progression.restedExperience = restedXp;
+            m_world.touch(entity->id, ComponentKey::progression);
+        }
+    }
+    return true;
+}
+
+void Progress::accrue_rested_on_entry(Entity& entity) {
+    const state::RestedRow row = m_store.rested(entity.characterId);
+    entity.progression.restedExperience = row.restedXp;
+    if (row.lastLogoutAt <= 0) {
+        return;
+    }
+    const std::int64_t now = static_cast<std::int64_t>(m_world.clock().wall_time_ns(m_world.clock().now()) / 1000000000ULL);
+    const std::int64_t elapsed = now - row.lastLogoutAt;
+    constexpr std::int64_t kGraceSeconds = 8 * 3600;
+    std::uint64_t pool = row.restedXp;
+    const SoloTuning& tuning = m_world.solo_tuning();
+    if (tuning.restedXpEnabled && row.lastLogoutInSanctuary && elapsed > kGraceSeconds) {
+        const std::uint64_t levelXp = level_experience(entity.progression.level);
+        const std::uint64_t cap = levelXp * 3 / 2;
+        // 1% of the experience of the level for each hour past the grace (fractional hours count).
+        const double hours = static_cast<double>(elapsed - kGraceSeconds) / 3600.0;
+        const double gained = std::floor(hours * 0.01 * static_cast<double>(levelXp) * static_cast<double>(tuning.restedXpAccrualMultiplier));
+        if (gained > 0.0 && pool < cap) {
+            pool = std::min<std::uint64_t>(cap, pool + static_cast<std::uint64_t>(gained));
+        }
+    }
+    // The logout is consumed: the next accrual needs a new logout.
+    if (pool != row.restedXp) {
+        if (!m_store.set_rested_xp(entity.characterId, pool)) {
+            return;
+        }
+        log::write("progress: character %s was offline %lld s after a logout in a settlement: rested experience %llu -> %llu",
+                   entity.characterId.c_str(), static_cast<long long>(elapsed), static_cast<unsigned long long>(row.restedXp),
+                   static_cast<unsigned long long>(pool));
+    }
+    (void)m_store.set_logout_state(entity.characterId, 0, false);
+    entity.progression.restedExperience = pool;
 }
 
 ProgressResult Progress::set_attribute(const std::string& characterId, unsigned type, std::uint32_t value) {

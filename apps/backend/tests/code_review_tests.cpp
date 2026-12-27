@@ -109,7 +109,7 @@ void cr1_dynamic_rep_address(const Options&) {
         "",
         appearance,
         world,
-        {"198.51.100.30", "203.0.113.96", "server.example.ts.net"},
+        {"198.51.100.30", "203.0.113.96", "server.example.net"},
     };
     server::http::Router router;
     server::http::register_gateway_routes(router, services);
@@ -140,9 +140,9 @@ void cr1_dynamic_rep_address(const Options&) {
           "CR1: LAN Host 198.51.100.30:32200 returns 198.51.100.30:32210");
     check(call_queue_login("203.0.113.96:32200") == "203.0.113.96:32210",
           "CR1: Tailscale IP Host 203.0.113.96:32200 returns 203.0.113.96:32210");
-    check(call_queue_login("server.example.ts.net:32200") == "server.example.ts.net:32210",
-          "CR1: Tailscale MagicDNS Host returns server.example.ts.net:32210");
-    check(call_queue_login("SERVER.EXAMPLE.TS.NET:32200") == "server.example.ts.net:32210",
+    check(call_queue_login("server.example.net:32200") == "server.example.net:32210",
+          "CR1: Tailscale MagicDNS Host returns server.example.net:32210");
+    check(call_queue_login("SERVER.EXAMPLE.NET:32200") == "server.example.net:32210",
           "CR1: case-insensitive DNS Host matches SAN");
     check(call_queue_login("evil.example.com:32200") == "198.51.100.30:32210",
           "CR1: untrusted Host falls back to services.repAddress");

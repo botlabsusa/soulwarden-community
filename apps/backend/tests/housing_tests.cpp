@@ -7,6 +7,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -20,6 +21,7 @@
 #include "gamedata/housing_data.h"
 #include "gamedata/appearance_tables.h"
 #include "gamedata/item_catalog.h"
+#include "gamedata/progression_tables.h"
 #include "server/hub/wire.h"
 #include "server/rep/housing_messages.h"
 #include "state/store.h"
@@ -28,6 +30,7 @@
 #include "support/test_players.h"
 #include "world/housing.h"
 #include "world/inventory.h"
+#include "world/skills.h"
 #include "world/solo_tuning.h"
 #include "world/statuses.h"
 #include "world/world.h"
@@ -192,6 +195,7 @@ struct HousingFixture {
     gamedata::ItemCatalog catalog;
     gamedata::AppearanceTables appearance;
     gamedata::HousingData housingData;
+    gamedata::ProgressionTables progression;
     HousingTestClock clock;
     HousingNoopSink sink;
     world::SessionId nextSession{1};
@@ -207,6 +211,11 @@ struct HousingFixture {
         out.close();
 
         check(housingData.load(dataPath.string()), "sample housing-data.json loads cleanly");
+        // Phase 5E: the recall cooldown reset spends Azoth through the skills system, which needs the progression tables.
+        const std::filesystem::path progressionPath =
+            std::filesystem::path(std::getenv("HOME") ? std::getenv("HOME") : ".")
+            / ".local/share/soulwarden/gamedata/progression-tables.json";
+        (void)progression.load(progressionPath.string());
         check(store.open(dbPath.string()), "housing fixture sqlite store opens at schema v23");
 
         std::vector<gamedata::ItemDefinition> items;
@@ -223,6 +232,7 @@ struct HousingFixture {
         world::WorldOptions opts;
         opts.itemCatalog = &catalog;
         opts.housingData = &housingData;
+        opts.progressionTables = &progression;
         catalog.set(std::move(items));
         world = std::make_unique<world::World>(clock, store, appearance, opts);
     }
@@ -316,15 +326,17 @@ void test_housing_recall_and_cooldown(const Options& options) {
     // Enabling Phase 2 freeFastTravelAndRespec bypasses cooldown and allows free solo recall.
     world::SoloTuning tuning = fx.world->solo_tuning();
     tuning.freeFastTravelAndRespec = true;
-    fx.world->set_solo_tuning(tuning);
+    (void)fx.world->set_solo_tuning(tuning);
     const auto r3 = fx.world->housing().recall_to_house(ch, b1.house.houseId);
     check(r3.ok() && r3.freeSoloRecall && r3.cooldownUntilNs == 0,
           "freeFastTravelAndRespec grants free instant Recall to House with zero cooldown");
 
     // Disabling freeFastTravelAndRespec and testing explicit reset_recall_cooldown.
     tuning.freeFastTravelAndRespec = false;
-    fx.world->set_solo_tuning(tuning);
+    (void)fx.world->set_solo_tuning(tuning);
     check(fx.world->housing().recall_to_house(ch, b1.house.houseId).ok(), "recall sets cooldown again");
+    // Phase 5E: a reset of an active cooldown costs 10 to 50 Azoth, so the character needs Azoth.
+    check(fx.world->skills().set_balance(kHouseCharA, world::kAzothCurrency, 100, 2500).ok(), "grant 100 Azoth for the reset");
     check(fx.world->housing().reset_recall_cooldown(ch, b1.house.houseId) == world::HousingError::none,
           "reset_recall_cooldown clears cooldown");
     check(fx.world->housing().recall_to_house(ch, b1.house.houseId).ok(), "recall succeeds immediately after reset");

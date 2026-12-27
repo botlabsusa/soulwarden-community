@@ -116,6 +116,10 @@ public partial class MainWindow
             TaxSlider.Value = Math.Clamp(t.TradingPostTax, 0, 0.25);
             ListingSlider.Value = Math.Clamp(t.TradingPostListingFee, 0, 0.25);
             BuybackCheck.IsChecked = t.SoloMarketAutoBuyback;
+            FtuePrologueCheck.IsChecked = t.FtuePrologue;
+            BeachBaselineCheck.IsChecked = t.BeachArrivalBaseline;
+            RestedXpCheck.IsChecked = t.RestedXpEnabled;
+            PopulatePhase56(t);
             UpdateValueLabels();
             SelectPresetRadio(t.Classify(_presets));
         }
@@ -140,7 +144,11 @@ public partial class MainWindow
             TradingPostTax = TaxSlider.Value,
             TradingPostListingFee = ListingSlider.Value,
             SoloMarketAutoBuyback = BuybackCheck.IsChecked == true,
+            FtuePrologue = FtuePrologueCheck.IsChecked == true,
+            BeachArrivalBaseline = BeachBaselineCheck.IsChecked == true,
+            RestedXpEnabled = RestedXpCheck.IsChecked == true,
         };
+        ReadPhase56Ui(t);
         t.Preset = t.Classify(_presets);
         return t;
     }

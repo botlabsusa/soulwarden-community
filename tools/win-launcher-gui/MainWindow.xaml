@@ -3,6 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Soulwarden Launcher"
         Width="860" Height="830" MinWidth="720" MinHeight="600"
+        WindowState="Maximized"
         WindowStartupLocation="CenterScreen"
         Background="#0F141B" Foreground="#E6E1D6"
         FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="14"
@@ -676,16 +677,20 @@
             <ColumnDefinition Width="*"/>
             <ColumnDefinition Width="Auto"/>
           </Grid.ColumnDefinitions>
-          <Border Width="52" Height="52" CornerRadius="12" Background="#1B2230" BorderBrush="#3A3222" BorderThickness="1" VerticalAlignment="Center">
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+          </Grid.RowDefinitions>
+          <Border Grid.RowSpan="2" Width="52" Height="52" CornerRadius="12" Background="#1B2230" BorderBrush="#3A3222" BorderThickness="1" VerticalAlignment="Center">
             <TextBlock Text="S" FontFamily="Georgia, Segoe UI" FontSize="30" FontWeight="Bold" Foreground="#D4A44C"
                        HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-3,0,0"/>
           </Border>
-          <StackPanel Grid.Column="1" Margin="16,0,0,0" VerticalAlignment="Center">
-            <TextBlock Text="SOULWARDEN" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="30" FontWeight="SemiBold"
-                       Foreground="#F1E9D8"/>
-            <TextBlock Text="Solo-Offline New World Launcher · Build 22469132" Foreground="#8D98A8" FontSize="13" Margin="1,1,0,0"/>
-          </StackPanel>
-          <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+          <!-- Title and badges share row 0; the subtitle spans row 1 under both so it never runs into the ADMIN LAUNCHER badge at narrow widths (e.g. 720 px). -->
+          <TextBlock Grid.Column="1" Grid.Row="0" Text="SOULWARDEN" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="30" FontWeight="SemiBold"
+                     Foreground="#F1E9D8" Margin="16,0,12,0" VerticalAlignment="Center"/>
+          <TextBlock Grid.Column="1" Grid.Row="1" Grid.ColumnSpan="2" Text="Solo-Offline New World Launcher · Build 22469132" Foreground="#8D98A8" FontSize="13"
+                     Margin="17,1,0,0" TextWrapping="Wrap"/>
+          <StackPanel Grid.Column="2" Grid.Row="0" Orientation="Horizontal" VerticalAlignment="Center">
             <Border x:Name="RoleBadge" CornerRadius="14" Background="#2A2416" BorderBrush="#8A6E33" BorderThickness="1" Padding="11,6" Margin="0,0,8,0"
                     ToolTip="Admin panels are available because an AdminToken is configured.">
               <TextBlock x:Name="RoleBadgeText" Text="ADMIN LAUNCHER" Foreground="#F1D38E" FontSize="11" FontWeight="Bold" VerticalAlignment="Center"/>
@@ -789,12 +794,14 @@
           </Expander.Header>
           <StackPanel>
             <DockPanel Margin="0,0,0,12">
-              <StackPanel Orientation="Horizontal">
+              <WrapPanel>
                 <RadioButton x:Name="TabTuning" Style="{StaticResource Pill}" GroupName="adminTab" Content="Solo Tuning &amp; Economy" IsChecked="True" Checked="AdminTab_Checked"/>
                 <RadioButton x:Name="TabBackups" Style="{StaticResource Pill}" GroupName="adminTab" Content="Backups &amp; Snapshots" Checked="AdminTab_Checked"/>
                 <RadioButton x:Name="TabWorld" Style="{StaticResource Pill}" GroupName="adminTab" Content="World &amp; Systems" Checked="AdminTab_Checked"/>
-                <RadioButton x:Name="TabGuests" Style="{StaticResource Pill}" GroupName="adminTab" Content="Guest Accounts" Checked="AdminTab_Checked" Margin="0"/>
-              </StackPanel>
+                <RadioButton x:Name="TabGuests" Style="{StaticResource Pill}" GroupName="adminTab" Content="Guest Accounts" Checked="AdminTab_Checked"/>
+                <RadioButton x:Name="TabEndgame" Style="{StaticResource Pill}" GroupName="adminTab" Content="Phase 5 &amp; 6" Checked="AdminTab_Checked" Margin="0"
+                             ToolTip="Mounts &amp; Riding · Salvage &amp; Repair · Shrine &amp; Travel Network · Mutated Expeditions"/>
+              </WrapPanel>
             </DockPanel>
             <Border x:Name="GuestBanner" Visibility="Collapsed" Background="#232B38" BorderBrush="#3A4758" BorderThickness="1" CornerRadius="8" Padding="12,8" Margin="0,0,0,12">
               <TextBlock x:Name="GuestBannerText" Text="AdminToken not configured (Guest mode)" Foreground="#C9D0DA" FontSize="13" TextWrapping="Wrap"/>
@@ -936,7 +943,42 @@
               </StackPanel>
             </Grid>
 
-            <Border Height="1" Background="#263140" Margin="0,8,0,12"/>
+            <Border Height="1" Background="#263140" Margin="0,10,0,12"/>
+            <TextBlock Text="AETERNUM PARITY &amp; NEW-CHARACTER TOGGLES" Foreground="#8D98A8" FontSize="11" FontWeight="SemiBold" Margin="0,0,0,4"/>
+            <TextBlock Text="Independent of the preset. Saved together with the rest of Solo Tuning via Apply to Server (or when you press Play)."
+                       Foreground="#6F7B8B" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,10"/>
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="18"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="18"/>
+                <ColumnDefinition Width="*"/>
+              </Grid.ColumnDefinitions>
+              <CheckBox x:Name="FtuePrologueCheck" Grid.Column="0" Click="Cosmetics_Click" VerticalAlignment="Top"
+                        ToolTip="Off (default): new characters start on the Windsward beach. On: a brand-new character that does not tick Skip Tutorial starts in the Burning Ship prologue (ftue_v2) and is handed off to the beach after Captain Thorpe. Experimental: needs a live-client check.">
+                <StackPanel>
+                  <TextBlock Text="Playable FTUE Prologue (Experimental)" TextWrapping="Wrap" FontSize="13" FontWeight="SemiBold"/>
+                  <TextBlock Text="New characters start on Burning Ship (ftue_v2) instead of Windsward beach" Foreground="#6F7B8B" FontSize="11" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                </StackPanel>
+              </CheckBox>
+              <CheckBox x:Name="BeachBaselineCheck" Grid.Column="2" Click="Cosmetics_Click" VerticalAlignment="Top" IsChecked="True"
+                        ToolTip="On (default): a new character that skips the FTUE arrives on the beach with +950 XP, 1.50 Coins, 3x Weak Health Potion and starter weapon mastery (primary level 3, secondary level 2), matching live pacing.">
+                <StackPanel>
+                  <TextBlock Text="Beach Arrival Starter Baseline" TextWrapping="Wrap" FontSize="13" FontWeight="SemiBold"/>
+                  <TextBlock Text="Skip-FTUE characters start with +950 XP, 1.50 Coins, 3x Potions &amp; starter mastery" Foreground="#6F7B8B" FontSize="11" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                </StackPanel>
+              </CheckBox>
+              <CheckBox x:Name="RestedXpCheck" Grid.Column="4" Click="Cosmetics_Click" VerticalAlignment="Top" IsChecked="True"
+                        ToolTip="On (default): logging out in a settlement and staying offline for more than 8 hours builds a Rested XP pool; later character XP gains earn an equal bonus until the pool is used up.">
+                <StackPanel>
+                  <TextBlock Text="Sanctuary Rested XP Pool" TextWrapping="Wrap" FontSize="13" FontWeight="SemiBold"/>
+                  <TextBlock Text="Accrue offline Rested XP in settlements (2x character XP drain)" Foreground="#6F7B8B" FontSize="11" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                </StackPanel>
+              </CheckBox>
+            </Grid>
+
+            <Border Height="1" Background="#263140" Margin="0,12,0,12"/>
             <DockPanel>
               <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                 <Button x:Name="TuningReloadButton" Style="{StaticResource GhostButton}" Content="Reload from Server" FontSize="12" Height="32"
@@ -984,6 +1026,138 @@
               <StackPanel>
                 <TextBlock Text="Solo Market Auto-Buyback" FontSize="13" FontWeight="SemiBold"/>
                 <TextBlock Text="Simulated buyers fill your open sell orders. Follows the preset; editing it switches to Custom." Foreground="#6F7B8B" FontSize="11" TextWrapping="Wrap" Margin="0,2,0,0"/>
+              </StackPanel>
+            </CheckBox>
+
+            <Border Height="1" Background="#263140" Margin="0,12,0,12"/>
+            <DockPanel Margin="0,0,0,8">
+              <TextBlock Text="SOLO / CO-OP SCALING PRESETS · EXPEDITIONS" Foreground="#8D98A8" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,12,0"/>
+              <WrapPanel>
+                <RadioButton x:Name="ScaleSolo" Style="{StaticResource Pill}" GroupName="scalingPreset" Content="Solo (1p)" Tag="solo" Checked="ScalingPreset_Checked" Margin="0,0,6,4"
+                             ToolTip="Expedition enemies: HP 0.30x · damage 0.70x"/>
+                <RadioButton x:Name="ScaleDuo" Style="{StaticResource Pill}" GroupName="scalingPreset" Content="Duo (2p)" Tag="duo" Checked="ScalingPreset_Checked" Margin="0,0,6,4"
+                             ToolTip="Expedition enemies: HP 0.50x · damage 0.80x"/>
+                <RadioButton x:Name="ScaleTrio" Style="{StaticResource Pill}" GroupName="scalingPreset" Content="Trio (3p)" Tag="trio" Checked="ScalingPreset_Checked" Margin="0,0,6,4"
+                             ToolTip="Expedition enemies: HP 0.70x · damage 0.90x"/>
+                <RadioButton x:Name="ScaleFull" Style="{StaticResource Pill}" GroupName="scalingPreset" Content="Full Group (5p)" Tag="full_group" IsChecked="True" Checked="ScalingPreset_Checked" Margin="0,0,6,4"
+                             ToolTip="Expedition enemies: HP 1.00x · damage 1.00x (vanilla group scaling)"/>
+                <RadioButton x:Name="ScaleCustom" Style="{StaticResource Pill}" GroupName="scalingPreset" Content="Custom" Tag="custom" Checked="ScalingPreset_Checked" Margin="0,0,0,4"/>
+              </WrapPanel>
+            </DockPanel>
+            <TextBlock Text="Scales creatures spawned inside expedition instances, on top of the elite/boss and mutation tier multipliers. Independent of the economy preset above; saved with Apply to Server."
+                       Foreground="#6F7B8B" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,8"/>
+            <Grid Margin="0,0,0,6" ToolTip="Server range 0.15x – 2.0x. Solo 0.30x · Duo 0.50x · Trio 0.70x · Full Group 1.00x.">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="190"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="8"/>
+                <ColumnDefinition Width="74"/>
+              </Grid.ColumnDefinitions>
+              <TextBlock Text="Expedition Enemy HP" Foreground="#C9D0DA" FontSize="13" VerticalAlignment="Center" TextWrapping="Wrap"/>
+              <Slider x:Name="ExpHpSlider" Grid.Column="1" Style="{StaticResource TuneSlider}" IsSnapToTickEnabled="False" Minimum="0.15" Maximum="2" TickFrequency="0.05" SmallChange="0.05" LargeChange="0.25" Value="1" ValueChanged="Phase56Slider_Changed" Margin="6,0,8,0"/>
+              <TextBox x:Name="ExpHpInput" Grid.Column="3" Height="28" FontSize="13" FontWeight="SemiBold" Foreground="#F1D38E" Padding="6,2" TextAlignment="Center"
+                       LostFocus="Phase56Input_Commit" KeyDown="Phase56Input_KeyDown" Tag="ExpHp" ToolTip="Type a value and press Enter"/>
+            </Grid>
+            <Grid Margin="0,0,0,6" ToolTip="Server range 0.15x – 2.0x. Solo 0.70x · Duo 0.80x · Trio 0.90x · Full Group 1.00x.">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="190"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="8"/>
+                <ColumnDefinition Width="74"/>
+              </Grid.ColumnDefinitions>
+              <TextBlock Text="Expedition Enemy Damage" Foreground="#C9D0DA" FontSize="13" VerticalAlignment="Center" TextWrapping="Wrap"/>
+              <Slider x:Name="ExpDmgSlider" Grid.Column="1" Style="{StaticResource TuneSlider}" IsSnapToTickEnabled="False" Minimum="0.15" Maximum="2" TickFrequency="0.05" SmallChange="0.05" LargeChange="0.25" Value="1" ValueChanged="Phase56Slider_Changed" Margin="6,0,8,0"/>
+              <TextBox x:Name="ExpDmgInput" Grid.Column="3" Height="28" FontSize="13" FontWeight="SemiBold" Foreground="#F1D38E" Padding="6,2" TextAlignment="Center"
+                       LostFocus="Phase56Input_Commit" KeyDown="Phase56Input_KeyDown" Tag="ExpDmg" ToolTip="Type a value and press Enter"/>
+            </Grid>
+            <Grid Margin="0,0,0,6" ToolTip="Share of maximum durability lost by each durable item on a PvE death (0–50%, default 10%). 0 = no loss. No items are dropped on death.">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="190"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="8"/>
+                <ColumnDefinition Width="74"/>
+              </Grid.ColumnDefinitions>
+              <TextBlock Text="Death Durability Loss (%)" Foreground="#C9D0DA" FontSize="13" VerticalAlignment="Center" TextWrapping="Wrap"/>
+              <Slider x:Name="DeathLossSlider" Grid.Column="1" Style="{StaticResource TuneSlider}" IsSnapToTickEnabled="False" Minimum="0" Maximum="50" TickFrequency="1" SmallChange="1" LargeChange="5" Value="10"
+                      ValueChanged="Phase56Slider_Changed" Margin="6,0,8,0"/>
+              <TextBox x:Name="DeathLossInput" Grid.Column="3" Height="28" FontSize="13" FontWeight="SemiBold" Foreground="#F1D38E" Padding="6,2" TextAlignment="Center"
+                       LostFocus="Phase56Input_Commit" KeyDown="Phase56Input_KeyDown" Tag="DeathLoss" ToolTip="Type a value and press Enter"/>
+            </Grid>
+
+            <Border Height="1" Background="#263140" Margin="0,12,0,12"/>
+            <TextBlock Text="FAST-TRAVEL &amp; AZOTH TUNING" Foreground="#8D98A8" FontSize="11" FontWeight="SemiBold" Margin="0,0,0,4"/>
+            <TextBlock Text="Server-side fast travel cost = ceil((base + per 100 m × distance + per 10 load × load) × multiplier). Applies to the Shrine &amp; Travel Network actions on the Phase 5 &amp; 6 tab."
+                       Foreground="#6F7B8B" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,8"/>
+            <Grid Margin="0,0,0,6" ToolTip="fastTravelBaseAzoth: base Azoth cost of a fast travel (0–500, Aeternum default 50).">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="190"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="8"/>
+                <ColumnDefinition Width="74"/>
+              </Grid.ColumnDefinitions>
+              <TextBlock Text="Base Azoth Cost" Foreground="#C9D0DA" FontSize="13" VerticalAlignment="Center" TextWrapping="Wrap"/>
+              <Slider x:Name="FtBaseSlider" Grid.Column="1" Style="{StaticResource TuneSlider}" IsSnapToTickEnabled="False" Minimum="0" Maximum="500" TickFrequency="5" SmallChange="5" LargeChange="25" Value="50"
+                      ValueChanged="Phase56Slider_Changed" Margin="6,0,8,0"/>
+              <TextBox x:Name="FtBaseInput" Grid.Column="3" Height="28" FontSize="13" FontWeight="SemiBold" Foreground="#F1D38E" Padding="6,2" TextAlignment="Center"
+                       LostFocus="Phase56Input_Commit" KeyDown="Phase56Input_KeyDown" Tag="FtBase" ToolTip="Type a value and press Enter"/>
+            </Grid>
+            <Grid Margin="0,0,0,6" ToolTip="fastTravelAzothPer100m: extra Azoth per 100 m of distance (0–50, default 5).">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="190"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="8"/>
+                <ColumnDefinition Width="74"/>
+              </Grid.ColumnDefinitions>
+              <TextBlock Text="Azoth per 100 m" Foreground="#C9D0DA" FontSize="13" VerticalAlignment="Center" TextWrapping="Wrap"/>
+              <Slider x:Name="FtDistSlider" Grid.Column="1" Style="{StaticResource TuneSlider}" IsSnapToTickEnabled="False" Minimum="0" Maximum="50" TickFrequency="0.5" SmallChange="0.5" LargeChange="2.5" Value="5"
+                      ValueChanged="Phase56Slider_Changed" Margin="6,0,8,0"/>
+              <TextBox x:Name="FtDistInput" Grid.Column="3" Height="28" FontSize="13" FontWeight="SemiBold" Foreground="#F1D38E" Padding="6,2" TextAlignment="Center"
+                       LostFocus="Phase56Input_Commit" KeyDown="Phase56Input_KeyDown" Tag="FtDist" ToolTip="Type a value and press Enter"/>
+            </Grid>
+            <Grid Margin="0,0,0,6" ToolTip="fastTravelAzothPer10Load: extra Azoth per 10 encumbrance load (0–50, default 4).">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="190"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="8"/>
+                <ColumnDefinition Width="74"/>
+              </Grid.ColumnDefinitions>
+              <TextBlock Text="Azoth per 10 Load" Foreground="#C9D0DA" FontSize="13" VerticalAlignment="Center" TextWrapping="Wrap"/>
+              <Slider x:Name="FtLoadSlider" Grid.Column="1" Style="{StaticResource TuneSlider}" IsSnapToTickEnabled="False" Minimum="0" Maximum="50" TickFrequency="0.5" SmallChange="0.5" LargeChange="2.5" Value="4"
+                      ValueChanged="Phase56Slider_Changed" Margin="6,0,8,0"/>
+              <TextBox x:Name="FtLoadInput" Grid.Column="3" Height="28" FontSize="13" FontWeight="SemiBold" Foreground="#F1D38E" Padding="6,2" TextAlignment="Center"
+                       LostFocus="Phase56Input_Commit" KeyDown="Phase56Input_KeyDown" Tag="FtLoad" ToolTip="Type a value and press Enter"/>
+            </Grid>
+            <Grid Margin="0,0,0,6" ToolTip="fastTravelCostMultiplier: scales the whole fast-travel cost (0–5, default 1). 0 makes travel free.">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="190"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="8"/>
+                <ColumnDefinition Width="74"/>
+              </Grid.ColumnDefinitions>
+              <TextBlock Text="Cost Multiplier" Foreground="#C9D0DA" FontSize="13" VerticalAlignment="Center" TextWrapping="Wrap"/>
+              <Slider x:Name="FtMultSlider" Grid.Column="1" Style="{StaticResource TuneSlider}" IsSnapToTickEnabled="False" Minimum="0" Maximum="5" TickFrequency="0.05" SmallChange="0.05" LargeChange="0.25" Value="1"
+                      ValueChanged="Phase56Slider_Changed" Margin="6,0,8,0"/>
+              <TextBox x:Name="FtMultInput" Grid.Column="3" Height="28" FontSize="13" FontWeight="SemiBold" Foreground="#F1D38E" Padding="6,2" TextAlignment="Center"
+                       LostFocus="Phase56Input_Commit" KeyDown="Phase56Input_KeyDown" Tag="FtMult" ToolTip="Type a value and press Enter"/>
+            </Grid>
+            <Grid Margin="0,0,0,6" ToolTip="shrineDiscoveryRadius: meters around a shrine or inn that discovers it, and around a shrine that counts as a fast-travel origin (5–150, default 30).">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="190"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="8"/>
+                <ColumnDefinition Width="74"/>
+              </Grid.ColumnDefinitions>
+              <TextBlock Text="Shrine Discovery Radius (m)" Foreground="#C9D0DA" FontSize="13" VerticalAlignment="Center" TextWrapping="Wrap"/>
+              <Slider x:Name="ShrineRadiusSlider" Grid.Column="1" Style="{StaticResource TuneSlider}" IsSnapToTickEnabled="False" Minimum="5" Maximum="150" TickFrequency="1" SmallChange="1" LargeChange="5" Value="30"
+                      ValueChanged="Phase56Slider_Changed" Margin="6,0,8,0"/>
+              <TextBox x:Name="ShrineRadiusInput" Grid.Column="3" Height="28" FontSize="13" FontWeight="SemiBold" Foreground="#F1D38E" Padding="6,2" TextAlignment="Center"
+                       LostFocus="Phase56Input_Commit" KeyDown="Phase56Input_KeyDown" Tag="ShrineRadius" ToolTip="Type a value and press Enter"/>
+            </Grid>
+            <CheckBox x:Name="RequireDiscoveredCheck" Click="Phase56Check_Click" Margin="0,4,0,2" IsChecked="True"
+                      ToolTip="requireDiscoveredDestination: on (default) a fast-travel destination must already be discovered by the character.">
+              <StackPanel>
+                <TextBlock Text="Require Discovered Destination" FontSize="13" FontWeight="SemiBold"/>
+                <TextBlock Text="Fast travel only to shrines and inns the character has discovered" Foreground="#6F7B8B" FontSize="11" TextWrapping="Wrap" Margin="0,2,0,0"/>
               </StackPanel>
             </CheckBox>
             </StackPanel>
@@ -1228,6 +1402,387 @@
                 <Button x:Name="GuestResetButton" Grid.Column="6" Style="{StaticResource GhostButton}" Content="Reset Password" FontSize="12" Height="34" Click="GuestReset_Click" IsEnabled="False"/>
                 <Button x:Name="GuestDeleteButton" Grid.Column="8" Style="{StaticResource GhostButton}" Content="Delete" FontSize="12" Height="34" Click="GuestDelete_Click" IsEnabled="False"/>
               </Grid>
+            </StackPanel>
+
+            <StackPanel x:Name="EndgamePanel" Visibility="Collapsed">
+              <DockPanel Margin="0,0,0,10">
+                <Button x:Name="EndgameRefreshButton" DockPanel.Dock="Right" Style="{StaticResource GhostButton}" Content="Refresh All" FontSize="12" Height="32" Click="EndgameRefresh_Click"/>
+                <TextBlock Text="CHARACTER" Foreground="#8D98A8" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                <ComboBox x:Name="EndgameCharacterCombo" Style="{StaticResource DarkCombo}" Width="320" HorizontalAlignment="Left" SelectionChanged="EndgameCharacter_Changed"
+                          ToolTip="Characters of the admin account (/admin/v1/state). Mounts, Salvage &amp; Repair and Travel Network act on this character."/>
+              </DockPanel>
+              <TextBlock Text="Phase 5 mounts, salvage &amp; repair, shrine travel, and Phase 6 mutated expeditions. Scaling presets and fast-travel Azoth tuning are on the Solo Tuning &amp; Economy tab."
+                         Foreground="#6F7B8B" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,10"/>
+              <Border Background="#11171F" BorderBrush="#2E3A4A" BorderThickness="1" CornerRadius="8" Padding="14,12" Margin="0,0,0,10">
+                <StackPanel>
+                  <DockPanel Margin="0,0,0,8">
+                    <Border DockPanel.Dock="Right" CornerRadius="9" Background="#232B38" Padding="8,2" VerticalAlignment="Center">
+                      <TextBlock Text="/admin/v1/mounts" Foreground="#8D98A8" FontSize="10" FontFamily="Consolas"/>
+                    </Border>
+                    <TextBlock Text="MOUNTS &amp; RIDING" Foreground="#D4A44C" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                  </DockPanel>
+                  <UniformGrid Columns="4" Margin="0,0,0,10">
+                    <Border Grid.Column="0" Background="#171E28" BorderBrush="#263140" BorderThickness="1" CornerRadius="6" Padding="10,6" Margin="0,0,6,0">
+                      <StackPanel>
+                        <TextBlock Text="RIDING LEVEL" Foreground="#6F7B8B" FontSize="10" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="MountRiding" Text="—" Foreground="#F1D38E" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                      </StackPanel>
+                    </Border>
+                    <Border Grid.Column="2" Background="#171E28" BorderBrush="#263140" BorderThickness="1" CornerRadius="6" Padding="10,6" Margin="0,0,6,0">
+                      <StackPanel>
+                        <TextBlock Text="RIDING XP" Foreground="#6F7B8B" FontSize="10" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="MountXp" Text="—" Foreground="#F1D38E" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                      </StackPanel>
+                    </Border>
+                    <Border Grid.Column="4" Background="#171E28" BorderBrush="#263140" BorderThickness="1" CornerRadius="6" Padding="10,6" Margin="0,0,6,0">
+                      <StackPanel>
+                        <TextBlock Text="MOUNT STATE" Foreground="#6F7B8B" FontSize="10" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="MountState" Text="—" Foreground="#F1D38E" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                      </StackPanel>
+                    </Border>
+                    <Border Grid.Column="6" Background="#171E28" BorderBrush="#263140" BorderThickness="1" CornerRadius="6" Padding="10,6" Margin="0,0,0,0">
+                      <StackPanel>
+                        <TextBlock Text="FEEDS TODAY" Foreground="#6F7B8B" FontSize="10" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="MountFeeds" Text="—" Foreground="#F1D38E" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                      </StackPanel>
+                    </Border>
+                  </UniformGrid>
+                  <TextBlock Text="UNLOCKED MOUNTS" Foreground="#8D98A8" FontSize="10" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                  <Border Background="#171E28" BorderBrush="#263140" BorderThickness="1" CornerRadius="6" Padding="8,4" Margin="0,0,0,10" MinHeight="30">
+                    <StackPanel>
+                      <ItemsControl x:Name="MountList">
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate>
+                            <DockPanel Margin="2,2">
+                              <TextBlock DockPanel.Dock="Right" Text="{Binding Detail}" Foreground="#8D98A8" FontSize="12"/>
+                              <TextBlock Text="{Binding Title}" Foreground="#E6E1D6" FontSize="12" TextTrimming="CharacterEllipsis"/>
+                            </DockPanel>
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                      <TextBlock x:Name="MountEmpty" Text="Load a character to see its mounts." Foreground="#6F7B8B" FontSize="12" Margin="2,2"/>
+                    </StackPanel>
+                  </Border>
+                  <WrapPanel>
+                    <Button x:Name="MountLoadButton" Style="{StaticResource GhostButton}" Content="Load Mount State" FontSize="12" Height="32" Margin="0,0,6,6" Click="MountLoad_Click"/>
+                    <Button x:Name="MountMoonshadowButton" Style="{StaticResource GhostButton}" Content="Unlock Moonshadow" FontSize="12" Height="32" Margin="0,0,6,6" Click="MountMoonshadow_Click" ToolTip="POST action unlock · Mount_Horse_Moonshadow"/>
+                    <Button x:Name="MountBloodfeastButton" Style="{StaticResource GhostButton}" Content="Unlock Bloodfeast" FontSize="12" Height="32" Margin="0,0,6,6" Click="MountBloodfeast_Click" ToolTip="POST action unlock · Mount_DireWolf_Bloodfeast"/>
+                    <Button x:Name="MountYaeHuaButton" Style="{StaticResource GhostButton}" Content="Unlock Yae Hua" FontSize="12" Height="32" Margin="0,0,6,6" Click="MountYaeHua_Click" ToolTip="POST action unlock · Mount_Lion_YaeHua"/>
+                  </WrapPanel>
+                  <WrapPanel>
+                    <Button x:Name="MountSummonButton" Style="{StaticResource GhostButton}" Content="Summon / Ride" FontSize="12" Height="32" Margin="0,0,6,6" Click="MountSummon_Click" ToolTip="POST action summon"/>
+                    <Button x:Name="MountSprintButton" Style="{StaticResource GhostButton}" Content="Sprint" FontSize="12" Height="32" Margin="0,0,6,6" Click="MountSprint_Click" ToolTip="POST action sprint"/>
+                    <Button x:Name="MountDismountButton" Style="{StaticResource GhostButton}" Content="Dismount" FontSize="12" Height="32" Margin="0,0,6,6" Click="MountDismount_Click" ToolTip="POST action dismount"/>
+                  </WrapPanel>
+                  <Grid Margin="0,2,0,0">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="Auto"/>
+                      <ColumnDefinition Width="8"/>
+                      <ColumnDefinition Width="220"/>
+                      <ColumnDefinition Width="8"/>
+                      <ColumnDefinition Width="Auto"/>
+                      <ColumnDefinition Width="20"/>
+                      <ColumnDefinition Width="*"/>
+                      <ColumnDefinition Width="8"/>
+                      <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="Feed Vittles" Foreground="#C9D0DA" FontSize="12" VerticalAlignment="Center"/>
+                    <ComboBox x:Name="MountFeedTier" Grid.Column="2" Style="{StaticResource DarkCombo}" SelectedIndex="0"
+                              ToolTip="Feeding grants Riding XP: T1 1,250 · T2 2,500 · T3 Hardy 8,000 (Riding 75+) · T4 Luxury 28,000 (Riding 150+). Daily feed cap applies.">
+                      <ComboBoxItem Content="T1 Vittles · +1,250 Riding XP"/>
+                      <ComboBoxItem Content="T2 Vittles · +2,500 Riding XP"/>
+                      <ComboBoxItem Content="T3 Hardy · +8,000 Riding XP"/>
+                      <ComboBoxItem Content="T4 Luxury · +28,000 Riding XP"/>
+                    </ComboBox>
+                    <Button x:Name="MountFeedButton" Grid.Column="4" Style="{StaticResource GhostButton}" Content="Feed" FontSize="12" Height="32" Click="MountFeed_Click" ToolTip="POST action feed with tier 1–4"/>
+                    <ComboBox x:Name="MountSelectCombo" Grid.Column="6" Style="{StaticResource DarkCombo}" ToolTip="Unlocked mounts of the loaded character"/>
+                    <Button x:Name="MountSelectButton" Grid.Column="8" Style="{StaticResource GhostButton}" Content="Select Mount" FontSize="12" Height="32" Click="MountSelect_Click" ToolTip="POST action select"/>
+                  </Grid>
+                  <TextBlock Text="Riding level and XP are read from the server. The admin route has no direct set-level action, so Riding XP is granted by feeding vittles."
+                             Foreground="#6F7B8B" FontSize="11" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                  <DockPanel Margin="0,10,0,0">
+                    <Ellipse x:Name="MountDot" Width="8" Height="8" Fill="#5F6B7A" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="MountStatus" Text="Not loaded yet." Foreground="#8D98A8" FontSize="12" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                  </DockPanel>
+                </StackPanel>
+              </Border>
+              <Border Background="#11171F" BorderBrush="#2E3A4A" BorderThickness="1" CornerRadius="8" Padding="14,12" Margin="0,0,0,10">
+                <StackPanel>
+                  <DockPanel Margin="0,0,0,8">
+                    <Border DockPanel.Dock="Right" CornerRadius="9" Background="#232B38" Padding="8,2" VerticalAlignment="Center">
+                      <TextBlock Text="/admin/v1/salvage-repair" Foreground="#8D98A8" FontSize="10" FontFamily="Consolas"/>
+                    </Border>
+                    <TextBlock Text="SALVAGE &amp; REPAIR" Foreground="#D4A44C" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                  </DockPanel>
+                  <UniformGrid Columns="4" Margin="0,0,0,10">
+                    <Border Grid.Column="0" Background="#171E28" BorderBrush="#263140" BorderThickness="1" CornerRadius="6" Padding="10,6" Margin="0,0,6,0">
+                      <StackPanel>
+                        <TextBlock Text="REPAIR PARTS" Foreground="#6F7B8B" FontSize="10" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="SalvageParts" Text="—" Foreground="#F1D38E" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                      </StackPanel>
+                    </Border>
+                    <Border Grid.Column="2" Background="#171E28" BorderBrush="#263140" BorderThickness="1" CornerRadius="6" Padding="10,6" Margin="0,0,6,0">
+                      <StackPanel>
+                        <TextBlock Text="COIN" Foreground="#6F7B8B" FontSize="10" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="SalvageCoin" Text="—" Foreground="#F1D38E" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                      </StackPanel>
+                    </Border>
+                    <Border Grid.Column="4" Background="#171E28" BorderBrush="#263140" BorderThickness="1" CornerRadius="6" Padding="10,6" Margin="0,0,6,0">
+                      <StackPanel>
+                        <TextBlock Text="DAMAGED GEAR" Foreground="#6F7B8B" FontSize="10" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="SalvageDamaged" Text="—" Foreground="#F1D38E" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                      </StackPanel>
+                    </Border>
+                    <Border Grid.Column="6" Background="#171E28" BorderBrush="#263140" BorderThickness="1" CornerRadius="6" Padding="10,6" Margin="0,0,0,0">
+                      <StackPanel>
+                        <TextBlock Text="DEATH LOSS" Foreground="#6F7B8B" FontSize="10" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="SalvageDeathLoss" Text="—" Foreground="#F1D38E" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                      </StackPanel>
+                    </Border>
+                  </UniformGrid>
+                  <Grid Margin="0,0,0,8">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="*"/>
+                      <ColumnDefinition Width="10"/>
+                      <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel>
+                      <TextBlock Text="DAMAGED GEAR" Foreground="#8D98A8" FontSize="10" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                      <Border Background="#171E28" BorderBrush="#263140" BorderThickness="1" CornerRadius="6" Padding="6,4" Height="118">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto">
+                          <StackPanel>
+                            <ListBox x:Name="DamagedList" Style="{StaticResource GuestListBox}" DisplayMemberPath="Title" SelectionChanged="DamagedList_SelectionChanged"/>
+                            <TextBlock x:Name="DamagedEmpty" Text="No damaged gear." Foreground="#6F7B8B" FontSize="12" Margin="4,2"/>
+                          </StackPanel>
+                        </ScrollViewer>
+                      </Border>
+                    </StackPanel>
+                    <StackPanel Grid.Column="2">
+                      <TextBlock Text="SALVAGEABLE BAG GEAR" Foreground="#8D98A8" FontSize="10" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                      <Border Background="#171E28" BorderBrush="#263140" BorderThickness="1" CornerRadius="6" Padding="6,4" Height="118">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto">
+                          <StackPanel>
+                            <ListBox x:Name="SalvageList" Style="{StaticResource GuestListBox}" DisplayMemberPath="Title" SelectionChanged="SalvageList_SelectionChanged"/>
+                            <TextBlock x:Name="SalvageEmpty" Text="No salvageable gear in the bag." Foreground="#6F7B8B" FontSize="12" Margin="4,2"/>
+                          </StackPanel>
+                        </ScrollViewer>
+                      </Border>
+                    </StackPanel>
+                  </Grid>
+                  <WrapPanel>
+                    <Button x:Name="SalvageLoadButton" Style="{StaticResource GhostButton}" Content="Load Salvage &amp; Repair" FontSize="12" Height="32" Margin="0,0,6,6" Click="SalvageLoad_Click"/>
+                    <Button x:Name="RepairAllButton" Style="{StaticResource GhostButton}" Content="Repair All Gear" FontSize="12" Height="32" Margin="0,0,6,6" Click="RepairAll_Click" ToolTip="POST action repairAll (coin + repair parts)"/>
+                    <Button x:Name="RepairSelectedButton" Style="{StaticResource GhostButton}" Content="Repair Selected" FontSize="12" Height="32" Margin="0,0,6,6" Click="RepairSelected_Click" ToolTip="POST action repair for the selected damaged item"/>
+                    <CheckBox x:Name="UseRepairKitCheck" VerticalAlignment="Center" Margin="6,0,0,6" ToolTip="useRepairKit: spend a RepairKitT1–T5 from the bag instead of coin and repair parts.">
+                      <TextBlock Text="Use Repair Kit" FontSize="12"/>
+                    </CheckBox>
+                  </WrapPanel>
+                  <WrapPanel>
+                    <TextBlock Text="Set Repair Parts" Foreground="#C9D0DA" FontSize="12" VerticalAlignment="Center" Margin="0,0,8,6"/>
+                    <TextBox x:Name="RepairPartsBox" Height="32" Width="90" FontSize="13" Text="0" MaxLength="6" Margin="0,0,8,6" ToolTip="0 to the repair parts cap (2000)"/>
+                    <Button x:Name="SetRepairPartsButton" Style="{StaticResource GhostButton}" Content="Set" FontSize="12" Height="32" Margin="0,0,24,6" Click="SetRepairParts_Click" ToolTip="POST action setRepairParts"/>
+                    <TextBlock Text="Salvage Bag Slot" Foreground="#C9D0DA" FontSize="12" VerticalAlignment="Center" Margin="0,0,8,6"/>
+                    <TextBox x:Name="SalvageSlotBox" Height="32" Width="64" FontSize="13" Text="0" MaxLength="4" Margin="0,0,8,6" ToolTip="Bag slot (filled in when you select salvageable gear)"/>
+                    <TextBlock Text="Qty" Foreground="#C9D0DA" FontSize="12" VerticalAlignment="Center" Margin="0,0,8,6"/>
+                    <TextBox x:Name="SalvageQtyBox" Height="32" Width="64" FontSize="13" Text="1" MaxLength="4" Margin="0,0,8,6"/>
+                    <Button x:Name="SalvageSlotButton" Style="{StaticResource GhostButton}" Content="Salvage" FontSize="12" Height="32" Margin="0,0,0,6" Click="SalvageSlot_Click" ToolTip="POST action salvage with slot and quantity"/>
+                  </WrapPanel>
+                  <DockPanel Margin="0,10,0,0">
+                    <Ellipse x:Name="SalvageDot" Width="8" Height="8" Fill="#5F6B7A" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="SalvageStatus" Text="Not loaded yet." Foreground="#8D98A8" FontSize="12" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                  </DockPanel>
+                </StackPanel>
+              </Border>
+              <Border Background="#11171F" BorderBrush="#2E3A4A" BorderThickness="1" CornerRadius="8" Padding="14,12" Margin="0,0,0,10">
+                <StackPanel>
+                  <DockPanel Margin="0,0,0,8">
+                    <Border DockPanel.Dock="Right" CornerRadius="9" Background="#232B38" Padding="8,2" VerticalAlignment="Center">
+                      <TextBlock Text="/admin/v1/travel-network" Foreground="#8D98A8" FontSize="10" FontFamily="Consolas"/>
+                    </Border>
+                    <TextBlock Text="SHRINE &amp; TRAVEL NETWORK" Foreground="#D4A44C" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                  </DockPanel>
+                  <UniformGrid Columns="3" Margin="0,0,0,10">
+                    <Border Grid.Column="0" Background="#171E28" BorderBrush="#263140" BorderThickness="1" CornerRadius="6" Padding="10,6" Margin="0,0,6,0">
+                      <StackPanel>
+                        <TextBlock Text="AZOTH" Foreground="#6F7B8B" FontSize="10" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="TravelAzoth" Text="—" Foreground="#F1D38E" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                      </StackPanel>
+                    </Border>
+                    <Border Grid.Column="2" Background="#171E28" BorderBrush="#263140" BorderThickness="1" CornerRadius="6" Padding="10,6" Margin="0,0,6,0">
+                      <StackPanel>
+                        <TextBlock Text="DISCOVERED PLACES" Foreground="#6F7B8B" FontSize="10" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="TravelDiscovered" Text="—" Foreground="#F1D38E" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                      </StackPanel>
+                    </Border>
+                    <Border Grid.Column="4" Background="#171E28" BorderBrush="#263140" BorderThickness="1" CornerRadius="6" Padding="10,6" Margin="0,0,0,0">
+                      <StackPanel>
+                        <TextBlock Text="CHARACTER" Foreground="#6F7B8B" FontSize="10" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="TravelInWorld" Text="—" Foreground="#F1D38E" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                      </StackPanel>
+                    </Border>
+                  </UniformGrid>
+                  <WrapPanel Margin="0,0,0,2">
+                    <TextBlock Text="Set Azoth" Foreground="#C9D0DA" FontSize="12" VerticalAlignment="Center" Margin="0,0,8,6"/>
+                    <TextBox x:Name="AzothBox" Height="32" Width="100" FontSize="13" Text="0" MaxLength="6" Margin="0,0,8,6" ToolTip="0 to the Azoth cap (2500)"/>
+                    <Button x:Name="SetAzothButton" Style="{StaticResource GhostButton}" Content="Set Azoth" FontSize="12" Height="32" Margin="0,0,16,6" Click="SetAzoth_Click" ToolTip="POST action setAzoth"/>
+                    <Button x:Name="DiscoverAllButton" Style="{StaticResource GhostButton}" Content="Discover All Shrines &amp; Inns" FontSize="12" Height="32" Margin="0,0,6,6" Click="DiscoverAll_Click" ToolTip="POST action discoverAll"/>
+                    <Button x:Name="TravelLoadButton" Style="{StaticResource GhostButton}" Content="Load Travel Network" FontSize="12" Height="32" Margin="0,0,0,6" Click="TravelLoad_Click"/>
+                  </WrapPanel>
+                  <Grid Margin="0,0,0,6">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="Auto"/>
+                      <ColumnDefinition Width="8"/>
+                      <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="Destination" Foreground="#C9D0DA" FontSize="12" VerticalAlignment="Center"/>
+                    <ComboBox x:Name="TravelDestinationCombo" Grid.Column="2" Style="{StaticResource DarkCombo}" ToolTip="Shrines and inns from /admin/v1/catalog/places; ✓ marks places the character has discovered"/>
+                  </Grid>
+                  <WrapPanel>
+                    <Button x:Name="TravelQuoteButton" Style="{StaticResource GhostButton}" Content="Quote Cost" FontSize="12" Height="32" Margin="0,0,6,6" Click="TravelQuote_Click" ToolTip="POST action fastTravel with preview true (no Azoth spent, no travel)"/>
+                    <Button x:Name="FastTravelButton" Style="{StaticResource GhostButton}" Content="Fast Travel" FontSize="12" Height="32" Margin="0,0,6,6" Click="FastTravel_Click" ToolTip="POST action fastTravel (spends Azoth; character must be in the world)"/>
+                    <Button x:Name="DiscoverButton" Style="{StaticResource GhostButton}" Content="Discover" FontSize="12" Height="32" Margin="0,0,6,6" Click="Discover_Click" ToolTip="POST action discover for the selected destination"/>
+                    <Button x:Name="UndiscoverButton" Style="{StaticResource GhostButton}" Content="Undiscover" FontSize="12" Height="32" Margin="0,0,6,6" Click="Undiscover_Click" ToolTip="POST action undiscover for the selected destination"/>
+                    <CheckBox x:Name="IgnoreOriginCheck" VerticalAlignment="Center" Margin="6,0,0,6" ToolTip="ignoreOrigin: skip the requirement to start in a settlement or near a shrine.">
+                      <TextBlock Text="Ignore Origin" FontSize="12"/>
+                    </CheckBox>
+                  </WrapPanel>
+                  <Border Background="#171E28" BorderBrush="#263140" BorderThickness="1" CornerRadius="6" Padding="10,6" Margin="0,2,0,0">
+                    <TextBlock x:Name="TravelQuoteText" Text="Pick a destination and press Quote Cost to see the Azoth cost breakdown." Foreground="#C9D0DA" FontSize="12" TextWrapping="Wrap"/>
+                  </Border>
+                  <DockPanel Margin="0,10,0,0">
+                    <Ellipse x:Name="TravelDot" Width="8" Height="8" Fill="#5F6B7A" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="TravelStatus" Text="Not loaded yet." Foreground="#8D98A8" FontSize="12" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                  </DockPanel>
+                </StackPanel>
+              </Border>
+              <Border Background="#11171F" BorderBrush="#2E3A4A" BorderThickness="1" CornerRadius="8" Padding="14,12" Margin="0,0,0,10">
+                <StackPanel>
+                  <DockPanel Margin="0,0,0,8">
+                    <Border DockPanel.Dock="Right" CornerRadius="9" Background="#232B38" Padding="8,2" VerticalAlignment="Center">
+                      <TextBlock Text="/admin/v1/mutators" Foreground="#8D98A8" FontSize="10" FontFamily="Consolas"/>
+                    </Border>
+                    <TextBlock Text="MUTATED EXPEDITIONS · M1–M3" Foreground="#D4A44C" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                  </DockPanel>
+                  <UniformGrid Columns="4" Margin="0,0,0,10">
+                    <Border Grid.Column="0" Background="#171E28" BorderBrush="#263140" BorderThickness="1" CornerRadius="6" Padding="10,6" Margin="0,0,6,0">
+                      <StackPanel>
+                        <TextBlock Text="ROTATION" Foreground="#6F7B8B" FontSize="10" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="MutRotation" Text="—" Foreground="#F1D38E" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                      </StackPanel>
+                    </Border>
+                    <Border Grid.Column="2" Background="#171E28" BorderBrush="#263140" BorderThickness="1" CornerRadius="6" Padding="10,6" Margin="0,0,6,0">
+                      <StackPanel>
+                        <TextBlock Text="ACTIVE EXPEDITIONS" Foreground="#6F7B8B" FontSize="10" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="MutActive" Text="—" Foreground="#F1D38E" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                      </StackPanel>
+                    </Border>
+                    <Border Grid.Column="4" Background="#171E28" BorderBrush="#263140" BorderThickness="1" CornerRadius="6" Padding="10,6" Margin="0,0,6,0">
+                      <StackPanel>
+                        <TextBlock Text="MUTATED RUNS" Foreground="#6F7B8B" FontSize="10" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="MutRuns" Text="—" Foreground="#F1D38E" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                      </StackPanel>
+                    </Border>
+                    <Border Grid.Column="6" Background="#171E28" BorderBrush="#263140" BorderThickness="1" CornerRadius="6" Padding="10,6" Margin="0,0,0,0">
+                      <StackPanel>
+                        <TextBlock Text="PERIOD" Foreground="#6F7B8B" FontSize="10" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="MutPeriod" Text="—" Foreground="#F1D38E" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                      </StackPanel>
+                    </Border>
+                  </UniformGrid>
+                  <Border Background="#171E28" BorderBrush="#263140" BorderThickness="1" CornerRadius="6" Padding="6,4" Margin="0,0,0,10" MaxHeight="210">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                      <StackPanel>
+                        <Grid Margin="4,2,4,4">
+                          <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="70"/>
+                            <ColumnDefinition Width="100"/>
+                            <ColumnDefinition Width="110"/>
+                            <ColumnDefinition Width="100"/>
+                          </Grid.ColumnDefinitions>
+                          <TextBlock Text="EXPEDITION" Foreground="#8D98A8" FontSize="10" FontWeight="SemiBold"/>
+                          <TextBlock Grid.Column="1" Text="ACTIVE" Foreground="#8D98A8" FontSize="10" FontWeight="SemiBold"/>
+                          <TextBlock Grid.Column="2" Text="ELEMENTAL" Foreground="#8D98A8" FontSize="10" FontWeight="SemiBold"/>
+                          <TextBlock Grid.Column="3" Text="PROMOTION (M2+)" Foreground="#8D98A8" FontSize="10" FontWeight="SemiBold"/>
+                          <TextBlock Grid.Column="4" Text="CURSE (M3)" Foreground="#8D98A8" FontSize="10" FontWeight="SemiBold"/>
+                        </Grid>
+                        <ItemsControl x:Name="MutExpeditionList">
+                          <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                              <Grid Margin="4,2">
+                                <Grid.ColumnDefinitions>
+                                  <ColumnDefinition Width="*"/>
+                                  <ColumnDefinition Width="70"/>
+                                  <ColumnDefinition Width="100"/>
+                                  <ColumnDefinition Width="110"/>
+                                  <ColumnDefinition Width="100"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="{Binding Title}" Foreground="#E6E1D6" FontSize="12" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding Mode}"/>
+                                <TextBlock Grid.Column="1" Text="{Binding Active}" Foreground="{Binding ActiveBrush}" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                <TextBlock Grid.Column="2" Text="{Binding Elemental}" Foreground="#F1D38E" FontSize="12" VerticalAlignment="Center"/>
+                                <TextBlock Grid.Column="3" Text="{Binding Promotion}" Foreground="#C9D0DA" FontSize="12" VerticalAlignment="Center"/>
+                                <TextBlock Grid.Column="4" Text="{Binding Curse}" Foreground="#C9D0DA" FontSize="12" VerticalAlignment="Center"/>
+                              </Grid>
+                            </DataTemplate>
+                          </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                      </StackPanel>
+                    </ScrollViewer>
+                  </Border>
+                  <TextBlock x:Name="MutTierText" Text="Tier scaling: —" Foreground="#6F7B8B" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,8"/>
+                  <Grid Margin="0,0,0,8">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="120"/>
+                      <ColumnDefinition Width="8"/>
+                      <ColumnDefinition Width="*"/>
+                      <ColumnDefinition Width="16"/>
+                      <ColumnDefinition Width="90"/>
+                      <ColumnDefinition Width="8"/>
+                      <ColumnDefinition Width="150"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="Apply affixes to" Foreground="#C9D0DA" FontSize="12" VerticalAlignment="Center"/>
+                    <ComboBox x:Name="MutScopeCombo" Grid.Column="2" Style="{StaticResource DarkCombo}" ToolTip="All expeditions sets the global affix override; one expedition sets a per-mode override."/>
+                    <TextBlock Grid.Column="4" Text="Rotation" Foreground="#C9D0DA" FontSize="12" VerticalAlignment="Center" HorizontalAlignment="Right"/>
+                    <ComboBox x:Name="MutRotationCombo" Grid.Column="6" Style="{StaticResource DarkCombo}" SelectedIndex="0">
+                      <ComboBoxItem Content="Keep current" Tag=""/>
+                      <ComboBoxItem Content="Weekly" Tag="weekly"/>
+                      <ComboBoxItem Content="Daily" Tag="daily"/>
+                    </ComboBox>
+                  </Grid>
+                  <Grid Margin="0,0,0,8">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="*"/>
+                      <ColumnDefinition Width="10"/>
+                      <ColumnDefinition Width="*"/>
+                      <ColumnDefinition Width="10"/>
+                      <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel>
+                      <TextBlock Text="ELEMENTAL (M1+)" Foreground="#8D98A8" FontSize="10" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                      <ComboBox x:Name="MutElementalCombo" Style="{StaticResource DarkCombo}"/>
+                    </StackPanel>
+                    <StackPanel Grid.Column="2">
+                      <TextBlock Text="PROMOTION (M2+)" Foreground="#8D98A8" FontSize="10" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                      <ComboBox x:Name="MutPromotionCombo" Style="{StaticResource DarkCombo}"/>
+                    </StackPanel>
+                    <StackPanel Grid.Column="4">
+                      <TextBlock Text="CURSE (M3)" Foreground="#8D98A8" FontSize="10" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                      <ComboBox x:Name="MutCurseCombo" Style="{StaticResource DarkCombo}"/>
+                    </StackPanel>
+                  </Grid>
+                  <TextBlock Text="ACTIVE MUTATED EXPEDITIONS · untick to remove one from the rotation (all ticked = default)" Foreground="#8D98A8" FontSize="10" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                  <WrapPanel x:Name="MutActivePanel" Margin="0,0,0,4"/>
+                  <WrapPanel>
+                    <Button x:Name="MutLoadButton" Style="{StaticResource GhostButton}" Content="Load Rotation" FontSize="12" Height="32" Margin="0,0,6,6" Click="MutLoad_Click"/>
+                    <Button x:Name="MutApplyButton" Style="{StaticResource GhostButton}" Content="Apply Rotation" FontSize="12" Height="32" Margin="0,0,6,6" Click="MutApply_Click" ToolTip="POST /admin/v1/mutators with the chosen rotation, affixes and active expeditions"/>
+                    <Button x:Name="MutResetButton" Style="{StaticResource GhostButton}" Content="Reset Defaults" FontSize="12" Height="32" Margin="0,0,6,6" Click="MutReset_Click" ToolTip="POST {reset: true}: weekly rotation, all expeditions active, no affix overrides"/>
+                  </WrapPanel>
+                  <DockPanel Margin="0,10,0,0">
+                    <Ellipse x:Name="MutDot" Width="8" Height="8" Fill="#5F6B7A" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="MutStatus" Text="Not loaded yet." Foreground="#8D98A8" FontSize="12" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                  </DockPanel>
+                </StackPanel>
+              </Border>
             </StackPanel>
           </StackPanel>
         </Expander>

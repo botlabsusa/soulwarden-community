@@ -267,6 +267,39 @@ struct Encumbrance {
  */
 inline constexpr float kEncumbranceImmobilized = 1.5F;
 
+/** Phase 5C: the result of a gear salvage. */
+struct SalvageResult {
+    ItemError error{ItemError::none};
+    /** The cause of a refusal that is not an ItemError (a loot container, an item that is not gear), or an empty text. */
+    std::string detail;
+    std::string itemId;
+    std::uint32_t salvaged{0};
+    /** The coin given (hundredths), after the wallet limit. */
+    std::uint64_t coin{0};
+    /** The repair parts given, after the cap. */
+    std::uint64_t repairParts{0};
+    std::uint64_t coinAfter{0};
+    std::uint64_t repairPartsAfter{0};
+    [[nodiscard]] bool ok() const {
+        return error == ItemError::none && detail.empty();
+    }
+};
+
+/** Phase 5C: the result of a repair. */
+struct RepairResult {
+    ItemError error{ItemError::none};
+    std::string detail;
+    std::uint32_t repaired{0};
+    std::uint32_t kitsUsed{0};
+    std::uint64_t coinCost{0};
+    std::uint64_t repairPartsCost{0};
+    std::uint64_t coinAfter{0};
+    std::uint64_t repairPartsAfter{0};
+    [[nodiscard]] bool ok() const {
+        return error == ItemError::none && detail.empty();
+    }
+};
+
 class Inventory {
 public:
     /** @param catalog The item catalog, or null: then the system gives no item. */
@@ -274,6 +307,16 @@ public:
 
     /** Reads the bag, the equipment, and the coin of the character of a new entity from the store. */
     void load(Entity& entity);
+
+    /**
+     * Stage B (Aeternum parity, roadmap 5.6): records the armor appearances (ArmorAppearanceM and ArmorAppearanceF, non-zero CRC-32)
+     * of the items as collected transmog appearances of the character. Idempotent. A fault of the database goes to the log and never
+     * fails the item change that called it.
+     * @return The number of appearances that were new.
+     */
+    std::size_t record_transmog_unlocks(const std::string& characterId, const std::vector<std::string>& itemIds);
+    /** Stage B: record_transmog_unlocks for each item that the character has now (bag and paperdoll). */
+    std::size_t record_transmog_unlocks_of_holdings(const std::string& characterId);
 
     /**
      * @return The largest gear score of a new instance of a give (stage B0): the larger of the largest gear score of the item table
@@ -575,6 +618,63 @@ public:
      * Sets the coin of a character in the world after a written change of a different system (stage 3.7a: the fee of a craft, written in
      * the transaction of its items) and marks the currency state. A character that is not in the world: nothing (the row has it).
      */
+
+    // ---- Phase 5C: real gear salvage, gear repair, and the durability loss of a PvE death -------------------------------------
+    /** The id of the repair parts in the table currencies (build 22469132 has no repair parts item or currency id). */
+    static constexpr const char* kRepairPartsCurrency = "RepairParts";
+    /** The cap of the repair parts (guides, 2021, background: 2,000). */
+    static constexpr std::uint64_t kRepairPartsCap = 2000;
+
+    /** @return The repair parts of a character (the row "RepairParts" of currencies). */
+    [[nodiscard]] std::uint64_t repair_parts(const std::string& characterId);
+    /** Sets the repair parts of a character (kRepairPartsCap at most). @return False when the database did not accept it. */
+    bool set_repair_parts(const std::string& characterId, std::uint64_t amount);
+
+    /**
+     * @return True when an item of the bag opens as a loot container on message 1733 (the class LootContainer, or a container table or
+     *         a container salvage event of the loot data): such an item keeps the open of ItemContainers and is never salvaged as gear.
+     */
+    [[nodiscard]] bool loot_container_item(std::string_view itemId) const;
+    /**
+     * @return True when an item is gear that a salvage takes: the type Weapon (weapons, shields, tools, fishing poles) or Armor (armor,
+     *         jewelry, bags), and not a loot container.
+     */
+    [[nodiscard]] bool salvageable_gear(std::string_view itemId) const;
+
+    /**
+     * Phase 5C: the salvage of quantity units of the gear of a bag slot (message 1733 for an item that is not a loot container, or the
+     * admin route). Refused: a loot container, a locked item, an item with Nonremovable or NotDroppable, an item that is not gear, a
+     * wrong instance, a bad quantity. The take and the rewards are one transaction (Store::Batch). For each unit:
+     *   coin (hundredths) = tier x 100 + perks x 50 (tier 1 at least; perks: the perk places of the instance that are not empty),
+     *   repair parts      = tier x 8 + perks x 4, up to kRepairPartsCap.
+     * The salvaged slot gets the cause SalvageReward (33).
+     */
+    SalvageResult salvage(const std::string& characterId, std::uint32_t bagSlot, std::uint32_t quantity,
+                          const InstanceId* instance = nullptr);
+
+    /**
+     * Phase 5C: the repair of one item of the bag (container 1) or of the paperdoll (container 2) to its maxDurability. Refused: an item
+     * with maxDurability 0, an item at full durability. useRepairKit: one RepairKitT1..T5 of the bag whose tier is the tier of the item
+     * or higher (a tier above 5: tier 5) is taken, at no coin and no repair parts; with no such kit the repair is refused. Else the cost
+     * is proportional to the missing durability:
+     *   coin (hundredths) = ceil(missing / maxDurability x tier x 200), repair parts = ceil(missing / maxDurability x tier x 8),
+     * taken in one transaction; refused when the coin or the repair parts are not enough.
+     */
+    RepairResult repair_item(const std::string& characterId, int container, std::uint32_t slot, bool useRepairKit);
+    /**
+     * Phase 5C: repairs each damaged durable item of the paperdoll, then of the bag. useRepairKit: an item uses a matching kit while the
+     * bag has one, else it pays coin and repair parts. All or nothing: when the coin or the repair parts are not enough for the items
+     * that pay, nothing changes.
+     */
+    RepairResult repair_all(const std::string& characterId, bool useRepairKit);
+
+    /**
+     * Phase 5C: the durability loss of a PvE death: each durable item (maxDurability > 0) of the paperdoll and of the bag loses
+     * floor(maxDurability x percent / 100), not below 0. No item is dropped or removed. percent <= 0: nothing.
+     * @return The number of items whose durability changed.
+     */
+    std::size_t apply_death_durability_loss(const std::string& characterId, double percent);
+
     void coin_written(const std::string& characterId, std::uint64_t coin);
     /** Writes the rows of a plan in one write (in a batch: a savepoint). @return False: the database did not take them. */
     [[nodiscard]] bool write(const Plan& plan, std::optional<std::uint64_t> coin = {});
@@ -613,6 +713,9 @@ private:
     [[nodiscard]] Carried read_items(const std::string& characterId) const;
     /** @return The perks of a request after the checks and the swap of the game, or no value for a perk that is not correct. */
     [[nodiscard]] std::optional<PerkIds> checked_perks(const PerkIds& requested, const gamedata::ItemDefinition& definition) const;
+
+    /** Phase 5C: repair_item (all false) and repair_all (all true). */
+    RepairResult repair_targets(const std::string& characterId, int container, std::uint32_t slot, bool useRepairKit, bool all);
 
     World& m_world;
     state::Store& m_store;

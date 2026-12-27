@@ -261,8 +261,10 @@ enum class CastVerdict : std::uint8_t {
      * new weapon comes 3 steps after the switch, grid rule 116): the client plays no press.
      */
     switching,
+    /** Phase 5D: the guard of the character is broken (a blocked hit emptied its stamina): no ability for 2.0 s. */
+    guardBroken,
 };
-inline constexpr std::size_t kCastVerdictCount = 15;
+inline constexpr std::size_t kCastVerdictCount = 16;
 
 /** @return A short text for a log line, for example "the cooldown runs". */
 [[nodiscard]] const char* cast_verdict_text(CastVerdict verdict);

@@ -204,7 +204,19 @@ Skills::Plan Skills::stage(const std::string& characterId, Change&& apply) {
 bool Skills::write(const Plan& plan) {
     // All rows of the change are one transaction.
     const Touched& touched = plan.touched;
-    return !(touched.ranks || touched.points || touched.bars || touched.tokens) || m_store.write_skills(plan.characterId, rows_of(plan.skills));
+    if ((touched.ranks || touched.points || touched.bars || touched.tokens)
+        && !m_store.write_skills(plan.characterId, rows_of(plan.skills))) {
+        return false;
+    }
+    for (const state::AptitudeRow& row : plan.aptitudeWrites) {
+        if (!m_store.save_aptitude(row)) {
+            return false;
+        }
+    }
+    if (plan.gypsumDailyWrite && !m_store.save_gypsum_daily(*plan.gypsumDailyWrite)) {
+        return false;
+    }
+    return true;
 }
 
 SkillResult Skills::finish(Plan& plan, const char* what) {
@@ -248,6 +260,17 @@ SkillResult Skills::finish(Plan& plan, const char* what) {
         if (touched.ranks) {
             // Stage QG7: TaskHaveLevel of a categorical progression (the points or the rank of a faction) looks again at the change.
             m_world.quests().progression_changed(*entity);
+        }
+    }
+    // Phase 8A: Grant Trade Skill Aptitude reward crates (RewardPostCap<Skill>T1/T2/T3) and Emerald Gypsum (GypsumGreen).
+    if (!plan.aptitudeRewards.empty()) {
+        const gamedata::ItemCatalog* catalog = m_world.options().itemCatalog;
+        if (catalog != nullptr && catalog->loaded()) {
+            for (const std::string& rewardId : plan.aptitudeRewards) {
+                if (catalog->find(rewardId) != nullptr) {
+                    (void)m_world.inventory().give(plan.characterId, rewardId, 1);
+                }
+            }
         }
     }
     log::write("skills: %s of character %s: done (%s)",
@@ -370,15 +393,29 @@ ProgressError Skills::rank_into(SkillSet& skills,
 
 SkillResult Skills::add_experience(const std::string& characterId, std::string_view id, std::uint64_t amount, bool applyTuning) {
     const std::string what = "gain of " + std::to_string(amount) + " experience of " + std::string(id);
-    return change(characterId, what.c_str(), [&](SkillSet& skills, Touched& touched, SkillResult& result) {
-        return experience_into(skills, touched, result, id, amount, applyTuning);
-    });
+    Entity* entity = m_world.find_character(characterId);
+    const std::string mark = entity != nullptr ? log::session_mark(entity->owner, characterId) : std::string{};
+    const log::Context context(mark);
+    Plan plan = plan_experience(characterId, id, amount, applyTuning);
+    if (plan.ok() && !write(plan)) {
+        plan.error = ProgressError::storeFailed;
+    }
+    if (!plan.ok()) {
+        SkillResult result;
+        result.error = plan.error;
+        result.inWorld = plan.inWorld;
+        log::write("skills: %s of character %s: refused (%s)", what.c_str(), characterId.c_str(), progress_error_text(plan.error));
+        return result;
+    }
+    return finish(plan, what.c_str());
 }
 
 Skills::Plan Skills::plan_experience(const std::string& characterId, std::string_view id, std::uint64_t amount, bool applyTuning) {
-    return stage(characterId, [&](SkillSet& skills, Touched& touched, SkillResult& result) {
-        return experience_into(skills, touched, result, id, amount, applyTuning);
-    });
+    Plan plan = plan_none(characterId);
+    if (plan.ok()) {
+        plan.error = experience_into(plan, id, amount, applyTuning);
+    }
+    return plan;
 }
 
 ProgressError Skills::add_experience(Plan& plan, std::string_view id, std::uint64_t amount, bool applyTuning) const {
@@ -388,7 +425,15 @@ ProgressError Skills::add_experience(Plan& plan, std::string_view id, std::uint6
     if (tables() == nullptr) {
         return ProgressError::noTables;
     }
-    return experience_into(plan.skills, plan.touched, plan.result, id, amount, applyTuning);
+    return experience_into(plan, id, amount, applyTuning);
+}
+
+state::AptitudeRow Skills::aptitude_of(const std::string& characterId, std::string_view skillId) const {
+    return m_store.aptitude_row(characterId, std::string(skillId));
+}
+
+std::vector<state::AptitudeRow> Skills::aptitudes_of(const std::string& characterId) const {
+    return m_store.list_aptitude(characterId);
 }
 
 Skills::Plan Skills::plan_none(const std::string& characterId) {
@@ -751,8 +796,10 @@ std::uint64_t Skills::balance(const SkillSet& skills, std::string_view id) {
     return found != skills.progressions.end() ? found->second.points : 0;
 }
 
-ProgressError Skills::experience_into(SkillSet& skills, Touched& touched, SkillResult& result, std::string_view id,
-                                      std::uint64_t amount, bool applyTuning) const {
+ProgressError Skills::experience_into(Plan& plan, std::string_view id, std::uint64_t amount, bool applyTuning) const {
+    SkillSet& skills = plan.skills;
+    Touched& touched = plan.touched;
+    SkillResult& result = plan.result;
     const gamedata::ProgressionRow* row = tables()->progression(id);
     if (row == nullptr) {
         return ProgressError::unknownProgression;
@@ -779,8 +826,69 @@ ProgressError Skills::experience_into(SkillSet& skills, Touched& touched, SkillR
         ++rank;
     }
     value.rank = static_cast<std::uint16_t>(rank);
+    std::uint64_t postCapOverflow = 0;
     if (rank >= largest) {
+        postCapOverflow = value.points;
         value.points = 0;
+    }
+    // Phase 8A: Trade Skill Aptitude post-cap XP rollover (3-star milestones 1/3 -> T1, 2/3 -> T2, 3/3 -> T3 + Aptitude level++).
+    if (row->kind == gamedata::ProgressionKind::tradeSkill && rank >= largest && largest >= 200 && postCapOverflow > 0) {
+        const gamedata::ItemCatalog* catalog = m_world.options().itemCatalog;
+        const std::string t1Id = "RewardPostCap" + row->id + "T1";
+        const bool eligible = (catalog != nullptr && catalog->loaded())
+                                  ? (catalog->find(t1Id) != nullptr)
+                                  : (row->id != "Riding" && row->id != "Musician" && row->id != "AzothStaff");
+        if (eligible) {
+            std::uint64_t notchXp = 10000;
+            if (largest < row->ranks.experience.size() && row->ranks.experience[largest] > 0) {
+                notchXp = row->ranks.experience[largest];
+            } else if (largest > 0 && (largest - 1) < row->ranks.experience.size() && row->ranks.experience[largest - 1] > 0) {
+                notchXp = row->ranks.experience[largest - 1];
+            }
+            // Reuse pending aptitude row in this plan if already touched, else read from SQLite.
+            state::AptitudeRow* aptPtr = nullptr;
+            for (state::AptitudeRow& existing : plan.aptitudeWrites) {
+                if (existing.skillId == row->id) {
+                    aptPtr = &existing;
+                    break;
+                }
+            }
+            if (aptPtr == nullptr) {
+                plan.aptitudeWrites.push_back(m_store.aptitude_row(plan.characterId, row->id));
+                aptPtr = &plan.aptitudeWrites.back();
+            }
+            aptPtr->aptitudeXp += postCapOverflow;
+            // Emerald Gypsum (GypsumGreen) daily cap: 2 per 64,800 s (18 h) window from loot-tables.json.
+            constexpr std::uint32_t kEmeraldDailyCap = 2;
+            constexpr std::int64_t kGypsumWindowMs = 64800LL * 1000LL;
+            const std::int64_t nowMs = static_cast<std::int64_t>(m_world.clock().wall_time_ns(m_world.clock().now()) / 1000000ULL);
+            while (aptPtr->aptitudeXp >= notchXp) {
+                aptPtr->aptitudeXp -= notchXp;
+                ++aptPtr->aptitudeNotch;
+                const std::uint32_t tier = std::clamp<std::uint32_t>(aptPtr->aptitudeNotch, 1U, 3U);
+                plan.aptitudeRewards.push_back("RewardPostCap" + row->id + "T" + std::to_string(tier));
+                ++result.aptitudeCratesAwarded;
+                // Check Emerald Gypsum daily limit.
+                if (!plan.gypsumDailyWrite) {
+                    plan.gypsumDailyWrite = m_store.gypsum_daily(plan.characterId, "GypsumGreen");
+                }
+                if (plan.gypsumDailyWrite->windowStartMs == 0 || (nowMs - plan.gypsumDailyWrite->windowStartMs) >= kGypsumWindowMs) {
+                    plan.gypsumDailyWrite->windowStartMs = nowMs;
+                    plan.gypsumDailyWrite->count = 0;
+                }
+                if (plan.gypsumDailyWrite->count < kEmeraldDailyCap) {
+                    ++plan.gypsumDailyWrite->count;
+                    plan.aptitudeRewards.push_back("GypsumGreen");
+                }
+                if (aptPtr->aptitudeNotch >= 3) {
+                    aptPtr->aptitudeNotch = 0;
+                    ++aptPtr->aptitudeLevel;
+                }
+            }
+            result.aptitudeLevel = aptPtr->aptitudeLevel;
+            result.aptitudeNotch = aptPtr->aptitudeNotch;
+            result.aptitudeXp = aptPtr->aptitudeXp;
+        }
     }
     if (value.rank == 0 && value.points == 0) {
         skills.progressions.erase(row->wireId);

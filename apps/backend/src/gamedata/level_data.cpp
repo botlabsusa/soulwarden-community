@@ -74,6 +74,15 @@ void LevelData::load(const std::string& directory) {
     }
     m_terrain = manifest["terrain"].get<std::string>();
     m_accepted = true;
+    m_hasPlayerSpawn = false;
+    if (manifest.contains("playerSpawn") && manifest["playerSpawn"].is_object()) {
+        const json& spawn = manifest["playerSpawn"];
+        if (spawn.contains("x") && spawn["x"].is_number() && spawn.contains("y") && spawn["y"].is_number()
+            && spawn.contains("z") && spawn["z"].is_number()) {
+            m_playerSpawn = {spawn["x"].get<float>(), spawn["y"].get<float>(), spawn["z"].get<float>()};
+            m_hasPlayerSpawn = true;
+        }
+    }
 
     const std::filesystem::path creatures = folder / kCreatureDataFile;
     if (!path_exists(creatures)) {

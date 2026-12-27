@@ -1,11 +1,14 @@
 #include "world/housing.h"
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <unordered_set>
 
 #include "core/logging/log.h"
 #include "world/inventory.h"
 #include "world/statuses.h"
+#include "world/skills.h"
 #include "world/world.h"
 
 namespace soulwarden::backend::world {
@@ -61,6 +64,8 @@ const char* housing_error_text(HousingError error) {
         return "inventory bag is full";
     case HousingError::storeFailed:
         return "database write failed";
+    case HousingError::notEnoughAzoth:
+        return "not enough Azoth to reset the recall cooldown";
     }
     return "unknown housing error";
 }
@@ -437,13 +442,59 @@ HousingError Housing::reset_recall_cooldown(Entity& character, std::uint64_t hou
     if (house == nullptr) {
         return HousingError::houseNotFound;
     }
+    // Phase 5E: a reset of an active cooldown costs 10 to 50 Azoth by the remaining share, unless freeFastTravelAndRespec is on.
+    std::uint64_t azothCost = 0;
+    const std::uint64_t now = now_ns();
+    if (!m_world.solo_tuning().freeFastTravelAndRespec && house->recallCooldownUntilNs > now) {
+        std::uint32_t cooldownMinutes = 240;
+        if (m_data != nullptr && m_data->loaded()) {
+            if (const gamedata::HouseTypeRow* typeRow = m_data->find_type(house->tier)) {
+                cooldownMinutes = typeRow->recallCooldownMinutes;
+            }
+        }
+        const double full = static_cast<double>(cooldownMinutes) * static_cast<double>(kMinuteNs);
+        const double fraction = full > 0.0 ? std::clamp(static_cast<double>(house->recallCooldownUntilNs - now) / full, 0.0, 1.0) : 1.0;
+        azothCost = static_cast<std::uint64_t>(std::clamp(std::lround(10.0 + 40.0 * fraction), 10L, 50L));
+        if (Skills::balance(character.skills, kAzothCurrency) < azothCost) {
+            log::write("housing: character %s cannot reset the recall cooldown of house %llu: %llu Azoth needed, %llu available",
+                       character.characterId.c_str(), static_cast<unsigned long long>(houseId),
+                       static_cast<unsigned long long>(azothCost),
+                       static_cast<unsigned long long>(Skills::balance(character.skills, kAzothCurrency)));
+            return HousingError::notEnoughAzoth;
+        }
+    }
+    // Code review of Phase 5-6: the Azoth is taken before the cooldown is cleared, so a failed payment never gives a free reset, and a
+    // failed write of the house gives the Azoth back.
+    Skills& skills = m_world.skills();
+    if (azothCost > 0) {
+        Skills::Plan pay = skills.plan_none(character.characterId);
+        if (!pay.ok() || skills.add_balance(pay, kAzothCurrency, -static_cast<std::int64_t>(azothCost), 0) != ProgressError::none
+            || !skills.write(pay)) {
+            return HousingError::storeFailed;
+        }
+        (void)skills.finish(pay, "the Azoth cost of a recall cooldown reset");
+    }
     state::HouseRow updated = *house;
     updated.recallCooldownUntilNs = 0;
     if (!m_store.update_house(character.characterId, updated)) {
+        if (azothCost > 0) {
+            Skills::Plan refund = skills.plan_none(character.characterId);
+            if (refund.ok()
+                && skills.add_balance(refund, kAzothCurrency, static_cast<std::int64_t>(azothCost), std::numeric_limits<std::uint64_t>::max())
+                       == ProgressError::none
+                && skills.write(refund)) {
+                (void)skills.finish(refund, "the refund of a failed recall cooldown reset");
+            }
+        }
         return HousingError::storeFailed;
     }
     house->recallCooldownUntilNs = 0;
+    if (azothCost > 0) {
+        m_counts.resetAzothPaid += azothCost;
+    }
     ++m_counts.cooldownResets;
+    log::write("housing: character %s reset the recall cooldown of house %llu for %llu Azoth", character.characterId.c_str(),
+               static_cast<unsigned long long>(houseId), static_cast<unsigned long long>(azothCost));
     return HousingError::none;
 }
 

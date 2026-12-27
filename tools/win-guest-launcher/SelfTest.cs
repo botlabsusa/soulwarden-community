@@ -1,4 +1,8 @@
 using System.IO;
+using System.Threading;
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -26,8 +30,8 @@ public static class SelfTest
         try
         {
             // 1. Existing INI with privileged keys gets stripped on write.
-            string privKey = new string(new[] { (char)65, (char)100, (char)109, (char)105, (char)110, (char)84, (char)111, (char)107, (char)101, (char)110 });
-            string overlayKey = new string(new[] { (char)69, (char)110, (char)97, (char)98, (char)108, (char)101, (char)65, (char)100, (char)109, (char)105, (char)110, (char)79, (char)118, (char)101, (char)114, (char)108, (char)97, (char)121 });
+            string privKey = GuestConfig.PrivilegedKeyForTest(0);
+            string overlayKey = GuestConfig.PrivilegedKeyForTest(1);
 
             string p1 = Path.Combine(tmp, "case1.ini");
             File.WriteAllText(p1, $"# keep comment\r\nBackendHost=127.0.0.1\r\n{privKey}=secret-value\r\n{overlayKey}=true\r\n");
@@ -66,8 +70,8 @@ public static class SelfTest
 
             // 5. BuildBaseUrl supports HTTP, HTTPS, and raw IP/hostname.
             Check(GuestApiClient.BuildBaseUrl("203.0.113.96", "32200") == "http://203.0.113.96:32200", "case5a plain IP -> http");
-            Check(GuestApiClient.BuildBaseUrl("https://server.example.ts.net", "32200") == "https://server.example.ts.net:32200", "case5b https scheme preserved");
-            Check(GuestApiClient.BuildBaseUrl("https://server.example.ts.net:32200/", "32200") == "https://server.example.ts.net:32200", "case5c https with port preserved");
+            Check(GuestApiClient.BuildBaseUrl("https://server.example.net", "32200") == "https://server.example.net:32200", "case5b https scheme preserved");
+            Check(GuestApiClient.BuildBaseUrl("https://server.example.net:32200/", "32200") == "https://server.example.net:32200", "case5c https with port preserved");
 
             // 6. Manifest JSON parsing.
             string sampleManifest = @"{
@@ -97,23 +101,69 @@ public static class SelfTest
             Check(okHash == expectedHash, "case7a VerifyFileSha256Async accepts matching hash");
             Check(string.IsNullOrEmpty(badHash), "case7b VerifyFileSha256Async rejects mismatched hash");
 
-            // 8. Steam Depot scan & assembly logic using mock depot dirs.
-            string mockContent = Path.Combine(tmp, "mock-steam", "app_1063730");
-            string d1 = Path.Combine(mockContent, "depot_1063731");
-            string d2 = Path.Combine(mockContent, "depot_1063732");
-            string target = Path.Combine(tmp, "assembled-client");
-            Directory.CreateDirectory(Path.Combine(d1, "Bin64"));
-            Directory.CreateDirectory(Path.Combine(d2, "assets"));
-            File.WriteAllText(Path.Combine(d1, "Bin64", "NewWorld.exe"), "mock-exe-bytes");
-            File.WriteAllText(Path.Combine(d2, "assets", "pak0.pak"), "mock-asset-bytes");
+            // 8. Redesigned "Soulwarden Community Edition" window: title, maximized start,
+            //    embedded Aeternum background, core guest controls present, setup assistant gone.
+            Exception? uiError = null;
+            var uiThread = new Thread(() =>
+            {
+                try
+                {
+                    var w = new MainWindow();
+                    Check(w.Title == "Soulwarden Community Edition", "case8a window title is Soulwarden Community Edition");
+                    Check(w.WindowState == WindowState.Maximized, "case8b window opens maximized");
+                    Check(w.WindowStartupLocation == WindowStartupLocation.CenterScreen, "case8c restore position centered");
+                    Check(w.Width >= 1000 && w.Height >= 700 && w.MinWidth <= 800 && w.MinHeight <= 640, "case8d clean restore size and minimum size");
 
-            var scan = SteamDepotAssistant.ScanSteamDepots(mockContent);
-            Check(scan.BothReady && scan.Depot1Files == 1 && scan.Depot2Files == 1, "case8a SteamDepotAssistant scans mock depots");
-            var asm = Task.Run(() => SteamDepotAssistant.AssembleDepotsAsync(scan.Depot1Path!, scan.Depot2Path!, target)).GetAwaiter().GetResult();
-            Check(asm.Ok && asm.FilesCopied == 2, "case8b AssembleDepotsAsync merges both depots");
-            Check(File.Exists(Path.Combine(target, "Bin64", "NewWorld.exe")) && File.Exists(Path.Combine(target, "assets", "pak0.pak")), "case8c assembled client has Bin64 and assets");
-            var asm2 = Task.Run(() => SteamDepotAssistant.AssembleDepotsAsync(scan.Depot1Path!, scan.Depot2Path!, target)).GetAwaiter().GetResult();
-            Check(asm2.Ok && asm2.FilesCopied == 0 && asm2.FilesSkipped == 2, "case8d AssembleDepotsAsync skips unchanged files on re-run");
+                    foreach (string name in new[]
+                    {
+                        "PlayButton", "RefreshButton", "UpdateHookButton", "UpdateLauncherButton", "SyncProgressBar",
+                        "ClientDot", "HookDot", "PatchDot", "PatchStatusText", "StatusDot",
+                        "UsernameBox", "PasswordBox", "SignInButton", "SignOutButton",
+                        "TsRadio", "LanRadio", "CustomRadio", "HostBox", "HttpPortBox", "DtlsPortBox", "NameBox",
+                        "FolderExpander", "GameDirBox", "LogBox", "StatusLine",
+                    })
+                        Check(w.FindName(name) != null, "case8e control present: " + name);
+
+                    foreach (string gone in new[]
+                    {
+                        "SetupExpander", "SetupToggleButton", "DepotDot", "DepotFolderBox", "DepotCmd1Box", "DepotCmd2Box",
+                        "TargetInstallDirBox", "AssembleButton", "Step1Border",
+                    })
+                        Check(w.FindName(gone) == null, "case8f setup assistant control removed: " + gone);
+
+                    var hero = Application.GetResourceStream(new Uri("pack://application:,,,/SoulwardenGuestLauncher;component/Assets/hero-aeternum.jpg"));
+                    Check(hero != null && hero.Stream.Length > 100000, "case8g Aeternum background embedded in the exe");
+                    if (hero != null)
+                    {
+                        var decoder = BitmapDecoder.Create(hero.Stream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+                        var frame = decoder.Frames[0];
+                        Check(frame.PixelWidth == 1920 && frame.PixelHeight == 1080, "case8h background is 1920x1080");
+                    }
+
+                    bool imageBrush = false;
+                    if (w.Content is System.Windows.Controls.Grid root)
+                    {
+                        foreach (var child in root.Children)
+                            if (child is System.Windows.Controls.Border b && b.Background is ImageBrush)
+                                imageBrush = true;
+                    }
+                    Check(imageBrush, "case8i full-bleed background image brush applied");
+
+                    string xamlText = DescribeText(w);
+                    Check(!xamlText.Contains("download_" + "depot", StringComparison.OrdinalIgnoreCase), "case8j no depot download command in UI text");
+                    Check(!xamlText.Contains("DEPOT SETUP", StringComparison.OrdinalIgnoreCase), "case8k no depot setup assistant in UI text");
+                    Check(xamlText.Contains("COMMUNITY EDITION", StringComparison.Ordinal), "case8l header shows COMMUNITY EDITION");
+                    w.Close();
+                }
+                catch (Exception ex)
+                {
+                    uiError = ex;
+                }
+            });
+            uiThread.SetApartmentState(ApartmentState.STA);
+            uiThread.Start();
+            uiThread.Join();
+            Check(uiError == null, "case8m redesigned window loads without error" + (uiError == null ? "" : ": " + uiError.GetType().Name + " " + uiError.Message));
         }
         catch (Exception ex)
         {
@@ -123,5 +173,21 @@ public static class SelfTest
         _log.AppendLine(_fail == 0 ? "ALL PASSED" : $"{_fail} FAILED");
         File.WriteAllText(report, _log.ToString());
         return _fail == 0 ? 0 : 1;
+    }
+
+    private static string DescribeText(DependencyObject root)
+    {
+        var sb = new StringBuilder();
+        void Walk(DependencyObject d)
+        {
+            if (d is System.Windows.Controls.TextBlock tb) sb.AppendLine(tb.Text);
+            if (d is System.Windows.Controls.TextBox tx) sb.AppendLine(tx.Text);
+            if (d is System.Windows.Controls.ContentControl cc && cc.Content is string cs) sb.AppendLine(cs);
+            if (d is Window win) sb.AppendLine(win.Title);
+            foreach (object child in LogicalTreeHelper.GetChildren(d))
+                if (child is DependencyObject c) Walk(c);
+        }
+        Walk(root);
+        return sb.ToString();
     }
 }

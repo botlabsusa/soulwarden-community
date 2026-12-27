@@ -396,8 +396,9 @@ void Gear::refresh(Entity& character) {
         }
         return std::max(value, 0.0F);
     };
-    const float move = multiplier("MoveSpeedMod", status.moveSpeed);
-    const float sprint = multiplier("SprintSpeedMod", status.sprintSpeed);
+    float move = multiplier("MoveSpeedMod", status.moveSpeed);
+    float sprint = multiplier("SprintSpeedMod", status.sprintSpeed);
+    m_world.mounts().apply_speed_multipliers(character, move, sprint);
     // Stage B4: the cooldown reduction line of the jewelry is a key of the stat multiplier state (CooldownReduction, 0x4F).
     const bool cooldownChanged = character.gear.cooldownReduction != values.cooldownReduction;
     character.gear.cooldownReduction = values.cooldownReduction;

@@ -44,7 +44,7 @@ Output (one line of JSON):
    "npa": [[ID, CONDITIONAL, OBJECTIVE_FLOW, STATUS_EFFECT], ...],
    "territories": [{"territory", "objective", "table"}, ...],
    "backstories": [{"id", "name", "purpose", "playtest", "level", "faction", "objectives": [ID, ...], "objectiveText",
-                    "achievements": [ID, ...], "archetype"}, ...],
+                    "achievements": [ID, ...], "archetype", "tradeSkills": [{"id", "rank"}, ...] (archetype rows)}, ...],
    "events": {EVENT: {COLUMN: TEXT, ...}, ...},
    "whispers": [{"id", "crc", "cells": {COLUMN: TEXT, ...}}, ...],
    "schedules": [{"id", "cells": {COLUMN: TEXT, ...}}, ...],
@@ -120,6 +120,29 @@ OBJECTIVE_COLUMNS = ("ObjectiveID", "Type", "Task")
 TASK_COLUMNS = ("TaskID", "Type")
 ACHIEVEMENT_COLUMNS = ("AchievementID", "AchievementIndex")
 BACKSTORY_COLUMNS = ("BackstoryID", "ObjectiveUnlockOverride", "AchievementUnlockOverride")
+# Stage A (Aeternum new-player parity): the starting trade skill ranks of the archetype rows of the character creation
+# (columns of the backstory table, and Fishing in CategoricalProgression, for example "Fishing:50").
+BACKSTORY_TRADE_SKILLS = ("Weaponsmithing", "Armoring", "Jewelcrafting", "Arcana", "Cooking", "Furnishing", "Engineering",
+                         "Smelting", "Woodworking", "Leatherworking", "Weaving", "Stonecutting", "Skinning", "Mining",
+                         "Logging", "Harvesting", "Musician", "AzothStaff", "Fishing", "Riding")
+BACKSTORY_TRADE_SKILL_COLUMNS = BACKSTORY_TRADE_SKILLS[:18]
+
+
+def backstory_trade_skills(sheet, row: int) -> list[dict]:
+    """@return The trade skills with a starting rank above 0 in a backstory row: [{"id", "rank"}, ...]."""
+    found: list[dict] = []
+    for column in BACKSTORY_TRADE_SKILL_COLUMNS:
+        text = sheet.source(row, column).strip()
+        if text.isdigit() and int(text) > 0:
+            found.append({"id": column, "rank": int(text)})
+    for part in sheet.source(row, "CategoricalProgression").split(","):
+        name, _, value = part.strip().partition(":")
+        name = name.strip()
+        value = value.strip()
+        if name in BACKSTORY_TRADE_SKILLS and value.isdigit() and int(value) > 0 and all(e["id"] != name for e in found):
+            found.append({"id": name, "rank": int(value)})
+    return found
+
 # The columns of a game event that the quest engine reads now or in a later part (1.8d: the rewards). Stage 1.8b: the chances, the
 # whisper of an event (WhisperId and WhisperID: both spellings are in the data), and the other currencies (a reward that the backend
 # cannot pay yet refuses the hand-in).
@@ -358,6 +381,8 @@ def read_backstories(tables: Tables) -> list[dict]:
                          "objectives": id_list(objective_text), "objectiveText": objective_text,
                          "achievements": id_list(achievement_text), "archetype": identifier.startswith("Archetype_"),
                          "table": path})
+            if identifier.startswith("Archetype_"):
+                rows[-1]["tradeSkills"] = backstory_trade_skills(sheet, row)
     ids = [row["id"].lower() for row in rows]
     if len(set(ids)) != len(ids):
         raise Failure("two backstory rows have one id")

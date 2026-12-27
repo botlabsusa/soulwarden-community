@@ -23,6 +23,56 @@ CONFIG_FILE = Path(os.environ.get("SOULWARDEN_LINUX_CONFIG") or
                    Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "soulwarden" / "linux-launcher.conf")
 LOG_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) / "soulwarden" / "logs"
 
+APP_TITLE = "Soulwarden Community Edition"
+HERO_CANDIDATES = ("hero-aeternum.png", "hero-aeternum.jpg")
+
+
+def hero_image_path() -> Path | None:
+    """Aeternum background bundled beside this script, if present."""
+    for name in HERO_CANDIDATES:
+        candidate = HERE / name
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _cover_box(src_w: int, src_h: int, dst_w: int, dst_h: int) -> tuple[float, float, float, float]:
+    """Source crop rectangle that fills dst while keeping aspect ratio (centered)."""
+    scale = max(dst_w / src_w, dst_h / src_h)
+    crop_w = dst_w / scale
+    crop_h = dst_h / scale
+    left = (src_w - crop_w) / 2.0
+    top = (src_h - crop_h) / 2.0
+    return left, top, crop_w, crop_h
+
+
+def render_hero_rgb(width: int, height: int):
+    """Return (width, height, RGB bytes) of the scrimmed background, or None.
+
+    Uses Pillow when installed (smooth scaling, JPEG support). Without Pillow the
+    caller falls back to Tk's built-in PNG loader or a plain dark background.
+    """
+    path = hero_image_path()
+    if path is None or width < 2 or height < 2:
+        return None
+    try:
+        from PIL import Image
+    except Exception:  # noqa: BLE001
+        return None
+    try:
+        img = Image.open(path).convert("RGB")
+        left, top, crop_w, crop_h = _cover_box(img.width, img.height, width, height)
+        img = img.resize((width, height), Image.LANCZOS, box=(left, top, left + crop_w, top + crop_h))
+        scrim = Image.new("RGB", (width, height), (10, 13, 19))
+        img = Image.blend(img, scrim, 0.30)
+        # Gentle vertical darkening toward the bottom so controls stay readable.
+        grad = Image.linear_gradient("L").resize((width, height))
+        dark = Image.new("RGB", (width, height), (6, 8, 12))
+        img = Image.composite(dark, img, grad.point(lambda v: int(v * 0.35)))
+        return img.tobytes()
+    except Exception:  # noqa: BLE001
+        return None
+
 BG = "#0D0F14"
 CARD = "#151922"
 CARD2 = "#1B2030"
@@ -36,7 +86,7 @@ BAD = "#E05A5A"
 WARN = "#E0B04C"
 
 LAN = "127.0.0.1:32200"
-TAILSCALE = "100.64.0.10:32200"
+TAILSCALE = "203.0.113.10:32200"
 
 
 def read_config() -> dict:
@@ -146,7 +196,7 @@ def run_tk() -> None:
     cfg = read_config()
 
     root = tk.Tk()
-    root.title("Soulwarden — Linux Launcher")
+    root.title(APP_TITLE)
     root.configure(bg=BG)
     # HiDPI: scale fonts/padding from the reported DPI (4K friendly).
     try:
@@ -158,6 +208,23 @@ def run_tk() -> None:
     px = lambda n: int(round(n * scale))
     root.geometry(f"{px(980)}x{px(760)}")
     root.minsize(px(820), px(640))
+    # Open maximized / fit to screen; the geometry above is the restore size.
+    def _maximize_tk() -> None:
+        try:
+            root.state("zoomed")  # Windows, and Tk on X11 that supports it
+            return
+        except tk.TclError:
+            pass
+        try:
+            root.attributes("-zoomed", True)  # X11 window managers
+            return
+        except tk.TclError:
+            pass
+        try:  # last resort: fill the screen work area
+            root.geometry(f"{root.winfo_screenwidth()}x{root.winfo_screenheight()}+0+0")
+        except tk.TclError:
+            pass
+    root.after_idle(_maximize_tk)
 
     base_font = ("Noto Sans", 11)
     title_font = ("Noto Sans", 20, "bold")
@@ -196,29 +263,77 @@ def run_tk() -> None:
 
     engine = Engine(log)
 
-    outer = ttk.Frame(root, padding=px(18))
-    outer.pack(fill="both", expand=True)
+    # Full-window canvas carries the Aeternum background; the UI sections are
+    # placed on it as separate windows so the artwork shows between the cards.
+    canvas = tk.Canvas(root, bg=BG, highlightthickness=0, bd=0)
+    canvas.pack(fill="both", expand=True)
+    bg_state: dict = {"photo": None, "item": None, "size": (0, 0), "native": None, "after": None}
 
-    header = ttk.Frame(outer)
-    header.pack(fill="x", pady=(0, px(12)))
-    ttk.Label(header, text="SOULWARDEN", style="Title.TLabel").pack(side="left")
-    ttk.Label(header, text="   Linux · Steam-free · New World build 22469132", style="Sub.TLabel").pack(side="left", pady=(px(10), 0))
+    def _native_png():
+        if bg_state["native"] is not None:
+            return bg_state["native"]
+        path = hero_image_path()
+        if path is None or path.suffix.lower() != ".png":
+            return None
+        try:
+            bg_state["native"] = tk.PhotoImage(file=str(path))
+        except tk.TclError:
+            bg_state["native"] = None
+        return bg_state["native"]
+
+    def paint_background(width: int, height: int) -> None:
+        photo = None
+        rgb = render_hero_rgb(width, height)
+        if rgb is not None:
+            try:
+                from PIL import Image, ImageTk
+                photo = ImageTk.PhotoImage(Image.frombytes("RGB", (width, height), rgb))
+            except Exception:  # noqa: BLE001
+                photo = None
+        if photo is None:
+            native = _native_png()
+            if native is not None:
+                # No Pillow: integer zoom/subsample only, centered crop.
+                iw, ih = native.width(), native.height()
+                if iw * height >= ih * width:  # image relatively wider -> fit height
+                    if ih >= height:
+                        photo = native.subsample(max(1, ih // height))
+                    else:
+                        photo = native.zoom(max(1, height // ih))
+                else:
+                    if iw >= width:
+                        photo = native.subsample(max(1, iw // width))
+                    else:
+                        photo = native.zoom(max(1, width // iw))
+        bg_state["photo"] = photo  # keep a reference
+        if photo is None:
+            canvas.configure(bg=BG)
+            if bg_state["item"] is not None:
+                canvas.delete(bg_state["item"])
+                bg_state["item"] = None
+            return
+        if bg_state["item"] is None:
+            bg_state["item"] = canvas.create_image(width // 2, height // 2, image=photo, anchor="center")
+            canvas.tag_lower(bg_state["item"])
+        else:
+            canvas.itemconfigure(bg_state["item"], image=photo)
+            canvas.coords(bg_state["item"], width // 2, height // 2)
+            canvas.tag_lower(bg_state["item"])
+
+    header = tk.Frame(canvas, bg=BG)
+    tk.Label(header, text="SOULWARDEN", bg=BG, fg=GOLD, font=title_font).pack(side="left")
+    tk.Label(header, text="   COMMUNITY EDITION", bg=BG, fg=GOLD_HI, font=("Noto Sans", 11, "bold")).pack(side="left", pady=(px(10), 0))
+    tk.Label(header, text="    ·    Linux · Steam-free · New World build 22469132", bg=BG, fg="#C3C8D2", font=base_font).pack(side="left", pady=(px(10), 0))
     status_pill = tk.Label(header, text="  Checking…  ", bg=CARD2, fg=MUTED, font=("Noto Sans", 10, "bold"), padx=px(10), pady=px(4))
     status_pill.pack(side="right")
 
-    body = ttk.Frame(outer)
-    body.pack(fill="both", expand=True)
-    body.columnconfigure(0, weight=1, uniform="c")
-    body.columnconfigure(1, weight=1, uniform="c")
-
-    def card(parent, title, row, col, colspan=1):
-        f = tk.Frame(parent, bg=CARD, highlightbackground=BORDER, highlightthickness=1, padx=px(14), pady=px(12))
-        f.grid(row=row, column=col, columnspan=colspan, sticky="nsew", padx=px(6), pady=px(6))
+    def card(title):
+        f = tk.Frame(canvas, bg=CARD, highlightbackground=BORDER, highlightthickness=1, padx=px(14), pady=px(12))
         ttk.Label(f, text=title, style="Head.TLabel").pack(anchor="w", pady=(0, px(8)))
         return f
 
     # Server
-    c_server = card(body, "SERVER", 0, 0)
+    c_server = card("SERVER")
     mode_var = tk.StringVar(value=cfg.get("MODE", "lan") if cfg.get("MODE", "lan") in ("lan", "tailscale", "custom") else "lan")
     custom_var = tk.StringVar(value=cfg.get("SERVER", ""))
     row = ttk.Frame(c_server, style="Card.TFrame"); row.pack(fill="x")
@@ -231,7 +346,7 @@ def run_tk() -> None:
     ttk.Button(crow, text="Check Server", style="Ghost.TButton", command=lambda: check_server()).pack(anchor="e")
 
     # Account
-    c_acct = card(body, "ACCOUNT", 0, 1)
+    c_acct = card("ACCOUNT")
     acct_mode = tk.StringVar(value="guest" if cfg.get("USERNAME") else "local")
     ttk.Radiobutton(c_acct, text="Guest Sign-In", value="guest", variable=acct_mode).pack(anchor="w")
     user_var = tk.StringVar(value=cfg.get("USERNAME", ""))
@@ -252,7 +367,7 @@ def run_tk() -> None:
     ttk.Entry(nrow, textvariable=name_var).pack(fill="x")
 
     # Game folder
-    c_game = card(body, "GAME FOLDER", 1, 0)
+    c_game = card("GAME FOLDER")
     game_var = tk.StringVar(value=default_game_dir(cfg))
     game_status = ttk.Label(c_game, text="", style="Muted.TLabel")
     grow = ttk.Frame(c_game, style="Card.TFrame"); grow.pack(fill="x")
@@ -275,7 +390,7 @@ def run_tk() -> None:
     refresh_game()
 
     # Runtime
-    c_rt = card(body, "PROTON RUNTIME", 1, 1)
+    c_rt = card("PROTON RUNTIME")
     runtimes = detect_runtimes()
     labels = [l for l, _ in runtimes]
     rt_var = tk.StringVar()
@@ -433,16 +548,14 @@ def run_tk() -> None:
         else:
             log(f"Folder: {target}")
 
-    actions = ttk.Frame(outer)
-    actions.pack(fill="x", pady=(px(8), px(8)))
+    actions = tk.Frame(canvas, bg=BG)
     btn_launch = ttk.Button(actions, text="Launch Soulwarden", style="Gold.TButton", command=launch)
     btn_launch.pack(side="left")
     btn_stage = ttk.Button(actions, text="Verify & Stage Files", style="Ghost.TButton", command=stage)
     btn_stage.pack(side="left", padx=(px(10), 0))
     ttk.Button(actions, text="Open Wine Prefix / Logs", style="Ghost.TButton", command=open_prefix).pack(side="left", padx=(px(10), 0))
 
-    log_frame = tk.Frame(outer, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
-    log_frame.pack(fill="both", expand=True)
+    log_frame = tk.Frame(canvas, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
     text = tk.Text(log_frame, bg="#0A0C10", fg=TEXT, insertbackground=GOLD, relief="flat", height=10,
                    font=("Noto Sans Mono", 10), wrap="word", padx=px(10), pady=px(8))
     scroll = ttk.Scrollbar(log_frame, command=text.yview)
@@ -463,7 +576,71 @@ def run_tk() -> None:
             pass
         root.after(120, drain)
 
-    log("Soulwarden Linux launcher ready. Settings: " + str(CONFIG_FILE))
+    placed = {
+        "header": canvas.create_window(0, 0, window=header, anchor="nw"),
+        "server": canvas.create_window(0, 0, window=c_server, anchor="nw"),
+        "acct": canvas.create_window(0, 0, window=c_acct, anchor="nw"),
+        "game": canvas.create_window(0, 0, window=c_game, anchor="nw"),
+        "rt": canvas.create_window(0, 0, window=c_rt, anchor="nw"),
+        "actions": canvas.create_window(0, 0, window=actions, anchor="nw"),
+        "log": canvas.create_window(0, 0, window=log_frame, anchor="nw"),
+    }
+
+    def layout(_event=None) -> None:
+        width = max(1, canvas.winfo_width())
+        height = max(1, canvas.winfo_height())
+        if bg_state["size"] != (width, height):
+            bg_state["size"] = (width, height)
+            paint_background(width, height)
+        margin = px(24)
+        gap = px(14)
+        content_w = min(width - 2 * margin, px(1320))
+        content_w = max(content_w, px(400))
+        x0 = (width - content_w) // 2
+        col_w = (content_w - gap) // 2
+
+        header.update_idletasks()
+        actions.update_idletasks()
+        head_h = header.winfo_reqheight()
+        act_h = actions.winfo_reqheight()
+        y = margin
+        canvas.coords(placed["header"], x0, y)
+        canvas.itemconfigure(placed["header"], width=content_w, height=head_h)
+        y += head_h + px(14)
+
+        row1_h = max(c_server.winfo_reqheight(), c_acct.winfo_reqheight())
+        row2_h = max(c_game.winfo_reqheight(), c_rt.winfo_reqheight())
+        canvas.coords(placed["server"], x0, y)
+        canvas.itemconfigure(placed["server"], width=col_w, height=row1_h)
+        canvas.coords(placed["acct"], x0 + col_w + gap, y)
+        canvas.itemconfigure(placed["acct"], width=col_w, height=row1_h)
+        y += row1_h + gap
+        canvas.coords(placed["game"], x0, y)
+        canvas.itemconfigure(placed["game"], width=col_w, height=row2_h)
+        canvas.coords(placed["rt"], x0 + col_w + gap, y)
+        canvas.itemconfigure(placed["rt"], width=col_w, height=row2_h)
+        y += row2_h + gap
+
+        canvas.coords(placed["actions"], x0, y)
+        canvas.itemconfigure(placed["actions"], width=content_w, height=act_h)
+        y += act_h + gap
+
+        log_h = max(px(120), height - y - margin)
+        canvas.coords(placed["log"], x0, y)
+        canvas.itemconfigure(placed["log"], width=content_w, height=log_h)
+        if bg_state["item"] is not None:
+            canvas.tag_lower(bg_state["item"])
+
+    def on_canvas_resize(event) -> None:
+        if bg_state["after"] is not None:
+            root.after_cancel(bg_state["after"])
+        bg_state["after"] = root.after(40, layout)
+
+    canvas.bind("<Configure>", on_canvas_resize)
+    root.after(80, layout)
+    root.after(400, layout)
+
+    log(APP_TITLE + " (Linux, Steam-free) ready. Settings: " + str(CONFIG_FILE))
     drain()
     root.after(300, check_server)
     root.mainloop()
@@ -477,7 +654,12 @@ def run_gtk() -> None:
     cfg = read_config()
     css = f"""
     window, .bg {{ background-color: {BG}; color: {TEXT}; }}
-    .card {{ background-color: {CARD}; border: 1px solid {BORDER}; border-radius: 10px; padding: 12px; }}
+    .clear, .clear > box, box.clear {{ background-color: transparent; background-image: none; }}
+    .scrim {{ background-color: rgba(8, 11, 16, 0.28); }}
+    #sw-log-scroll, #sw-log-scroll viewport {{ background-color: transparent; background-image: none; border: 1px solid rgba(70, 80, 100, 0.7); }}
+    #sw-log, #sw-log text {{ background-color: rgba(8, 10, 14, 0.55); }}
+    .card {{ background-color: rgba(21, 25, 34, 0.86); border: 1px solid rgba(70, 80, 100, 0.85); border-radius: 10px; padding: 12px; }}
+    .badge {{ color: {GOLD_HI}; font-weight: bold; font-size: 12px; }}
     .title {{ color: {GOLD}; font-size: 26px; font-weight: bold; }}
     .head {{ color: {GOLD}; font-weight: bold; font-size: 12px; }}
     .muted {{ color: {MUTED}; }}
@@ -486,7 +668,8 @@ def run_gtk() -> None:
     button:hover {{ background-color: #252C3D; }}
     button.gold {{ background-color: {GOLD}; color: #14110A; font-weight: bold; border: none; padding: 10px 20px; }}
     button.gold:hover {{ background-color: {GOLD_HI}; }}
-    textview, textview text {{ background-color: #0A0C10; color: {TEXT}; font-family: monospace; }}
+    scrolledwindow, scrolledwindow viewport, viewport, scrolledwindow > viewport {{ background-color: transparent; background-image: none; }}
+    textview, textview text {{ background-color: rgba(8, 10, 14, 0.55); color: {TEXT}; font-family: monospace; }}
     radiobutton, checkbutton {{ color: {TEXT}; }}
     label {{ color: {TEXT}; }}
     """.encode()
@@ -494,19 +677,70 @@ def run_gtk() -> None:
     provider.load_from_data(css)
     Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 
-    win = Gtk.Window(title="Soulwarden — Linux Launcher")
+    win = Gtk.Window(title=APP_TITLE)
     win.set_default_size(1000, 780)
+    win.maximize()  # open maximized / fit to screen; default size is the restore size
     win.connect("destroy", Gtk.main_quit)
+
+    overlay = Gtk.Overlay()
+    win.add(overlay)
+    # Gtk.Image + GdkPixbuf scaling: no pycairo / cairo foreign-struct dependency.
+    hero_area = Gtk.Image()
+    hero_area.set_halign(Gtk.Align.FILL)
+    hero_area.set_valign(Gtk.Align.FILL)
+    overlay.add(hero_area)
+    hero_pix = {"pb": None, "size": (0, 0)}
+    hero_file = hero_image_path()
+    if hero_file is not None:
+        try:
+            from gi.repository import GdkPixbuf
+            hero_pix["pb"] = GdkPixbuf.Pixbuf.new_from_file(str(hero_file))
+        except Exception:  # noqa: BLE001
+            hero_pix["pb"] = None  # graceful dark fallback
+
+    def refresh_hero(widget, allocation):
+        pb = hero_pix["pb"]
+        w, h = int(allocation.width), int(allocation.height)
+        if pb is None or w < 2 or h < 2 or hero_pix["size"] == (w, h):
+            return
+        hero_pix["size"] = (w, h)
+        try:
+            from gi.repository import GdkPixbuf
+            left, top, crop_w, crop_h = _cover_box(pb.get_width(), pb.get_height(), w, h)
+            scale = w / crop_w
+            scaled_w = max(w, int(round(pb.get_width() * scale)))
+            scaled_h = max(h, int(round(pb.get_height() * scale)))
+            scaled = pb.scale_simple(scaled_w, scaled_h, GdkPixbuf.InterpType.BILINEAR)
+            x = max(0, min(scaled_w - w, int(round(left * scale))))
+            y = max(0, min(scaled_h - h, int(round(top * scale))))
+            cropped = scaled.new_subpixbuf(x, y, w, h).copy()
+            shade = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, w, h)
+            shade.fill(0x0A0D13FF)
+            # Dark atmospheric scrim (~45%) so text stays sharp over the art.
+            shade.composite(cropped, 0, 0, w, h, 0, 0, 1.0, 1.0, GdkPixbuf.InterpType.NEAREST, 78)
+            hero_area.set_from_pixbuf(cropped)
+        except Exception:  # noqa: BLE001
+            hero_pix["pb"] = None
+
+    hero_area.connect("size-allocate", refresh_hero)
+    scrim = Gtk.Box()
+    scrim.get_style_context().add_class("scrim")
+    overlay.add_overlay(scrim)
+
     outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=18)
-    win.add(outer)
+    outer.get_style_context().add_class("clear")
+    overlay.add_overlay(outer)
 
     header = Gtk.Box(spacing=8)
     title = Gtk.Label(label="SOULWARDEN", xalign=0)
     title.get_style_context().add_class("title")
-    sub = Gtk.Label(label="Linux · Steam-free · New World build 22469132", xalign=0)
+    badge = Gtk.Label(label="COMMUNITY EDITION", xalign=0)
+    badge.get_style_context().add_class("badge")
+    sub = Gtk.Label(label="  ·  Linux · Steam-free · New World build 22469132", xalign=0)
     sub.get_style_context().add_class("muted")
     pill = Gtk.Label(label="Checking…")
     header.pack_start(title, False, False, 0)
+    header.pack_start(badge, False, False, 6)
     header.pack_start(sub, False, False, 0)
     header.pack_end(pill, False, False, 0)
     outer.pack_start(header, False, False, 0)
@@ -613,8 +847,9 @@ def run_gtk() -> None:
     outer.pack_start(actions, False, False, 0)
 
     scroll = Gtk.ScrolledWindow()
+    scroll.set_name("sw-log-scroll")
     scroll.set_min_content_height(180)
-    view = Gtk.TextView(); view.set_editable(False); view.set_cursor_visible(False); view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+    view = Gtk.TextView(); view.set_name("sw-log"); view.set_editable(False); view.set_cursor_visible(False); view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
     scroll.add(view)
     outer.pack_start(scroll, True, True, 0)
     buf = view.get_buffer()

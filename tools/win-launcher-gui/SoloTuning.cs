@@ -29,6 +29,23 @@ public sealed class SoloTuning
     public double TradingPostTax = 0.05;
     public double TradingPostListingFee = 0.03;
     public bool SoloMarketAutoBuyback;
+    // Aeternum parity toggles: independent of the preset (the backend keeps them across preset changes).
+    public bool FtuePrologue;
+    public bool BeachArrivalBaseline = true;
+    public bool RestedXpEnabled = true;
+    // Phase 5C / 5E / 6D: independent of the economy preset (the backend keeps them across preset changes).
+    public double DeathDurabilityLoss = 10.0;
+    public double FtBaseAzoth = 50.0;
+    public double FtAzothPer100m = 5.0;
+    public double FtAzothPer10Load = 4.0;
+    public double FtCostMultiplier = 1.0;
+    public double ShrineRadius = 30.0;
+    public bool RequireDiscovered = true;
+    public string ScalingPreset = "full_group";
+    public double ExpeditionHp = 1.0;
+    public double ExpeditionDamage = 1.0;
+
+    public const double ExpeditionMin = 0.15, ExpeditionMax = 2.0;
 
     public SoloTuning Clone() => (SoloTuning)MemberwiseClone();
 
@@ -66,7 +83,39 @@ public sealed class SoloTuning
         && Same(TradingPostTax, o.TradingPostTax) && Same(TradingPostListingFee, o.TradingPostListingFee)
         && SoloMarketAutoBuyback == o.SoloMarketAutoBuyback;
 
-    public bool SameAll(SoloTuning o) => SameValues(o) && UnlockCosmetics == o.UnlockCosmetics;
+    public bool SameAll(SoloTuning o) => SameValues(o) && UnlockCosmetics == o.UnlockCosmetics
+        && FtuePrologue == o.FtuePrologue && BeachArrivalBaseline == o.BeachArrivalBaseline && RestedXpEnabled == o.RestedXpEnabled
+        && SamePhase56(o);
+
+    public bool SamePhase56(SoloTuning o) =>
+        Same(DeathDurabilityLoss, o.DeathDurabilityLoss) && Same(FtBaseAzoth, o.FtBaseAzoth) && Same(FtAzothPer100m, o.FtAzothPer100m)
+        && Same(FtAzothPer10Load, o.FtAzothPer10Load) && Same(FtCostMultiplier, o.FtCostMultiplier) && Same(ShrineRadius, o.ShrineRadius)
+        && RequireDiscovered == o.RequireDiscovered && Same(ExpeditionHp, o.ExpeditionHp) && Same(ExpeditionDamage, o.ExpeditionDamage);
+
+    /// <summary>Phase 6D scaling preset names and their expedition enemy HP / damage multipliers.</summary>
+    public static readonly (string Name, double Hp, double Damage)[] ScalingPresets =
+    {
+        ("solo", 0.30, 0.70),
+        ("duo", 0.50, 0.80),
+        ("trio", 0.70, 0.90),
+        ("full_group", 1.00, 1.00),
+    };
+
+    public static string ClassifyScaling(double hp, double damage)
+    {
+        foreach (var (name, h, d) in ScalingPresets)
+            if (Same(hp, h) && Same(damage, d)) return name;
+        return "custom";
+    }
+
+    public static string ScalingLabel(string preset) => preset switch
+    {
+        "solo" => "Solo (1p)",
+        "duo" => "Duo (2p)",
+        "trio" => "Trio (3p)",
+        "full_group" => "Full Group (5p)",
+        _ => "Custom",
+    };
 
     /// <summary>Classifies like the backend: vanilla / solo-balanced / solo-relaxed when values match, else custom.</summary>
     public string Classify(IReadOnlyDictionary<string, SoloTuning> presets)
@@ -115,6 +164,20 @@ public sealed class SoloTuning
         t.TradingPostTax = Num("tradingPostTaxRate", 0.05);
         t.TradingPostListingFee = Num("tradingPostListingFeeRate", 0.03);
         t.SoloMarketAutoBuyback = Bool("soloMarketAutoBuyback", false);
+        t.FtuePrologue = Bool("ftuePrologue", false);
+        t.BeachArrivalBaseline = Bool("beachArrivalBaseline", true);
+        t.RestedXpEnabled = Bool("restedXpEnabled", true);
+        t.DeathDurabilityLoss = Num("deathDurabilityLossPercent", 10.0);
+        t.FtBaseAzoth = Num("fastTravelBaseAzoth", 50.0);
+        t.FtAzothPer100m = Num("fastTravelAzothPer100m", 5.0);
+        t.FtAzothPer10Load = Num("fastTravelAzothPer10Load", 4.0);
+        t.FtCostMultiplier = Num("fastTravelCostMultiplier", 1.0);
+        t.ShrineRadius = Num("shrineDiscoveryRadius", 30.0);
+        t.RequireDiscovered = Bool("requireDiscoveredDestination", true);
+        t.ExpeditionHp = Num("expeditionEnemyHpMultiplier", 1.0);
+        t.ExpeditionDamage = Num("expeditionEnemyDamageMultiplier", 1.0);
+        t.ScalingPreset = e.TryGetProperty("scalingPreset", out var sp) && sp.ValueKind == JsonValueKind.String
+            ? sp.GetString() ?? "custom" : ClassifyScaling(t.ExpeditionHp, t.ExpeditionDamage);
         return t;
     }
 
@@ -146,6 +209,20 @@ public sealed class SoloTuning
                 w.WriteBoolean("soloMarketAutoBuyback", SoloMarketAutoBuyback);
             }
             w.WriteBoolean("unlockAllStoreCosmetics", UnlockCosmetics);
+            // Always sent (preset or custom): the backend applies these patch fields after any preset.
+            w.WriteBoolean("ftuePrologue", FtuePrologue);
+            w.WriteBoolean("beachArrivalBaseline", BeachArrivalBaseline);
+            w.WriteBoolean("restedXpEnabled", RestedXpEnabled);
+            // Phase 5C / 5E / 6D knobs: always sent as explicit values (applied by the backend after any preset).
+            w.WriteNumber("deathDurabilityLossPercent", Math.Round(DeathDurabilityLoss, 2));
+            w.WriteNumber("fastTravelBaseAzoth", Math.Round(FtBaseAzoth, 2));
+            w.WriteNumber("fastTravelAzothPer100m", Math.Round(FtAzothPer100m, 2));
+            w.WriteNumber("fastTravelAzothPer10Load", Math.Round(FtAzothPer10Load, 2));
+            w.WriteNumber("fastTravelCostMultiplier", Math.Round(FtCostMultiplier, 3));
+            w.WriteNumber("shrineDiscoveryRadius", Math.Round(ShrineRadius, 2));
+            w.WriteBoolean("requireDiscoveredDestination", RequireDiscovered);
+            w.WriteNumber("expeditionEnemyHpMultiplier", Math.Round(ExpeditionHp, 3));
+            w.WriteNumber("expeditionEnemyDamageMultiplier", Math.Round(ExpeditionDamage, 3));
             w.WriteEndObject();
         }
         return Encoding.UTF8.GetString(ms.ToArray());

@@ -17,7 +17,7 @@ EXTRACT_DIR="${SOULWARDEN_RUNTIME_EXTRACT_DIR:-${RUNTIME_DIR}/extracted}"
 LOG_DIR="${XDG_STATE_HOME:-${HOME}/.local/state}/soulwarden/logs"
 
 LAN_HOST="127.0.0.1"
-TAILSCALE_HOST="100.64.0.10"
+TAILSCALE_HOST="203.0.113.10"
 DEFAULT_HTTP_PORT="32200"
 DEFAULT_DTLS_PORT="32210"
 HOOK_SHA256="6347A3EFC04284F2E7BE9DF5C60AA9DEE3C36B8DA54646D4F7EE0C6E898C455D"
@@ -58,7 +58,7 @@ Soulwarden Linux launcher (Steam-free)
 
 Usage: play-soulwarden-linux.sh [options] [-- extra game arguments]
 
-  --mode lan|tailscale|custom   Server preset (lan = 127.0.0.1, tailscale = 100.64.0.10; use --server for your own address)
+  --mode lan|tailscale|custom   Server preset (lan = 127.0.0.1, tailscale = 203.0.113.10; use --server for your own address)
   --server URL|HOST[:PORT]      Custom server (implies --mode custom), e.g. http://host:32200
   --game-dir PATH               New World build 22469132 folder (contains Bin64/NewWorld.exe)
   --proton auto|bundled|cachyos|PATH

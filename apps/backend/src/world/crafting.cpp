@@ -197,6 +197,23 @@ std::uint64_t Crafting::fee_of(const gamedata::Recipe& recipe, bool chargeFee, s
     return recipe.tax ? std::max<std::uint64_t>(1, base) : base;
 }
 
+
+/** Phase 8A: Gypsum Kiln orb and cast recipes are marked unsupported only because refining has no trade-skill rank table,
+ *  a cooldown has only a count (the 0-second color-to-orb recipes), or the reward event has no rank table. Those rules do
+ *  not block the craft: the recipe gives its output, and the cooldown rules of Phase 8A apply. */
+bool kiln_causes_supported(const gamedata::Recipe& recipe) {
+    if (recipe.stations.size() != 1 || recipe.stations.front() != "gypsumstation1" || recipe.unsupported.empty()) {
+        return false;
+    }
+    for (const std::string& cause : recipe.unsupported) {
+        if (cause != "a cooldown with only a time or only a count (no rule)" && cause != "refining with no rank table of its trade skill"
+            && cause != "reward event of a progression with no rank table") {
+            return false;
+        }
+    }
+    return true;
+}
+
 CraftVerdict Crafting::check(Entity& character, const gamedata::Recipe*& recipe, const CraftRequest* request, std::uint32_t quantity,
                              std::optional<StationContext>& station, const gamedata::CraftingStation*& row, std::vector<CraftCost>& costs,
                              CraftOutput& output, std::vector<std::string>& selected, std::string& detail, bool needStation) const {
@@ -221,7 +238,7 @@ CraftVerdict Crafting::check(Entity& character, const gamedata::Recipe*& recipe,
     if (recipe == nullptr) {
         return CraftVerdict::unknownRecipe;
     }
-    if (!recipe->unsupported.empty()) {
+    if (!recipe->unsupported.empty() && !kiln_causes_supported(*recipe)) {
         detail = recipe->unsupported.front();
         return CraftVerdict::unsupported;
     }
@@ -237,30 +254,37 @@ CraftVerdict Crafting::check(Entity& character, const gamedata::Recipe*& recipe,
         }
     }
     if (!recipe->expansion.empty()) {
-        detail = recipe->expansion;
-        return CraftVerdict::expansion;
+        // Phase 8A: Unlock expansion-gated Gypsum Kiln / endgame recipes (e.g. Expansion2023) when the character owns that expansion.
+        const auto sameCi = [](std::string_view a, std::string_view b) {
+            if (a.size() != b.size()) return false;
+            for (std::size_t i = 0; i < a.size(); ++i) {
+                const char la = (a[i] >= 'A' && a[i] <= 'Z') ? static_cast<char>(a[i] + 32) : a[i];
+                const char lb = (b[i] >= 'A' && b[i] <= 'Z') ? static_cast<char>(b[i] + 32) : b[i];
+                if (la != lb) return false;
+            }
+            return true;
+        };
+        const gamedata::ProgressionTables* tables = m_world.options().progressionTables;
+        const bool ownsExpansion = tables != nullptr && tables->loaded() && tables->owned_expansion() != nullptr
+                                   && sameCi(tables->owned_expansion()->id, recipe->expansion);
+        if (!ownsExpansion) {
+            detail = recipe->expansion;
+            return CraftVerdict::expansion;
+        }
     }
     if (quantity == 0 || quantity > crafting_rules::kMaxQuantity) {
         return CraftVerdict::badQuantity;
     }
-    // Stage 3.7b: the crafts that are left in the cooldown window of the recipe (live check L6: the client limits its count to them).
-    if (recipe->cooldownQuantity > 0) {
+    // Stage 3.7b / Phase 8A: timed cooldown window (a 0-second cooldown like Gypsum color->orb refining has no window limit).
+    if (recipe->cooldownQuantity > 0 && recipe->cooldownSeconds > 0 && m_world.solo_tuning().craftCooldownMultiplier > 0.0F) {
         const std::uint32_t left = cooldown_left(character, *recipe);
         if (quantity > left) {
             detail = std::to_string(quantity) + " of " + std::to_string(left) + " left";
             return CraftVerdict::cooldown;
         }
     }
-    // Stage 3.7b: the trade skill experience of the event needs its progression row (the progression tables); else no craft of the recipe.
-    if (!recipe->event.empty()) {
-        const gamedata::CraftEvent* event = m_data->event(recipe->event);
-        const gamedata::ProgressionTables* tables = m_world.options().progressionTables;
-        if (event != nullptr && !event->progression.empty() && event->reward > 0.0F
-            && (tables == nullptr || !tables->loaded() || tables->progression(event->progression) == nullptr)) {
-            detail = "no progression row of " + event->progression;
-            return CraftVerdict::noData;
-        }
-    }
+    // Stage 3.7b / Phase 8A: a reward event whose progression has no row (SPEXP_Gypsum names SeasonPass) gives no experience
+    // (experience_of); it does not refuse the craft.
     // The costs: one entry for each ingredient of the recipe, in its order, of the type Item (the client converts each selection to such
     // an entry: 0x5BA9FB0). An item ingredient needs its item, a category ingredient a member of the category. The quantity of an entry is
     // not the cost (the client sends 1): the cost is the quantity of the recipe. A command takes the first member of a category.
@@ -588,6 +612,13 @@ CraftExperience Crafting::experience_of(const Entity& character, const gamedata:
     if (event == nullptr || event->progression.empty() || event->reward <= 0.0F) {
         return experience;
     }
+    {
+        // Phase 8A: no progression row for the event (SPEXP_Gypsum names SeasonPass): the craft gives no experience of it.
+        const gamedata::ProgressionTables* tables = m_world.options().progressionTables;
+        if (tables == nullptr || !tables->loaded() || tables->progression(event->progression) == nullptr) {
+            return experience;
+        }
+    }
     // The base of one job (client 0x5C47AC0, craftingscreenv4.luac): the reward of the event times the units of the valid ingredients that
     // are not a currency (the tool skips an entry with no type; a currency is a cause). floor: the client shows math.floor of the total.
     std::uint64_t units = 0;
@@ -616,7 +647,7 @@ CraftExperience Crafting::experience_of(const Entity& character, const gamedata:
 }
 
 std::uint32_t Crafting::cooldown_left(const Entity& character, const gamedata::Recipe& recipe) const {
-    if (recipe.cooldownQuantity == 0) {
+    if (recipe.cooldownQuantity == 0 || recipe.cooldownSeconds == 0 || m_world.solo_tuning().craftCooldownMultiplier <= 0.0F) {
         return std::numeric_limits<std::uint32_t>::max();
     }
     const auto found = character.craftCooldowns.find(recipe.crc);
@@ -970,13 +1001,19 @@ void Crafting::run(const std::string& characterId, std::uint64_t serial) {
         // CooldownQuantity; live check L6), else one more craft in the window. The end on the run clock (the row) and on the world clock.
         std::optional<CraftCooldown> cooldown;
         const WorldClock::time_point now = m_world.clock().now();
-        if (job.cooldownQuantity > 0) {
+        const std::uint32_t scaledCooldownSeconds =
+            job.cooldownSeconds == 0
+                ? 0U
+                : static_cast<std::uint32_t>(
+                      std::max<long long>(0, std::llround(static_cast<double>(job.cooldownSeconds)
+                                                          * static_cast<double>(m_world.solo_tuning().craftCooldownMultiplier))));
+        if (job.cooldownQuantity > 0 && scaledCooldownSeconds > 0) {
             const auto found = character->craftCooldowns.find(job.recipeCrc);
             if (found != character->craftCooldowns.end() && now < found->second.end) {
                 cooldown = found->second;
                 ++cooldown->used;
             } else {
-                const auto window = std::chrono::seconds(job.cooldownSeconds);
+                const auto window = std::chrono::seconds(scaledCooldownSeconds);
                 cooldown = CraftCooldown{job.recipe, 1,
                                          m_world.world_time().run_ns()
                                              + static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(window).count()),
@@ -1165,7 +1202,7 @@ CraftPreview Crafting::preview(const std::string& characterId, const std::string
     std::vector<std::string> selected;
     preview.verdict = check(*character, recipe, claims ? &*claims : nullptr, quantity, preview.station, preview.stationRow, preview.costs,
                             preview.output, selected, preview.detail, false);
-    if (recipe != nullptr && recipe->cooldownQuantity > 0) {
+    if (recipe != nullptr && recipe->cooldownQuantity > 0 && recipe->cooldownSeconds > 0 && m_world.solo_tuning().craftCooldownMultiplier > 0.0F) {
         preview.cooldownLeft = cooldown_left(*character, *recipe);
         const auto found = character->craftCooldowns.find(recipe->crc);
         if (found != character->craftCooldowns.end() && m_world.clock().now() < found->second.end) {

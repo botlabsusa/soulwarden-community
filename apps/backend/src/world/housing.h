@@ -33,6 +33,8 @@ enum class HousingError : std::uint8_t {
     recallOnCooldown,
     bagFull,
     storeFailed,
+    /** Phase 5E: the Azoth balance is below the cost of a recall cooldown reset (10 to 50 Azoth). */
+    notEnoughAzoth,
 };
 
 [[nodiscard]] const char* housing_error_text(HousingError error);
@@ -88,6 +90,8 @@ struct HousingCounts {
     std::uint64_t upkeepsPaid{0};
     std::uint64_t recalls{0};
     std::uint64_t cooldownResets{0};
+    /** Phase 5E: the Azoth paid for recall cooldown resets. */
+    std::uint64_t resetAzothPaid{0};
     std::uint64_t itemsPlaced{0};
     std::uint64_t itemsMoved{0};
     std::uint64_t itemsRemoved{0};
@@ -136,7 +140,10 @@ public:
     /** Teleports the character to their owned house (respects cooldown unless freeFastTravelAndRespec). */
     RecallHouseResult recall_to_house(Entity& character, std::uint64_t houseId);
 
-    /** Resets Recall to House cooldown for an owned house. */
+    /**
+     * Resets Recall to House cooldown for an owned house. Phase 5E: while a cooldown is active and freeFastTravelAndRespec is off,
+     * the reset costs clamp(round(10 + 40 * remaining / full cooldown), 10, 50) Azoth; notEnoughAzoth when the balance is below it.
+     */
     HousingError reset_recall_cooldown(Entity& character, std::uint64_t houseId);
 
     /** Places a housing item from the character's bag into an owned house (atomic SQLite write). */

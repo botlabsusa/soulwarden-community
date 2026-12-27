@@ -33,10 +33,69 @@ struct SoloTuning {
     float tradingPostTaxRate{0.05F};
     float tradingPostListingFeeRate{0.03F};
     bool soloMarketAutoBuyback{false};
+    /**
+     * Stage A (Aeternum new-player parity): a new character that skips the FTUE starts as on the beach after "Soul Survivor":
+     * +950 character experience, +150 coin units (1.50 coin), 3 Weak Health Potions, and starter weapon mastery (primary
+     * screen level 3, secondary screen level 2). The archetype trade skill boosts do not depend on this toggle. Default true.
+     */
+    bool beachArrivalBaseline{true};
+    /**
+     * Stage B (Aeternum parity): the rested experience pool. When on, a character that logged out in a settlement and was offline
+     * for more than 8 hours gets 1% of the experience of its level per hour past the 8 hours (times restedXpAccrualMultiplier), up to
+     * 150%, and each gain of character experience takes the same amount from the pool as bonus. Default true.
+     */
+    bool restedXpEnabled{true};
+    /** Stage B: scales the offline accrual of the rested pool (0 to 10, default 1). */
+    float restedXpAccrualMultiplier{1.0F};
+    /**
+     * Stage C1 (Aeternum parity): a new character that does not skip the FTUE starts in the synthetic ftue_v2 prologue.
+     * Default false: a new character starts on the Windsward beach, as before.
+     */
+    bool ftuePrologue{false};
+    /**
+     * Phase 5C: the share of the maximum durability that each durable item of the paperdoll and of the bag loses at a PvE death of the
+     * character (0 to 50, default 10: 10%). 0: no durability loss. No item is dropped on death.
+     */
+    double deathDurabilityLossPercent{10.0};
+    /**
+     * Phase 5E: spendable Azoth, shrine discovery, and the fast-travel cost.
+     * Cost = ceil((fastTravelBaseAzoth + fastTravelAzothPer100m * distance_m / 100
+     *             + fastTravelAzothPer10Load * load / 10) * fastTravelCostMultiplier), 0 with freeFastTravelAndRespec.
+     * The base 50 is the Aeternum rule; the distance and load rates (5 per 100 m, 4 per 10 load) are 2021 background values.
+     */
+    double fastTravelBaseAzoth{50.0};
+    double fastTravelAzothPer100m{5.0};
+    double fastTravelAzothPer10Load{4.0};
+    double fastTravelCostMultiplier{1.0};
+    /** Radius in meters around a travel place (spirit shrine or inn) that discovers it, and around a shrine that counts as an origin. */
+    double shrineDiscoveryRadius{30.0};
+    /** A fast-travel destination must be discovered by the character. */
+    bool requireDiscoveredDestination{true};
+    /**
+     * Phase 6D (#83): the Solo/Co-op Scaling Presets. expeditionEnemyHpMultiplier and expeditionEnemyDamageMultiplier scale each creature
+     * spawned inside an expedition instance (modes Dungeon*), on top of the elite/boss multipliers and the mutation tier multipliers.
+     * Clamped 0.15 to 2.0, default 1.0. scalingPreset names the preset that set them (solo, duo, trio, full_group, or custom).
+     */
+    std::string scalingPreset{"solo-balanced"};
+    float expeditionEnemyHpMultiplier{1.0F};
+    float expeditionEnemyDamageMultiplier{1.0F};
+    /**
+     * Phase 8A: Solo unlock for the 260 glyph/tarot/sarcophagus/script-locked Elite Chest placements (all 470 Elite Chests
+     * lootable with their persistent 23 h / 82,800 s per-character lockout). False in vanilla default for upstream test parity;
+     * true in solo-balanced and solo-relaxed presets.
+     */
+    bool unlockLockedEliteChests{false};
+    /**
+     * Phase 8A: Multiplier for timed crafting/Gypsum Kiln cooldowns (0.0 to 1.0, default 1.0 = vanilla timers).
+     * 0.0 disables timed recipe cooldowns for solo play; 0.5 halves them.
+     */
+    float craftCooldownMultiplier{1.0F};
 };
 
 inline constexpr float kMinRewardMultiplier = 1.0F;
 inline constexpr float kMaxRewardMultiplier = 5.0F;
+inline constexpr float kMinExpeditionMultiplier = 0.15F;
+inline constexpr float kMaxExpeditionMultiplier = 2.0F;
 inline constexpr float kMinEnemyMultiplier = 0.25F;
 inline constexpr float kMaxEnemyMultiplier = 1.0F;
 inline constexpr float kMinMarketFeeRate = 0.0F;

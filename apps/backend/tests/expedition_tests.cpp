@@ -98,6 +98,15 @@ bool has_point(const std::vector<Point>& list, const char* id) {
 }
 
 /** DG3E1 */
+/** The entrance of the fixture (StoryShop): mode Test_Expedition, the same DungeonEntrance the entrance object carries. */
+gamedata::DungeonEntrance expedition_entrance() {
+    gamedata::DungeonEntrance door;
+    door.mode = kExpedition;
+    door.solo = true;
+    door.slot = 3;
+    return door;
+}
+
 void entry_checks(const Options&) {
     ExpeditionShop shop;
     shop.enter();
@@ -116,7 +125,13 @@ void entry_checks(const Options&) {
     gamedata::GameMap map = expedition_map();
     map.mutableMode = true;
     shop.set_map(map);
-    refused(2, world::dungeon_result::kMutationDifficultyReq, "a mutation tier of a mutable mode (14)");
+    refused(4, world::dungeon_result::kMutationDifficultyReq, "a mutation tier above M3 of a mutable mode (14)");
+    // Phase 6D: the mutation tiers 1 to 3 of a mutable mode pass the difficulty check.
+    for (const std::uint32_t tier : {1U, 2U, 3U}) {
+        const std::uint32_t accepted = shop.instances().entrance_result(a, expedition_entrance(), tier);
+        check(accepted != world::dungeon_result::kMutationDifficultyReq,
+              "DG3E1: Phase 6D accepts mutation tier " + std::to_string(tier) + " of a mutable mode (result=" + std::to_string(accepted) + ")");
+    }
     map = expedition_map();
     map.requiredLevel = 99;
     shop.set_map(map);
@@ -134,6 +149,7 @@ void entry_checks(const Options&) {
     map.terrain = "coatlicue/nw_test_noset_00";
     shop.set_map(map);
     refused(0, world::dungeon_result::kEntranceActivationFailure, "a level with no data set (10)");
+    // Phase 6D: the three tier checks above (tiers 1 to 3 of a mutable mode) are accepted (result 0) and are not refusals: still 6.
     check(shop.instances().counts().entranceRefused == 6 && !shop.instances().mode_runs(kExpedition),
           "the six refusals are counted; an expedition with no data set of its level does not run (the rule of the support manifest too)");
     // The entry: the group of one character (decision D7: the minimum 1; MinGroupSize 3 of the data), the normal mode.
