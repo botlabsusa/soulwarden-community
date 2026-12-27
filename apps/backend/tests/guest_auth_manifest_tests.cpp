@@ -68,7 +68,7 @@ void test_ga1_schema_hash_and_sessions(const Options& options) {
 
     state::Store store;
     check(store.open(dbPath.string()), "GA1: open fresh SQLite store");
-    check(store.schema_version() == 32, "GA1: schema_version is 30");
+    check(store.schema_version() == 33, "GA1: schema_version is 30");
 
     // Password hashing & verification
     const std::string h1 = service::GuestAuth::hash_password("S3cur3Pass!", 10000);
@@ -205,7 +205,7 @@ void test_ga2_auth_admin_and_gateway_enforcement(const Options& options) {
         check(res.status == 200, "GA2: GET /admin/v1/guests returns 200");
         check(res.body.find("pbkdf2-sha256") == std::string::npos, "GA2: GET /admin/v1/guests never leaks hash");
         const json doc = json::parse(res.body);
-        check(doc["schemaVersion"] == 32 && doc["requireGuestAuth"] == false && doc["guestCount"] == 1,
+        check(doc["schemaVersion"] == 33 && doc["requireGuestAuth"] == false && doc["guestCount"] == 1,
               "GA2: GET /admin/v1/guests returns expected metadata");
     }
 
@@ -387,7 +387,7 @@ void test_ga3_manifest_and_whitelisted_files(const Options& options) {
         check(res.status == 200, "GA3: GET /v1/client/manifest.json returns 200");
         const json doc = json::parse(res.body);
         check(doc["serverVersion"] == "testrev-schema28"
-                  && doc["schemaVersion"] == 32
+                  && doc["schemaVersion"] == 33
                   && doc["requiredClientBuild"] == "22469132"
                   && doc["requiredExePath"] == "Bin64/NewWorld.exe"
                   && doc["requiredExeSha256"] == service::kRequiredExeSha256

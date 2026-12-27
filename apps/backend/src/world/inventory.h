@@ -300,6 +300,35 @@ struct RepairResult {
     }
 };
 
+/** Phase 9A: the result of an Umbral gear score upgrade (700 to 800). */
+struct UmbralUpgradeResult {
+    ItemError error{ItemError::none};
+    std::string detail;
+    std::string itemId;
+    std::uint32_t gearScoreBefore{0};
+    std::uint32_t gearScoreAfter{0};
+    std::uint64_t shardsSpent{0};
+    std::uint64_t shardsRemaining{0};
+    [[nodiscard]] bool ok() const {
+        return error == ItemError::none && detail.empty();
+    }
+};
+
+/** Phase 9A: the result of socketing a cut gem or Runeglass gem into gear. */
+struct GemSocketResult {
+    ItemError error{ItemError::none};
+    std::string detail;
+    std::string targetItemId;
+    std::string gemItemId;
+    std::string gemPerkId;
+    std::string replacedPerkId;
+    std::size_t perkSlot{0};
+    bool isRuneglass{false};
+    [[nodiscard]] bool ok() const {
+        return error == ItemError::none && detail.empty();
+    }
+};
+
 class Inventory {
 public:
     /** @param catalog The item catalog, or null: then the system gives no item. */
@@ -667,6 +696,26 @@ public:
      * that pay, nothing changes.
      */
     RepairResult repair_all(const std::string& characterId, bool useRepairKit);
+
+    /** Phase 9A: Umbral gear score upgrade constants and progressive cost curve (GS 700 -> 800). */
+    static constexpr std::uint32_t kUmbralMinGearScore = 700;
+    static constexpr std::uint32_t kUmbralMaxGearScore = 800;
+    static constexpr const char* kUmbralShardItemId = "UmbralShardT1";
+    [[nodiscard]] static std::uint64_t umbral_upgrade_cost(std::uint32_t fromGearScore, std::uint32_t toGearScore);
+
+    /**
+     * Phase 9A: upgrades an eligible GS 700+ item in the bag (container 1) or paperdoll (container 2) up to targetGearScore (<= 800),
+     * consuming UmbralShardT1 from unlocked bag slots atomically in one transaction and refreshing equipped Gear.
+     */
+    UmbralUpgradeResult upgrade_gear_umbral(const std::string& characterId, int container, std::uint32_t slot,
+                                            std::uint32_t targetGearScore);
+
+    /**
+     * Phase 9A: sockets a cut gem or Runeglass gem from gemBagSlot into a compatible gear item in targetContainer (1 bag, 2 paperdoll)
+     * at targetSlot, replacing any existing gem perk or using an empty perk slot, consuming 1 gem atomically and refreshing equipped Gear.
+     */
+    GemSocketResult socket_gem(const std::string& characterId, int targetContainer, std::uint32_t targetSlot,
+                               std::uint32_t gemBagSlot);
 
     /**
      * Phase 5C: the durability loss of a PvE death: each durable item (maxDurability > 0) of the paperdoll and of the bag loses

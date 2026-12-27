@@ -100,7 +100,7 @@ reached the server by. Any other `Host` gets the advertised address.
 
 ## Soulwarden Community HTTP routes
 
-The player database is SQLite schema v32. Admin routes need the admin token in the
+The player database is SQLite schema v33. Admin routes need the admin token in the
 `X-Soulwarden-Admin` header.
 
 | Route | Access | Purpose |
@@ -128,6 +128,7 @@ The player database is SQLite schema v32. Admin routes need the admin token in t
 | `GET`/`POST /admin/v1/salvage-repair` | admin | Gear salvage, repair, repair parts, death durability loss. |
 | `GET`/`POST /admin/v1/travel-network` | admin | Azoth, discovered shrines and places, fast-travel cost and travel. |
 | `GET`/`POST /admin/v1/mutators` | admin | Mutated expedition M1-M3 rotations, affixes, and active expeditions. |
+| `GET`/`POST /admin/v1/endgame` | admin | Endgame gear of a character: Umbral Shard upgrades from gear score 700 to 800, gem and Runeglass socketing, and Azoth weapon mastery respec. |
 
 The upstream admin routes (`/admin/v1/state`, `/admin/v1/commands`, and the other
 `/admin/v1/catalog/*` routes) stay as described above.

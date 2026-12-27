@@ -215,6 +215,89 @@ enum class AbilityKind : std::uint8_t {
     penetratingShot,
     explosiveArrow,
     rapidShot,
+    // Phase 9C: remaining 69 active weapon abilities across all 15 weapons (90 total).
+    // Sword & Shield (6)
+    reverseStab,
+    whirlingBlade,
+    leapingStrike,
+    shieldBash,
+    shieldRush,
+    defiantStance,
+    // Rapier (5 new; Riposte above)
+    tondo,
+    flurry,
+    flourishAndFinish,
+    fleche,
+    evade,
+    // Hatchet (6)
+    berserk,
+    feralRush,
+    ragingTorrent,
+    rendingThrow,
+    socialDistancing,
+    infectedThrow,
+    // Spear (6)
+    javelin,
+    sweep,
+    cyclone,
+    skewer,
+    perforate,
+    vaultKick,
+    // Greatsword (6)
+    relentlessRush,
+    crosscut,
+    skywardSlash,
+    calamityCounter,
+    steadfastStrike,
+    roaringRupture,
+    // Bow (3 new; Penetrating Shot, Explosive Arrow, Rapid Shot above)
+    poisonShot,
+    evadeShot,
+    rainOfArrows,
+    // Musket (5 new; Traps above)
+    powerShot,
+    powderBurn,
+    shootersStance,
+    stickyBomb,
+    stoppingPower,
+    // Blunderbuss (6)
+    clawShot,
+    netShot,
+    azothShrapnelBlast,
+    splittingGrenade,
+    mortarCharge,
+    blastShot,
+    // Fire Staff (6)
+    pillarOfFire,
+    meteorShower,
+    fireball,
+    incinerate,
+    flamethrower,
+    burnOut,
+    // Ice Gauntlet (5 new; Ice Pylon above)
+    iceSpikes,
+    iceStorm,
+    windChill,
+    iceShower,
+    entombed,
+    // Void Gauntlet (6)
+    voidBlade,
+    oblivion,
+    petrifyingScream,
+    orbOfDecay,
+    balefulTether,
+    essenceRupture,
+    // Life Staff (3 new; Beacon, Divine Embrace, Sacred Ground above)
+    splashOfLight,
+    orbOfProtection,
+    lightsEmbrace,
+    // Flail (6)
+    arcaneSmite,
+    arcaneEruption,
+    arcaneVortex,
+    barrage,
+    trip,
+    wardingBludgeon,
 };
 
 /** @return The English name of an ability, for a log line ("Wrecking Ball"). */
@@ -349,6 +432,11 @@ enum class PhaseKind : std::uint8_t {
      * starts the counter action, and at `at` of that action it hits the attacker of the countered hit one time.
      */
     counter,
+    /**
+     * Phase 9C: a forward strike, cone, beam, ranged shot, or targeted AoE along the caster's aim direction.
+     * Supports single-target shots (maxTargets == 1), melee/cone/beam sweeps, and ranged AoEs (snapToTarget).
+     */
+    forward,
 };
 
 /** One effect that a hit of a phase gives to a creature. */
@@ -399,6 +487,12 @@ struct PhasePlan {
      * factor 0). Empty: none.
      */
     std::string pull;
+    /** Phase 9C (PhaseKind::forward): forward reach, half-width, fallback offset, target cap, and ranged AoE target snapping. */
+    float range{0.0F};
+    float width{0.0F};
+    float offset{0.0F};
+    std::uint32_t maxTargets{0};
+    bool snapToTarget{false};
 };
 
 /** One action of layer 0 of a character for its observers in the movement of a cast (the numbers of the client: L7-D). */
@@ -469,6 +563,10 @@ struct HealPlan {
     std::string payment;
     /** The status rows of the spell (StatusEffects). The press resolves them. */
     std::vector<std::string> statuses;
+    /** Phase 9C: AoE ally+self heal (Splash of Light, Orb of Protection, Flail Chain Heal) and debuff cleanse count. */
+    bool aoe{false};
+    float aoeRadius{0.0F};
+    unsigned cleanse{0};
 };
 
 /** The plan of a cast: the phases for the nodes of the character. */
@@ -511,6 +609,10 @@ struct CastPlan {
      * no client casts at once.
      */
     bool aimed{false};
+    /** Phase 9C: explicit mana cost row id (ability-data.json manaCosts), self-statuses applied on cast, and self-cleanse count. */
+    std::string manaCostId;
+    std::vector<std::string> selfStatuses;
+    unsigned cleanse{0};
     /**
      * Stage B1: the action of the ability in the ability action list of the weapon ("Bow_RapidShot"; the condition InAction of a row), and
      * its data (the projectile data of format 2: the fragment, its clips, its casts, its transitions to the abilities). The press resolves
@@ -1036,6 +1138,10 @@ private:
     void mark_motion(Entity& character);
     /** The hit of the counter phase of a cast on the attacker of the countered hit (stage 3.3b-S4). */
     void counter_hit(std::uint64_t cast, std::uint32_t phase, EntityId attacker, float reach);
+    /** Phase 9C: executes a PhaseKind::forward strike/cone/shot/targeted-AoE phase. */
+    void run_forward(std::uint64_t cast, std::uint32_t phase);
+    /** Phase 9C: removes up to limit dispellable debuffs from target. */
+    unsigned cleanse_debuffs(Entity& target, unsigned limit);
 
     World& m_world;
     const gamedata::AbilityData* m_data;
@@ -1071,5 +1177,8 @@ private:
     [[nodiscard]] std::optional<std::string> missing_fragment_part(const gamedata::WeaponActionSet& graph, std::uint32_t first,
                                                                    const SkillSet& skills) const;
 };
+
+/** Phase 9C: builds the CastPlan for the 69 newly-wired active weapon abilities across all 15 weapons. */
+[[nodiscard]] std::optional<CastPlan> weapon_ability_plan(AbilityKind kind, const SkillSet& skills, const gamedata::AbilityData* data);
 
 } // namespace soulwarden::backend::world

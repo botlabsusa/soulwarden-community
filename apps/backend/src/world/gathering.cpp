@@ -487,6 +487,9 @@ GatherParts Gathering::parts_of(const Entity& character, const gamedata::Gathera
             }
             parts.toolSpeed = tool->minEfficiency + part * (tool->maxEfficiency - tool->minEfficiency);
             parts.multiplier += tool->multiplier;
+            if (tool->multiplier > 0.0F) {
+                parts.yieldBonus += tool->multiplier - 1.0F;
+            }
             parts.toolItem = item->itemId;
             parts.toolGearScore = item->gearScore;
             // The perks of the tool (its places and the fixed perks of its definition): their affix and ability rows and the statuses
@@ -510,7 +513,11 @@ GatherParts Gathering::parts_of(const Entity& character, const gamedata::Gathera
                                                              {"ROL", &parts.rollEffects}, {"MULT", &parts.multiplier},
                                                              {"INS", &parts.instant}}) {
                             const std::string column = prefix + row.tradeskill;
-                            *target += (cells->number(column) + status_value(cells->text(statusColumn), column)) * perk.potency;
+                            const float value = (cells->number(column) + status_value(cells->text(statusColumn), column)) * perk.potency;
+                            *target += value;
+                            if (target == &parts.multiplier) {
+                                parts.yieldBonus += value;
+                            }
                         }
                     };
                     for (const std::string& id : perk.perk->affixes) {
@@ -535,7 +542,9 @@ GatherParts Gathering::parts_of(const Entity& character, const gamedata::Gathera
         parts.multiplier += values.multiplier;
         parts.effects += effect_sum(character, "EFF" + row.tradeskill);
         parts.rollEffects += effect_sum(character, "ROL" + row.tradeskill);
-        parts.multiplier += effect_sum(character, "MULT" + row.tradeskill);
+        const float yield = effect_sum(character, "MULT" + row.tradeskill);
+        parts.multiplier += yield;
+        parts.yieldBonus += values.multiplier + yield;
         parts.instant += effect_sum(character, "INS" + row.tradeskill);
     }
     // Stage QG1: the GainGatherRate card of the territory at the position of the character (docs/systems/progression-and-skills.md).
@@ -777,6 +786,17 @@ bool Gathering::no_roll(const gamedata::GatherableRow& row, NodeKind kind) {
     return row.quest || (kind == NodeKind::encounter && (row.loot.empty() || row.loot == "Empty"));
 }
 
+std::uint32_t Gathering::yield_quantity(std::uint32_t quantity, float bonus, float draw) {
+    if (quantity == 0 || bonus == 0.0F || !std::isfinite(bonus)) {
+        return quantity;
+    }
+    const double scaled = static_cast<double>(quantity) * std::clamp(1.0 + static_cast<double>(bonus), 0.0, 10.0);
+    const double whole = std::floor(scaled + 1.0e-4);
+    const double rest = scaled - whole;
+    const double total = whole + (rest > 1.0e-4 && static_cast<double>(draw) < rest ? 1.0 : 0.0);
+    return static_cast<std::uint32_t>(std::clamp(total, 1.0, 1.0e6));
+}
+
 bool Gathering::complete(Entity& character, const InteractionContext& context) {
     const std::string characterId = character.characterId;
     const auto found = m_work.find(characterId);
@@ -835,6 +855,16 @@ bool Gathering::complete(Entity& character, const InteractionContext& context) {
         const std::uint32_t root = *m_world.rewards().tables()->table_index(row.loot);
         items = m_world.rewards().grant_items(m_world.rewards().roll_root(root, loot), character.progression.level);
         ++m_counts.rolls;
+        // Phase 9E: the yield bonus of the tool, the rank, and the MULT parts scales the stacked materials of a trade skill node.
+        if (work.parts.yieldBonus != 0.0F && !row.tradeskill.empty() && work.kind != NodeKind::encounter) {
+            const gamedata::ItemCatalog* catalog = m_world.options().itemCatalog;
+            for (GrantItem& item : items) {
+                const gamedata::ItemDefinition* definition = catalog != nullptr ? catalog->find(item.itemId) : nullptr;
+                if (definition != nullptr && definition->maxStack > 1) {
+                    item.quantity = yield_quantity(item.quantity, work.parts.yieldBonus, m_world.random_unit());
+                }
+            }
+        }
     }
     const gamedata::GatheringEvent* event = row.event.empty() ? nullptr : m_data->event(row.event);
     // Stage 1.8c: the quest drops of the character (TaskGatherItems, TaskGatherAndReturnItems: ItemDropVC names the gatherable row). They

@@ -35,6 +35,15 @@ constexpr const char* kSavageDivideLevel = "nw_dungeon_firstlight_01";
 constexpr const char* kGlacialTarnLevel = "nw_dungeon_greatcleave_00";
 constexpr const char* kCatacombsLevel = "nw_catacomb_00";
 constexpr const char* kCatacombsMode = "Catacombs";
+constexpr const char* kLighthouseLevel = "nw_dungeon_dunwood_02";
+constexpr const char* kLighthouseMode = "DungeonDunwood02";
+// Phase 9D: the solo-scaled raids and the 10-player seasonal trials.
+constexpr const char* kHiveOfGorgonsLevel = "nw_raid_cutlasskeys_00";
+constexpr const char* kHiveOfGorgonsMode = "RaidCutlassKeys00";
+constexpr const char* kIsleOfNightLevel = "nw_raid_monarchbluff_00";
+constexpr const char* kIsleOfNightMode = "RaidMonarchsBluffs00";
+constexpr const char* kHatcheryTenMode = "TrialSeason01";
+constexpr const char* kRuneForgeTenMode = "TrialSeason04";
 
 // Phase 6C: the Catacombs run.
 constexpr float kCatacombsRunSeconds = 1800.0F;
@@ -713,12 +722,334 @@ bool solo(const Instance& instance) {
     return instance.members.size() <= 1;
 }
 
+
+/** Phase 9B: The Lighthouse (DungeonDunwood02, nw_dungeon_dunwood_02, Lv 65) with solo-latch adaptations. */
+const std::vector<PuzzleStep>& lighthouse_steps() {
+    static const std::vector<PuzzleStep> steps = [] {
+        std::vector<PuzzleStep> s;
+
+        PuzzleStep mirrors;
+        mirrors.id = "beacon_mirrors";
+        mirrors.name = "Align the three Lighthouse mirror pads (solo-latched)";
+        mirrors.kind = PuzzleStepKind::latch;
+        mirrors.radius = 6.0F;
+        mirrors.pads = {{"mirror_west", P{499.0F, 512.0F, 82.0F}},
+                        {"mirror_north", P{504.0F, 516.0F, 82.0F}},
+                        {"mirror_east", P{508.0F, 512.0F, 82.0F}}};
+        mirrors.padsNeeded = 3;
+        s.push_back(mirrors);
+
+        PuzzleStep warden;
+        warden.id = "keeper_warden";
+        warden.name = "Defeat Warden of the Beacon";
+        warden.kind = PuzzleStepKind::boss;
+        warden.needs = {"beacon_mirrors"};
+        warden.boss = "keeper_warden";
+        s.push_back(warden);
+
+        PuzzleStep lantern;
+        lantern.id = "lantern_channel";
+        lantern.name = "Survive the Lighthouse Lantern Channel";
+        lantern.kind = PuzzleStepKind::timer;
+        lantern.needs = {"keeper_warden"};
+        lantern.places = {P{517.0F, 529.0F, 82.0F}};
+        lantern.radius = 7.0F;
+        lantern.seconds = 30.0F;
+        lantern.waveKind = "lighthouse_sentry";
+        lantern.waveGroup = 2;
+        lantern.waveSolo = 1;
+        lantern.wavesGroup = 2;
+        lantern.wavesSolo = 1;
+        s.push_back(lantern);
+
+        PuzzleStep storm;
+        storm.id = "storm_summoner";
+        storm.name = "Defeat Spectral Storm Summoner";
+        storm.kind = PuzzleStepKind::boss;
+        storm.needs = {"lantern_channel"};
+        storm.boss = "storm_summoner";
+        s.push_back(storm);
+
+        PuzzleStep seal;
+        seal.id = "lighthouse_seal";
+        seal.name = "Unlock the Beacon Summit Seal (solo-latched)";
+        seal.kind = PuzzleStepKind::latch;
+        seal.needs = {"storm_summoner"};
+        seal.radius = 6.0F;
+        seal.pads = {{"seal_lower", P{530.0F, 542.0F, 82.0F}},
+                     {"seal_upper", P{534.0F, 546.0F, 82.0F}}};
+        seal.padsNeeded = 2;
+        s.push_back(seal);
+
+        PuzzleStep sovereign;
+        sovereign.id = "beacon_sovereign";
+        sovereign.name = "Defeat Scourge of the Lighthouse";
+        sovereign.kind = PuzzleStepKind::boss;
+        sovereign.needs = {"lighthouse_seal"};
+        sovereign.boss = "beacon_sovereign";
+        s.push_back(sovereign);
+        return s;
+    }();
+    return steps;
+}
+
+
+/** Phase 9D: Hive of Gorgons (RaidCutlassKeys00, nw_raid_cutlasskeys_00, Lv 65, 10 players / min 6, solo-scaled).
+ * The glyph pillars of chapter 1 and the split gates of chapter 3 are solo-latched: a pad stays latched once a member steps on it. */
+const std::vector<PuzzleStep>& hive_of_gorgons_steps() {
+    static const std::vector<PuzzleStep> steps = [] {
+        std::vector<PuzzleStep> s;
+
+        PuzzleStep glyphs;
+        glyphs.id = "glyph_pillars";
+        glyphs.name = "Align the two glyph pillars of the Echidna chamber (solo-latched)";
+        glyphs.kind = PuzzleStepKind::latch;
+        glyphs.radius = 6.0F;
+        glyphs.pads = {{"glyph_pillar_01", P{976.2781F, 1271.524F, 94.0F}},
+                       {"glyph_pillar_02", P{998.3029F, 1271.7842F, 94.0F}}};
+        glyphs.padsNeeded = 2;
+        s.push_back(glyphs);
+
+        PuzzleStep echidna;
+        echidna.id = "hercyne_echidna";
+        echidna.name = "Defeat Echidna";
+        echidna.kind = PuzzleStepKind::boss;
+        echidna.boss = "hercyne_echidna";
+        echidna.needs = {"glyph_pillars"};
+        s.push_back(echidna);
+
+        PuzzleStep typhon;
+        typhon.id = "hercyne_typhon";
+        typhon.name = "Defeat Typhon";
+        typhon.kind = PuzzleStepKind::boss;
+        typhon.boss = "hercyne_typhon";
+        typhon.needs = {"hercyne_echidna"};
+        s.push_back(typhon);
+
+        PuzzleStep split;
+        split.id = "split_gates";
+        split.name = "Open the two split gates of the Broodmother palace (solo-latched)";
+        split.kind = PuzzleStepKind::latch;
+        split.radius = 6.0F;
+        split.needs = {"hercyne_typhon"};
+        split.pads = {{"split_gate_a", P{1238.8F, 791.3F, 195.4F}},
+                      {"split_gate_b", P{1202.9F, 790.5F, 195.4F}}};
+        split.padsNeeded = 2;
+        s.push_back(split);
+
+        PuzzleStep broodmother;
+        broodmother.id = "hercyne_broodmother";
+        broodmother.name = "Defeat the Broodmother";
+        broodmother.kind = PuzzleStepKind::boss;
+        broodmother.boss = "hercyne_broodmother";
+        broodmother.needs = {"split_gates"};
+        s.push_back(broodmother);
+        return s;
+    }();
+    return steps;
+}
+
+/** Phase 9D: Isle of Night (RaidMonarchsBluffs00, nw_raid_monarchbluff_00, Lv 70, 10 players / min 6, solo-scaled).
+ * The pressure plates and the relic drops of the stronghold puzzle are solo-latched. */
+const std::vector<PuzzleStep>& isle_of_night_steps() {
+    static const std::vector<PuzzleStep> steps = [] {
+        std::vector<PuzzleStep> s;
+
+        PuzzleStep jesters;
+        jesters.id = "twin_jesters";
+        jesters.name = "Defeat the Twin Jesters";
+        jesters.kind = PuzzleStepKind::boss;
+        jesters.boss = "twin_jesters";
+        s.push_back(jesters);
+
+        PuzzleStep plates;
+        plates.id = "stronghold_plates";
+        plates.name = "Latch the stronghold pressure plates (solo-latched)";
+        plates.kind = PuzzleStepKind::latch;
+        plates.radius = 6.0F;
+        plates.needs = {"twin_jesters"};
+        plates.pads = {{"plate_1a", P{802.5F, 356.7F, 83.4F}},
+                       {"plate_2a", P{721.5F, 228.2F, 83.4F}},
+                       {"plate_7a", P{744.0F, 276.0F, 101.6F}}};
+        plates.padsNeeded = 3;
+        s.push_back(plates);
+
+        PuzzleStep relics;
+        relics.id = "relic_drops";
+        relics.name = "Place the four relics (solo-latched)";
+        relics.kind = PuzzleStepKind::latch;
+        relics.radius = 6.0F;
+        relics.needs = {"stronghold_plates"};
+        relics.pads = {{"relic_1", P{762.6235F, 260.9298F, 82.5507F}},
+                       {"relic_2", P{753.3306F, 313.5626F, 82.5396F}},
+                       {"relic_3", P{754.5F, 307.1F, 82.6F}},
+                       {"relic_4", P{761.5087F, 267.2302F, 82.59F}}};
+        relics.padsNeeded = 4;
+        s.push_back(relics);
+
+        PuzzleStep heiress;
+        heiress.id = "lost_heiress";
+        heiress.name = "Defeat Dahut, the Lost Heiress";
+        heiress.kind = PuzzleStepKind::boss;
+        heiress.boss = "lost_heiress";
+        heiress.needs = {"relic_drops"};
+        s.push_back(heiress);
+
+        PuzzleStep thorpe;
+        thorpe.id = "lost_thorpe";
+        thorpe.name = "Defeat Thorpe, the Soul Dominion";
+        thorpe.kind = PuzzleStepKind::boss;
+        thorpe.boss = "lost_thorpe";
+        thorpe.needs = {"lost_heiress"};
+        s.push_back(thorpe);
+        return s;
+    }();
+    return steps;
+}
+
+/** Phase 9D: The Hatchery, 10-player mode (TrialSeason01 on nw_trial_season_02, Lv 66). Keyed by mode: the solo trial
+ * TrialSeason02Q12 of the same level gets no steps. */
+const std::vector<PuzzleStep>& hatchery_ten_steps() {
+    static const std::vector<PuzzleStep> steps = [] {
+        std::vector<PuzzleStep> s;
+
+        PuzzleStep bridge;
+        bridge.id = "hatchery_bridge";
+        bridge.name = "Raise the entry bridge of the Hatchery (solo-latched)";
+        bridge.kind = PuzzleStepKind::latch;
+        bridge.radius = 6.0F;
+        bridge.pads = {{"bridge_player_side", P{1056.4259F, 1004.6132F, 91.8488F}},
+                       {"bridge_boss_side", P{1056.4259F, 1057.9644F, 91.6683F}}};
+        bridge.padsNeeded = 2;
+        s.push_back(bridge);
+
+        PuzzleStep flamekeeper;
+        flamekeeper.id = "flamekeeper";
+        flamekeeper.name = "Defeat Hadish Azar, Keeper of Flame";
+        flamekeeper.kind = PuzzleStepKind::boss;
+        flamekeeper.boss = "flamekeeper";
+        flamekeeper.needs = {"hatchery_bridge"};
+        s.push_back(flamekeeper);
+        return s;
+    }();
+    return steps;
+}
+
+/** Phase 9D: The Winter Rune Forge, 10-player mode (TrialSeason04 on nw_trial_season_04, Lv 70). Keyed by mode: the solo trial
+ * TrialSeason04Q05 of the same level gets no steps. */
+const std::vector<PuzzleStep>& rune_forge_ten_steps() {
+    static const std::vector<PuzzleStep> steps = [] {
+        std::vector<PuzzleStep> s;
+
+        PuzzleStep icicles;
+        icicles.id = "icicle_runes";
+        icicles.name = "Break the ice floor with the icicles (solo-latched)";
+        icicles.kind = PuzzleStepKind::latch;
+        icicles.radius = 6.0F;
+        icicles.pads = {{"icicle_1", P{272.0F, 259.0F, 243.0035F}},
+                        {"icicle_2", P{289.0424F, 276.3654F, 243.438F}},
+                        {"icicle_3", P{294.4095F, 273.5719F, 242.8951F}}};
+        icicles.padsNeeded = 3;
+        s.push_back(icicles);
+
+        PuzzleStep dragon;
+        dragon.id = "ophidian_construct";
+        dragon.name = "Defeat the Ancient Ophidian Construct";
+        dragon.kind = PuzzleStepKind::boss;
+        dragon.boss = "ophidian_construct";
+        dragon.needs = {"icicle_runes"};
+        s.push_back(dragon);
+
+        PuzzleStep guardian;
+        guardian.id = "ice_guardian";
+        guardian.name = "Defeat the Ice Guardian";
+        guardian.kind = PuzzleStepKind::boss;
+        guardian.boss = "ice_guardian";
+        guardian.needs = {"ophidian_construct"};
+        s.push_back(guardian);
+        return s;
+    }();
+    return steps;
+}
+
+/** Phase 9D: a scripted boss of a 10-player trial mode. The kind is in the level set without a spawn point, so the solo trial of
+ * the same level never makes it; the instance of the 10-player mode spawns it (spawn_ten_player_bosses). */
+struct TenPlayerBoss {
+    const char* id;
+    const char* kind;
+    const char* name;
+    const char* role;
+    std::uint32_t level;
+    P position;
+    std::uint64_t coinRewardCents;
+    std::uint32_t xpReward;
+    const char* requiresBoss;
+};
+
+const std::vector<TenPlayerBoss>& hatchery_ten_bosses() {
+    static const std::vector<TenPlayerBoss> bosses = {
+        {"flamekeeper", "Evil_Knight_Flamekeeper_Boss", "Hadish Azar, Keeper of Flame", "final_boss", 66,
+         P{1057.0149F, 1032.7137F, 92.7409F}, 50000, 8000, ""},
+    };
+    return bosses;
+}
+
+const std::vector<TenPlayerBoss>& rune_forge_ten_bosses() {
+    static const std::vector<TenPlayerBoss> bosses = {
+        {"ophidian_construct", "icedragon_governor", "Ancient Ophidian Construct", "boss", 70,
+         P{284.0F, 264.0F, 243.0401F}, 45000, 7000, ""},
+        {"ice_guardian", "ancient_ice_guardian_trial_boss", "Ice Guardian", "final_boss", 70,
+         P{282.8989F, 362.3755F, 182.7714F}, 60000, 9000, "ophidian_construct"},
+    };
+    return bosses;
+}
+
+void spawn_ten_player_bosses(World& world, Instance& instance, const std::vector<TenPlayerBoss>& bosses) {
+    const gamedata::LevelData* level = world.levels().data_of(instance.space);
+    if (level == nullptr || !level->creature_part().loaded) {
+        return;
+    }
+    std::size_t spawned = 0;
+    for (const TenPlayerBoss& boss : bosses) {
+        gamedata::LevelBossEncounter encounter;
+        encounter.id = boss.id;
+        encounter.spawnId = std::string("phase9d-") + boss.id;
+        encounter.vitalsId = boss.kind;
+        encounter.name = boss.name;
+        encounter.role = boss.role;
+        encounter.level = boss.level;
+        encounter.posX = boss.position.x;
+        encounter.posY = boss.position.y;
+        encounter.posZ = boss.position.z;
+        encounter.triggerRadius = 36.0F;
+        encounter.coinRewardCents = boss.coinRewardCents;
+        encounter.xpReward = boss.xpReward;
+        if (boss.requiresBoss[0] != '\0') {
+            encounter.requiresBosses = {boss.requiresBoss};
+        }
+        const gamedata::CreatureKind* kind = level->creatures().find_kind(boss.kind);
+        if (kind != nullptr) {
+            encounter.creatureType = kind->creatureType;
+            encounter.vitalsCrc = kind->vitalsId;
+            if (world.creatures().spawn_member(level->creatures(), *kind, boss.position, 180.0F, 0, instance.id, nullptr,
+                                               instance.space) != nullptr) {
+                ++spawned;
+            }
+        }
+        instance.bossEncounters.push_back(std::move(encounter));
+    }
+    instance.content = true;
+    log::write("instances: 10-player trial instance %llu (%s): %zu boss encounter(s), %zu boss(es) spawned",
+               static_cast<unsigned long long>(instance.id), instance.mode.c_str(), bosses.size(), spawned);
+}
 } // namespace
 
 bool ExpeditionPuzzles::has_steps(std::string_view level) {
     return level == kGenesisLevel || level == kLazarusLevel || level == kDynastyMode || level == kBarnaclesLevel
            || level == kEmpyreanForgeLevel || level == kTempestLevel || level == kEnneadLevel || level == kSavageDivideLevel
-           || level == kGlacialTarnLevel || level == kCatacombsLevel || level == kCatacombsMode;
+           || level == kGlacialTarnLevel || level == kCatacombsLevel || level == kCatacombsMode || level == kLighthouseLevel || level == kLighthouseMode
+           || level == kHiveOfGorgonsLevel || level == kHiveOfGorgonsMode || level == kIsleOfNightLevel || level == kIsleOfNightMode
+           || level == kHatcheryTenMode || level == kRuneForgeTenMode;
 }
 
 const std::vector<PuzzleStep>& ExpeditionPuzzles::steps_of(std::string_view expedition) {
@@ -749,6 +1080,21 @@ const std::vector<PuzzleStep>& ExpeditionPuzzles::steps_of(std::string_view expe
     if (expedition == "glacial_tarn") {
         return glacial_tarn_steps();
     }
+    if (expedition == "lighthouse") {
+        return lighthouse_steps();
+    }
+    if (expedition == "hive_of_gorgons") {
+        return hive_of_gorgons_steps();
+    }
+    if (expedition == "isle_of_night") {
+        return isle_of_night_steps();
+    }
+    if (expedition == "hatchery_10p") {
+        return hatchery_ten_steps();
+    }
+    if (expedition == "rune_forge_10p") {
+        return rune_forge_ten_steps();
+    }
     return kNoSteps;
 }
 
@@ -775,6 +1121,20 @@ void ExpeditionPuzzles::start(Instance& instance) {
         instance.puzzles.expedition = "savage_divide";
     } else if (instance.level.level == kGlacialTarnLevel) {
         instance.puzzles.expedition = "glacial_tarn";
+    } else if (instance.level.level == kLighthouseLevel || instance.mode == kLighthouseMode || instance.map == kLighthouseMode) {
+        instance.puzzles.expedition = "lighthouse";
+    } else if (instance.level.level == kHiveOfGorgonsLevel || instance.mode == kHiveOfGorgonsMode || instance.map == kHiveOfGorgonsMode) {
+        instance.puzzles.expedition = "hive_of_gorgons";
+    } else if (instance.level.level == kIsleOfNightLevel || instance.mode == kIsleOfNightMode || instance.map == kIsleOfNightMode) {
+        instance.puzzles.expedition = "isle_of_night";
+    } else if (instance.mode == kHatcheryTenMode || instance.map == kHatcheryTenMode) {
+        // Phase 9D: only the 10-player mode of the level (the solo trial TrialSeason02Q12 shares nw_trial_season_02).
+        instance.puzzles.expedition = "hatchery_10p";
+        spawn_ten_player_bosses(m_world, instance, hatchery_ten_bosses());
+    } else if (instance.mode == kRuneForgeTenMode || instance.map == kRuneForgeTenMode) {
+        // Phase 9D: only the 10-player mode of the level (the solo trial TrialSeason04Q05 shares nw_trial_season_04).
+        instance.puzzles.expedition = "rune_forge_10p";
+        spawn_ten_player_bosses(m_world, instance, rune_forge_ten_bosses());
     } else if (instance.level.level == kCatacombsLevel || instance.mode == kCatacombsMode || instance.map == kCatacombsMode) {
         // Phase 6C: the Catacombs run starts with its timer of 30 minutes.
         instance.puzzles.expedition = "catacombs";

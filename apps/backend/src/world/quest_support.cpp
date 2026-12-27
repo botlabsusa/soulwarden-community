@@ -20,10 +20,12 @@
 #include "gamedata/item_catalog.h"
 #include "gamedata/mission_data.h"
 #include "gamedata/loot_tables.h"
+#include "gamedata/perk_data.h"
 #include "gamedata/poi_data.h"
 #include "gamedata/progression_tables.h"
 #include "gamedata/quest_data.h"
 #include "gamedata/trigger_data.h"
+#include "world/crafting.h"
 #include "world/ownership.h"
 #include "world/data_rules.h"
 #include "world/inventory.h"
@@ -127,6 +129,8 @@ bool enforces_location(std::uint8_t type) {
     case task_type::kCinematicStart:
     case task_type::kCinematicComplete:
     case task_type::kConversationState:
+    case task_type::kUseItems:
+    case task_type::kGatherCyclicState:
         return true;
     default:
         return gamedata::is_possession(type);
@@ -196,6 +200,10 @@ std::string reason_kind(const std::string& reason) {
     }
     static const std::vector<std::pair<std::string, std::string>> kinds{
         {"the engine has no evaluator for the task type ", "task: no evaluator for the type "},
+        {"the task has no TerritoryID", "task: a territory task with no TerritoryID"},
+        {"no bounds of the territory", "task: no bounds of its territory"},
+        {"the cyclic task ", "task: a cyclic puzzle task with no place"},
+        {"is not a consumable of the perk data", "task: a use task of an item that is not a consumable"},
         // Stage QG9a: the game modes that the backend does not run (one class for each cause).
         {"TaskGameMode with GameModeMustBeMutated", "task: TaskGameMode with GameModeMustBeMutated (no mutation context)"},
         {"TaskGameMode of the mode ", "task: TaskGameMode of a mode that the backend does not run"},
@@ -1187,7 +1195,7 @@ void QuestSupport::build() {
             }
             for (std::size_t at = 0; at < crafted.size(); ++at) {
                 const gamedata::Recipe& recipe = crafting->recipes()[at];
-                if (crafted[at] || !recipe.unsupported.empty() || recipe.item.empty()) {
+                if (crafted[at] || (!recipe.unsupported.empty() && !quest_recipe_supported(recipe)) || recipe.item.empty()) {
                     continue;
                 }
                 const bool inputs = std::all_of(recipe.ingredients.begin(), recipe.ingredients.end(), [&](const gamedata::RecipeIngredient& ingredient) {
@@ -1211,6 +1219,72 @@ void QuestSupport::build() {
                 if (inputs) {
                     crafted[at] = true;
                     changed = index.items.emplace(lower_text(recipe.item), "the recipe " + recipe.id).second || changed;
+                }
+            }
+        }
+    }
+    // Phase 9E: a temporary quest recipe whose ingredients are items of the world or of quests gives its output as a quest item, in the
+    // tree of each objective that names the recipe or its output.
+    if (const gamedata::CraftingData* crafting = options.craftingData; crafting != nullptr) {
+        std::unordered_map<std::string, const gamedata::Recipe*> byRecipe;
+        std::unordered_map<std::string, const gamedata::Recipe*> byOutput;
+        for (const gamedata::Recipe& recipe : crafting->recipes()) {
+            if (recipe.item.empty() || !quest_recipe_supported(recipe)) {
+                continue;
+            }
+            const auto known = [&](const std::string& id) {
+                const std::string item = lower_text(id);
+                return index.items.count(item) != 0 || index.questItems.count(item) != 0;
+            };
+            const bool inputs = std::all_of(recipe.ingredients.begin(), recipe.ingredients.end(), [&](const gamedata::RecipeIngredient& ingredient) {
+                switch (ingredient.type) {
+                case gamedata::IngredientType::item:
+                    return known(ingredient.id);
+                case gamedata::IngredientType::categoryAny:
+                case gamedata::IngredientType::categoryOnly: {
+                    const auto* members = crafting->members(ingredient.id);
+                    return members != nullptr && std::any_of(members->begin(), members->end(), [&](const auto& member) { return known(member.second); });
+                }
+                case gamedata::IngredientType::currency:
+                    return true;
+                case gamedata::IngredientType::invalid:
+                    return false;
+                }
+                return false;
+            });
+            if (inputs) {
+                byRecipe.emplace(lower_text(recipe.id), &recipe);
+                byOutput.emplace(lower_text(recipe.item), &recipe);
+            }
+        }
+        for (std::uint32_t at = 0; !byRecipe.empty() && at < objectives.size(); ++at) {
+            for (const QuestNode& node : objectives[at].nodes) {
+                if (node.task == gamedata::kNoTask) {
+                    continue;
+                }
+                const QuestTask& task = data.task(node.task);
+                std::vector<const gamedata::Recipe*> found;
+                const auto look = [&](const std::unordered_map<std::string, const gamedata::Recipe*>& map, const std::string& key) {
+                    if (const auto hit = map.find(key); hit != map.end()) {
+                        found.push_back(hit->second);
+                    }
+                };
+                if (task.type == task_type::kCraftRecipe || task.type == task_type::kRefineRecipe) {
+                    look(byRecipe, task.recipe);
+                } else if (task.type == task_type::kCraftMultipleRecipes) {
+                    for (const std::string& recipe : task.dropSources) {
+                        look(byRecipe, recipe);
+                    }
+                } else if (gamedata::is_possession(task.type) || task.type == task_type::kUseItems) {
+                    look(byOutput, lower_text(trimmed_copy(task.itemName)));
+                }
+                for (const gamedata::Recipe* recipe : found) {
+                    const std::string item = lower_text(recipe->item);
+                    index.questItems.emplace(item, "the quest recipe " + recipe->id);
+                    std::vector<std::string>& given = index.gives[at];
+                    if (std::find(given.begin(), given.end(), item) == given.end()) {
+                        given.push_back(item);
+                    }
                 }
             }
         }
@@ -1354,7 +1428,7 @@ QuestSupport::Row QuestSupport::evaluate(std::uint32_t at, const BoardMission* m
         if (const auto recipes = index.itemRecipes.find(item); recipes != index.itemRecipes.end() && options.craftingData != nullptr) {
             const gamedata::Recipe& recipe = options.craftingData->recipes()[recipes->second.front()];
             add("recipe", "the recipe " + recipe.id + ": "
-                              + (!recipe.unsupported.empty() ? "the crafting refuses it (" + recipe.unsupported.front() + ")"
+                              + (!recipe.unsupported.empty() && !quest_recipe_supported(recipe) ? "the crafting refuses it (" + recipe.unsupported.front() + ")"
                                                              : std::string("an ingredient with no supported source")));
         }
         if (causes.empty()) {
@@ -1590,6 +1664,48 @@ QuestSupport::Row QuestSupport::evaluate(std::uint32_t at, const BoardMission* m
                 fact.supplier = "the trigger volume " + task.targetTag;
             }
             break;
+        case task_type::kGoToTerritory: {
+            const gamedata::PoiData* pois = options.poiData;
+            if (task.territory == 0) {
+                block("the task has no TerritoryID: no territory (it never completes)");
+            } else if (pois == nullptr || !pois->loaded()
+                       || std::none_of(pois->territories().begin(), pois->territories().end(),
+                                       [&](const gamedata::Poi& territory) { return territory.territory == task.territory; })) {
+                block("no bounds of the territory " + std::to_string(task.territory) + " in the POI data");
+            } else {
+                fact.supplier = "the territory " + std::to_string(task.territory);
+            }
+            break;
+        }
+        case task_type::kGatherCyclicState:
+            if (!task.cyclicAt) {
+                block("the cyclic task " + task.itemName + " has no OverrideLocation and no pin of its puzzle in its objective");
+            } else {
+                fact.supplier = "the place of the cyclic puzzle " + task.itemName;
+            }
+            break;
+        case task_type::kUseItems: {
+            const std::string name = trimmed_copy(task.itemName);
+            const std::string item = lower_text(name);
+            const gamedata::PerkData* perks = m_world.perk_data();
+            if (name.empty()) {
+                block(blank_item(row.kind));
+            } else if (options.itemCatalog == nullptr || options.itemCatalog->find(name) == nullptr) {
+                block("the item catalog has no " + name);
+            } else if (perks == nullptr || perks->consumable(name) == nullptr) {
+                block("the item " + name + " is not a consumable of the perk data");
+            } else if (const auto world = index.items.find(item); world != index.items.end()) {
+                fact.supplier = "the use of " + name + " (" + world->second + ")";
+            } else if (const auto quest = index.questItems.find(item); quest != index.questItems.end()) {
+                fact.supplier = "the use of " + name + " (" + quest->second + "; the history decides)";
+                fact.questItem = item;
+            } else {
+                const auto [source, causes] = item_causes(task, false);
+                fact.itemSource = source;
+                block("no supported source gives the item " + name + " (" + causes + ")");
+            }
+            break;
+        }
         case task_type::kGoToPoi:
         case task_type::kGoToPoiOnTerritory:
         case task_type::kExitPoi:
@@ -1872,7 +1988,7 @@ QuestSupport::Row QuestSupport::evaluate(std::uint32_t at, const BoardMission* m
                 const gamedata::Recipe* row = options.craftingData != nullptr ? options.craftingData->recipe_of(recipe) : nullptr;
                 if (row == nullptr) {
                     cause = "the crafting data has no recipe " + recipe;
-                } else if (!row->unsupported.empty()) {
+                } else if (!row->unsupported.empty() && !quest_recipe_supported(*row)) {
                     cause = "the recipe " + recipe + " has a rule with no code: " + row->unsupported.front();
                 } else if (task.type == task_type::kRefineRecipe && !row->refining) {
                     cause = "the recipe " + recipe + " is not a refining recipe";

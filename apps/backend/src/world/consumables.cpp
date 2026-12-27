@@ -169,6 +169,10 @@ UseVerdict Consumables::use(const std::string& characterId, bool paperdoll, std:
     if (Entity* own = m_world.find_character(characterId)) {
         m_world.passives().consumable_used(*own, itemId, row->cooldown);
     }
+    // Phase 9E: TaskUseItems of the quests of the character.
+    if (Entity* own = m_world.find_character(characterId)) {
+        m_world.quests().item_used(*own, itemId);
+    }
     return counted(UseVerdict::used);
 }
 

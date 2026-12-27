@@ -1478,6 +1478,133 @@ service::HttpResponse post_salvage_repair(const Services& services, const AdminA
     });
 }
 
+json endgame_json(world::World& target, const std::string& characterId) {
+    world::Inventory& inventory = target.inventory();
+    const auto holdings = inventory.holdings(characterId);
+    const gamedata::CraftingData* craftData = target.crafting().data();
+    std::uint64_t umbralShards = 0;
+    json upgradable = json::array();
+    json gems = json::array();
+    if (holdings) {
+        const auto inspectItem = [&](const world::ItemInstance& item, int container, std::uint32_t slot) {
+            if (item.gearScore >= world::Inventory::kUmbralMinGearScore && item.gearScore < world::Inventory::kUmbralMaxGearScore) {
+                upgradable.push_back({{"container", container}, {"slot", slot}, {"itemId", item.itemId},
+                                      {"gearScore", item.gearScore},
+                                      {"nextStepCost", world::Inventory::umbral_upgrade_cost(item.gearScore, item.gearScore + 1)},
+                                      {"toMaxCost", world::Inventory::umbral_upgrade_cost(item.gearScore, world::Inventory::kUmbralMaxGearScore)}});
+            }
+            if (container == state::kContainerBag) {
+                if (item.itemId == world::Inventory::kUmbralShardItemId && (item.flags & world::kItemLocked) == 0) {
+                    umbralShards += item.quantity;
+                }
+                if (craftData != nullptr && craftData->loaded()) {
+                    if (const gamedata::CraftResource* res = craftData->resource_of(item.itemId);
+                        res != nullptr && (res->socket == "Gem" || res->socket == "Runeglass")) {
+                        gems.push_back({{"slot", slot}, {"itemId", item.itemId}, {"quantity", item.quantity},
+                                        {"socket", res->socket}, {"locked", (item.flags & world::kItemLocked) != 0}});
+                    }
+                }
+            }
+        };
+        for (std::uint32_t slot = 0; slot < holdings->bag.slots.size(); ++slot) {
+            if (holdings->bag.slots[slot].item) {
+                inspectItem(*holdings->bag.slots[slot].item, state::kContainerBag, slot);
+            }
+        }
+        for (const auto& [slot, entry] : holdings->equipment.slots) {
+            if (entry.item) {
+                inspectItem(*entry.item, state::kContainerPaperdoll, slot);
+            }
+        }
+    }
+    const auto skillView = target.skills().view(characterId);
+    const std::uint64_t azoth = skillView ? world::Skills::balance(skillView->skills, world::kAzothCurrency) : 0;
+    return json{
+        {"characterId", characterId},
+        {"azoth", azoth},
+        {"freeFastTravelAndRespec", target.solo_tuning().freeFastTravelAndRespec},
+        {"umbralShards", umbralShards},
+        {"umbralMinGearScore", world::Inventory::kUmbralMinGearScore},
+        {"umbralMaxGearScore", world::Inventory::kUmbralMaxGearScore},
+        {"upgradableGear", std::move(upgradable)},
+        {"gemsInBag", std::move(gems)},
+    };
+}
+
+service::HttpResponse get_endgame(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    const auto steamId = caller(access, context, refusal);
+    if (!steamId) {
+        return refusal;
+    }
+    const commands::QueryArguments query(context.request);
+    const std::string wanted = query.text("characterId").value_or(query.text("character").value_or(""));
+    return in_world(services, [wanted](world::World& target) -> service::HttpResponse {
+        const auto characterId = stage_b_character(target, wanted);
+        if (!characterId) {
+            return message(wanted.empty() ? 400 : 404, wanted.empty() ? "give characterId" : kNoCharacter);
+        }
+        return json_reply(200, endgame_json(target, *characterId).dump());
+    });
+}
+
+service::HttpResponse post_endgame(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    const auto steamId = caller(access, context, refusal);
+    if (!steamId) {
+        return refusal;
+    }
+    json body;
+    std::string parseErr;
+    if (!parse_json_object(context.request.body, false, body, parseErr)) {
+        return message(400, parseErr);
+    }
+    const std::string wanted = salvage_repair_character(body);
+    const std::string action = body.contains("action") && body["action"].is_string() ? body["action"].get<std::string>() : std::string{};
+    const auto whole = [&](const char* key, std::uint32_t fallback) -> std::uint32_t {
+        if (body.contains(key) && body[key].is_number_unsigned()) {
+            return body[key].get<std::uint32_t>();
+        }
+        return fallback;
+    };
+    const int container = static_cast<int>(whole("container", 1));
+    const std::uint32_t slot = whole("slot", 0);
+    const std::uint32_t targetGs = whole("targetGearScore", 0);
+    const std::uint32_t gemBagSlot = whole("gemBagSlot", 0);
+    const std::string weapon = body.contains("weapon") && body["weapon"].is_string() ? body["weapon"].get<std::string>() : std::string{};
+    return in_world(services, [=](world::World& target) -> service::HttpResponse {
+        const auto characterId = stage_b_character(target, wanted);
+        if (!characterId) {
+            return message(wanted.empty() ? 400 : 404, wanted.empty() ? "give characterId" : kNoCharacter);
+        }
+        json outcome;
+        if (action == "upgradeUmbral") {
+            const world::UmbralUpgradeResult r = target.inventory().upgrade_gear_umbral(*characterId, container, slot, targetGs);
+            outcome = {{"ok", r.ok()}, {"itemId", r.itemId}, {"gearScoreBefore", r.gearScoreBefore},
+                       {"gearScoreAfter", r.gearScoreAfter}, {"shardsSpent", r.shardsSpent}, {"shardsRemaining", r.shardsRemaining},
+                       {"error", r.ok() ? "" : (!r.detail.empty() ? r.detail : world::item_error_text(r.error))}};
+        } else if (action == "socketGem") {
+            const world::GemSocketResult r = target.inventory().socket_gem(*characterId, container, slot, gemBagSlot);
+            outcome = {{"ok", r.ok()}, {"targetItemId", r.targetItemId}, {"gemItemId", r.gemItemId}, {"gemPerkId", r.gemPerkId},
+                       {"replacedPerkId", r.replacedPerkId}, {"perkSlot", r.perkSlot}, {"isRuneglass", r.isRuneglass},
+                       {"error", r.ok() ? "" : (!r.detail.empty() ? r.detail : world::item_error_text(r.error))}};
+        } else if (action == "respecMastery") {
+            if (weapon.empty()) {
+                return message(400, "give weapon (e.g. SwordAbilityTable)");
+            }
+            const world::SkillResult r = target.skills().reset_tree(*characterId, gamedata::progression_id(weapon));
+            outcome = {{"ok", r.ok()}, {"rank", r.rank}, {"freePoints", r.freePoints},
+                       {"error", r.ok() ? "" : world::progress_error_text(r.error)}};
+        } else {
+            return message(400, "unknown action (expected upgradeUmbral, socketGem, respecMastery)");
+        }
+        json reply = endgame_json(target, *characterId);
+        reply["action"] = action;
+        reply["result"] = std::move(outcome);
+        return json_reply(200, reply.dump());
+    });
+}
+
 service::HttpResponse get_fishing(const Services& services, const AdminAccess& access, const RouteContext& context) {
     service::HttpResponse refusal;
     const auto steamId = caller(access, context, refusal);
@@ -2743,6 +2870,8 @@ void register_admin_routes(Router& router, const Services& services, const Admin
     router.add("POST", "", "/admin/v1/territory", "admin.territory_post", bind(post_territory));
     router.add("GET", "", "/admin/v1/guests", "admin.guests_get", bind(get_guests));
     router.add("POST", "", "/admin/v1/guests", "admin.guests_post", bind(post_guests));
+    router.add("GET", "", "/admin/v1/endgame", "admin.endgame_get", bind(get_endgame));
+    router.add("POST", "", "/admin/v1/endgame", "admin.endgame_post", bind(post_endgame));
 }
 
 } // namespace soulwarden::backend::server::http

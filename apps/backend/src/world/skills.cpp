@@ -1087,12 +1087,30 @@ SkillResult Skills::reset_tree(const std::string& characterId, std::uint32_t tab
         if (weapon->kind != gamedata::ProgressionKind::weapon) {
             return ProgressError::wrongKind;
         }
-        // The cost is in the currency "Azoth", which the backend does not have.
-        // A rank with no cost row has a cost that is not known: the reset is refused too.
+        // Phase 9A: Weapon Mastery respec charges authentic Azoth cost from the weapon rank table (0 for ranks 0-9,
+        // 6..50 for ranks 10-19) unless solo_tuning().freeFastTravelAndRespec is enabled. A rank with no cost row has
+        // an unknown cost and is refused.
         const std::uint32_t rank = skills.rank(table);
-        if (!m_world.solo_tuning().freeFastTravelAndRespec
-            && (rank >= weapon->ranks.resetCost.size() || weapon->ranks.resetCost[rank] != 0)) {
-            return ProgressError::costNotPaid;
+        std::uint64_t azothCost = 0;
+        if (!m_world.solo_tuning().freeFastTravelAndRespec) {
+            if (rank >= weapon->ranks.resetCost.size()) {
+                return ProgressError::costNotPaid;
+            }
+            azothCost = weapon->ranks.resetCost[rank];
+            if (azothCost > 0) {
+                const std::uint64_t available = balance(skills, kAzothCurrency);
+                if (available < azothCost) {
+                    return ProgressError::costNotPaid;
+                }
+                const std::uint32_t azothWire = gamedata::progression_id(kAzothCurrency);
+                const std::uint64_t next = available - azothCost;
+                if (next == 0) {
+                    skills.progressions.erase(azothWire);
+                } else {
+                    skills.progressions[azothWire] = ProgressionRank{0, next};
+                }
+                touched.ranks = true;
+            }
         }
         clear_tree(skills, table, touched);
         result.rank = rank;

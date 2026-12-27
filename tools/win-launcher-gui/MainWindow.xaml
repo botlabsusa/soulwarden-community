@@ -800,7 +800,7 @@
                 <RadioButton x:Name="TabWorld" Style="{StaticResource Pill}" GroupName="adminTab" Content="World &amp; Systems" Checked="AdminTab_Checked"/>
                 <RadioButton x:Name="TabGuests" Style="{StaticResource Pill}" GroupName="adminTab" Content="Guest Accounts" Checked="AdminTab_Checked"/>
                 <RadioButton x:Name="TabEndgame" Style="{StaticResource Pill}" GroupName="adminTab" Content="Phase 5 &amp; 6" Checked="AdminTab_Checked" Margin="0"
-                             ToolTip="Mounts &amp; Riding · Salvage &amp; Repair · Shrine &amp; Travel Network · Mutated Expeditions"/>
+                             ToolTip="Mounts &amp; Riding · Salvage &amp; Repair · Shrine &amp; Travel Network · Mutated Expeditions · Phase 9 Endgame Gear &amp; Respec"/>
               </WrapPanel>
             </DockPanel>
             <Border x:Name="GuestBanner" Visibility="Collapsed" Background="#232B38" BorderBrush="#3A4758" BorderThickness="1" CornerRadius="8" Padding="12,8" Margin="0,0,0,12">
@@ -1411,7 +1411,7 @@
                 <ComboBox x:Name="EndgameCharacterCombo" Style="{StaticResource DarkCombo}" Width="320" HorizontalAlignment="Left" SelectionChanged="EndgameCharacter_Changed"
                           ToolTip="Characters of the admin account (/admin/v1/state). Mounts, Salvage &amp; Repair and Travel Network act on this character."/>
               </DockPanel>
-              <TextBlock Text="Phase 5 mounts, salvage &amp; repair, shrine travel, and Phase 6 mutated expeditions. Scaling presets and fast-travel Azoth tuning are on the Solo Tuning &amp; Economy tab."
+              <TextBlock Text="Phase 5 mounts, salvage &amp; repair, shrine travel, Phase 6 mutated expeditions, and Phase 9 endgame gear &amp; respec. Scaling presets and fast-travel Azoth tuning are on the Solo Tuning &amp; Economy tab."
                          Foreground="#6F7B8B" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,10"/>
               <Border Background="#11171F" BorderBrush="#2E3A4A" BorderThickness="1" CornerRadius="8" Padding="14,12" Margin="0,0,0,10">
                 <StackPanel>
@@ -1780,6 +1780,166 @@
                   <DockPanel Margin="0,10,0,0">
                     <Ellipse x:Name="MutDot" Width="8" Height="8" Fill="#5F6B7A" Margin="0,0,8,0" VerticalAlignment="Center"/>
                     <TextBlock x:Name="MutStatus" Text="Not loaded yet." Foreground="#8D98A8" FontSize="12" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                  </DockPanel>
+                </StackPanel>
+              </Border>
+              <Border Background="#11171F" BorderBrush="#2E3A4A" BorderThickness="1" CornerRadius="8" Padding="14,12" Margin="0,0,0,10">
+                <StackPanel>
+                  <DockPanel Margin="0,0,0,8">
+                    <Border DockPanel.Dock="Right" CornerRadius="9" Background="#232B38" Padding="8,2" VerticalAlignment="Center">
+                      <TextBlock Text="/admin/v1/endgame" Foreground="#8D98A8" FontSize="10" FontFamily="Consolas"/>
+                    </Border>
+                    <TextBlock Text="PHASE 9 · ENDGAME GEAR &amp; RESPEC" Foreground="#D4A44C" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                  </DockPanel>
+                  <UniformGrid Columns="5" Margin="0,0,0,10">
+                    <Border Background="#171E28" BorderBrush="#263140" BorderThickness="1" CornerRadius="6" Padding="10,6" Margin="0,0,6,0">
+                      <StackPanel>
+                        <TextBlock Text="UMBRAL SHARDS" Foreground="#6F7B8B" FontSize="10" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="P9Shards" Text="—" Foreground="#F1D38E" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,2,0,0" ToolTip="UmbralShardT1 in unlocked bag slots"/>
+                      </StackPanel>
+                    </Border>
+                    <Border Background="#171E28" BorderBrush="#263140" BorderThickness="1" CornerRadius="6" Padding="10,6" Margin="0,0,6,0">
+                      <StackPanel>
+                        <TextBlock Text="AZOTH" Foreground="#6F7B8B" FontSize="10" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="P9Azoth" Text="—" Foreground="#F1D38E" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,2,0,0" ToolTip="Azoth_Currency balance"/>
+                      </StackPanel>
+                    </Border>
+                    <Border Background="#171E28" BorderBrush="#263140" BorderThickness="1" CornerRadius="6" Padding="10,6" Margin="0,0,6,0">
+                      <StackPanel>
+                        <TextBlock Text="GS 700+ GEAR" Foreground="#6F7B8B" FontSize="10" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="P9Upgradable" Text="—" Foreground="#F1D38E" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,2,0,0" ToolTip="Gear between GS 700 and 799 that can take an Umbral upgrade"/>
+                      </StackPanel>
+                    </Border>
+                    <Border Background="#171E28" BorderBrush="#263140" BorderThickness="1" CornerRadius="6" Padding="10,6" Margin="0,0,6,0">
+                      <StackPanel>
+                        <TextBlock Text="GEMS IN BAG" Foreground="#6F7B8B" FontSize="10" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="P9Gems" Text="—" Foreground="#F1D38E" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,2,0,0" ToolTip="Cut gems and Runeglass in the bag"/>
+                      </StackPanel>
+                    </Border>
+                    <Border Background="#171E28" BorderBrush="#263140" BorderThickness="1" CornerRadius="6" Padding="10,6">
+                      <StackPanel>
+                        <TextBlock Text="RESPEC COST" Foreground="#6F7B8B" FontSize="10" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="P9RespecMode" Text="—" Foreground="#F1D38E" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,2,0,0" ToolTip="freeFastTravelAndRespec solo tuning: Free, or Azoth by mastery rank"/>
+                      </StackPanel>
+                    </Border>
+                  </UniformGrid>
+                  <Grid Margin="0,0,0,8">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="*"/>
+                      <ColumnDefinition Width="10"/>
+                      <ColumnDefinition Width="*"/>
+                      <ColumnDefinition Width="10"/>
+                      <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel>
+                      <TextBlock Text="GEAR (BAG &amp; EQUIPPED)" Foreground="#8D98A8" FontSize="10" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                      <Border Background="#171E28" BorderBrush="#263140" BorderThickness="1" CornerRadius="6" Padding="6,4" Height="132">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                          <StackPanel>
+                            <ListBox x:Name="P9GearList" Style="{StaticResource GuestListBox}" DisplayMemberPath="Title" SelectionChanged="P9GearList_SelectionChanged"
+                                     ToolTip="Gear with a gear score. Pick one to upgrade (GS 700–799) or to socket a gem."/>
+                            <TextBlock x:Name="P9GearEmpty" Text="No gear with a gear score." Foreground="#6F7B8B" FontSize="12" Margin="4,2"/>
+                          </StackPanel>
+                        </ScrollViewer>
+                      </Border>
+                    </StackPanel>
+                    <StackPanel Grid.Column="2">
+                      <TextBlock Text="GEMS &amp; RUNEGLASS IN BAG" Foreground="#8D98A8" FontSize="10" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                      <Border Background="#171E28" BorderBrush="#263140" BorderThickness="1" CornerRadius="6" Padding="6,4" Height="132">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                          <StackPanel>
+                            <ListBox x:Name="P9GemList" Style="{StaticResource GuestListBox}" DisplayMemberPath="Title" SelectionChanged="P9GemList_SelectionChanged"/>
+                            <TextBlock x:Name="P9GemEmpty" Text="No cut gems or Runeglass in the bag." Foreground="#6F7B8B" FontSize="12" Margin="4,2"/>
+                          </StackPanel>
+                        </ScrollViewer>
+                      </Border>
+                    </StackPanel>
+                    <StackPanel Grid.Column="4">
+                      <TextBlock Text="WEAPON MASTERY" Foreground="#8D98A8" FontSize="10" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                      <Border Background="#171E28" BorderBrush="#263140" BorderThickness="1" CornerRadius="6" Padding="6,4" Height="132">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                          <StackPanel>
+                            <ListBox x:Name="P9MasteryList" Style="{StaticResource GuestListBox}" DisplayMemberPath="Title" SelectionChanged="P9MasteryList_SelectionChanged"
+                                     ToolTip="Mastery level, unspent and spent points, and allocated nodes (/admin/v1/state progress.weapons)"/>
+                            <TextBlock x:Name="P9MasteryEmpty" Text="No weapon mastery data." Foreground="#6F7B8B" FontSize="12" Margin="4,2"/>
+                          </StackPanel>
+                        </ScrollViewer>
+                      </Border>
+                    </StackPanel>
+                  </Grid>
+                  <TextBlock x:Name="P9MasteryDetail" Text="Select a weapon to see its allocated nodes." Foreground="#8D98A8" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,8"/>
+                  <WrapPanel>
+                    <TextBlock Text="Umbral Upgrade" Foreground="#C9D0DA" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,10,6"/>
+                    <RadioButton x:Name="P9StepOne" Style="{StaticResource Pill}" GroupName="p9step" Content="+1 GS" IsChecked="True" Checked="P9Step_Checked" Margin="0,0,6,6"/>
+                    <RadioButton x:Name="P9StepFive" Style="{StaticResource Pill}" GroupName="p9step" Content="+5 GS" Checked="P9Step_Checked" Margin="0,0,6,6"/>
+                    <RadioButton x:Name="P9StepMax" Style="{StaticResource Pill}" GroupName="p9step" Content="Max (800)" Checked="P9Step_Checked" Margin="0,0,6,6"/>
+                    <RadioButton x:Name="P9StepCustom" Style="{StaticResource Pill}" GroupName="p9step" Content="Target GS" Checked="P9Step_Checked" Margin="0,0,6,6"/>
+                    <TextBox x:Name="P9TargetGsBox" Height="32" Width="64" FontSize="13" MaxLength="3" Margin="0,0,10,6" TextChanged="P9TargetGs_Changed" ToolTip="Target gear score, 701 to 800"/>
+                    <TextBlock x:Name="P9UpgradeCost" Text="Cost: —" Foreground="#F1D38E" FontSize="12" VerticalAlignment="Center" Margin="0,0,12,6"/>
+                    <Button x:Name="P9UpgradeButton" Style="{StaticResource GhostButton}" Content="Upgrade with Umbral Shards" FontSize="12" Height="32" Margin="0,0,0,6" Click="P9Upgrade_Click"
+                            ToolTip="POST action upgradeUmbral with container, slot and targetGearScore"/>
+                  </WrapPanel>
+                  <WrapPanel>
+                    <TextBlock Text="Gem &amp; Runeglass Socket" Foreground="#C9D0DA" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,10,6"/>
+                    <TextBlock x:Name="P9SocketPick" Text="Pick a gear item and a gem above." Foreground="#8D98A8" FontSize="12" VerticalAlignment="Center" Margin="0,0,12,6"/>
+                    <Button x:Name="P9SocketButton" Style="{StaticResource GhostButton}" Content="Socket Gem" FontSize="12" Height="32" Margin="0,0,0,6" Click="P9Socket_Click"
+                            ToolTip="POST action socketGem with the selected gear (container, slot) and gemBagSlot"/>
+                  </WrapPanel>
+                  <WrapPanel>
+                    <TextBlock Text="Weapon Mastery Respec" Foreground="#C9D0DA" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,10,6"/>
+                    <ComboBox x:Name="P9WeaponCombo" Style="{StaticResource DarkCombo}" Width="300" Height="32" Margin="0,0,10,6" SelectionChanged="P9WeaponCombo_SelectionChanged"
+                              ToolTip="Weapon mastery table to reset (POST action respecMastery)"/>
+                    <TextBlock x:Name="P9RespecCost" Text="Azoth cost: —" Foreground="#F1D38E" FontSize="12" VerticalAlignment="Center" Margin="0,0,12,6"/>
+                    <Button x:Name="P9RespecButton" Style="{StaticResource GhostButton}" Content="Respec Mastery" FontSize="12" Height="32" Margin="0,0,0,6" Click="P9Respec_Click"
+                            ToolTip="POST action respecMastery with weapon (e.g. SwordAbilityTable). Refunds spent mastery points."/>
+                  </WrapPanel>
+                  <DockPanel Margin="0,10,0,0">
+                    <Ellipse x:Name="P9Dot" Width="8" Height="8" Fill="#5F6B7A" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="P9Status" Text="Not loaded yet." Foreground="#8D98A8" FontSize="12" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                  </DockPanel>
+                </StackPanel>
+              </Border>
+              <Border Background="#11171F" BorderBrush="#2E3A4A" BorderThickness="1" CornerRadius="8" Padding="14,12" Margin="0,0,0,10">
+                <StackPanel>
+                  <DockPanel Margin="0,0,0,8">
+                    <Border DockPanel.Dock="Right" CornerRadius="9" Background="#232B38" Padding="8,2" VerticalAlignment="Center">
+                      <TextBlock Text="/admin/v1/fishing · /admin/v1/catalog/encounters" Foreground="#8D98A8" FontSize="10" FontFamily="Consolas"/>
+                    </Border>
+                    <TextBlock Text="PHASE 9 · SERVER STATUS" Foreground="#D4A44C" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                  </DockPanel>
+                  <UniformGrid Columns="4" Margin="0,0,0,8">
+                    <Border Background="#171E28" BorderBrush="#263140" BorderThickness="1" CornerRadius="6" Padding="10,6" Margin="0,0,6,0">
+                      <StackPanel>
+                        <TextBlock Text="DATABASE SCHEMA" Foreground="#6F7B8B" FontSize="10" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="P9Schema" Text="—" Foreground="#F1D38E" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                      </StackPanel>
+                    </Border>
+                    <Border Background="#171E28" BorderBrush="#263140" BorderThickness="1" CornerRadius="6" Padding="10,6" Margin="0,0,6,0">
+                      <StackPanel>
+                        <TextBlock Text="ENCOUNTER RECIPES" Foreground="#6F7B8B" FontSize="10" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="P9Recipes" Text="—" Foreground="#F1D38E" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                      </StackPanel>
+                    </Border>
+                    <Border Background="#171E28" BorderBrush="#263140" BorderThickness="1" CornerRadius="6" Padding="10,6" Margin="0,0,6,0">
+                      <StackPanel>
+                        <TextBlock Text="SOUL TRIAL / RAID RECIPES" Foreground="#6F7B8B" FontSize="10" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="P9Trials" Text="—" Foreground="#F1D38E" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,2,0,0" ToolTip="Loaded encounter recipes whose slice is a Soul Trial, seasonal trial or raid"/>
+                      </StackPanel>
+                    </Border>
+                    <Border Background="#171E28" BorderBrush="#263140" BorderThickness="1" CornerRadius="6" Padding="10,6">
+                      <StackPanel>
+                        <TextBlock Text="WEAPON ABILITIES" Foreground="#6F7B8B" FontSize="10" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="P9Abilities" Text="90 / 90 wired" Foreground="#F1D38E" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"
+                                   ToolTip="Phase 9C wired all 90 active weapon abilities across the 15 weapons (build feature; not reported by the admin API)"/>
+                      </StackPanel>
+                    </Border>
+                  </UniformGrid>
+                  <TextBlock x:Name="P9DailyTrials" Text="Daily Soul Trials (UTC today): —" Foreground="#C9D0DA" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,2"
+                             ToolTip="Computed with the server's Phase 9B daily rotation (3 of 19 trials per UTC day). The admin API does not report the rotation."/>
+                  <TextBlock x:Name="P9DailyNext" Text="" Foreground="#8D98A8" FontSize="12" TextWrapping="Wrap"/>
+                  <DockPanel Margin="0,10,0,0">
+                    <Ellipse x:Name="P9ServerDot" Width="8" Height="8" Fill="#5F6B7A" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="P9ServerStatus" Text="Not loaded yet." Foreground="#8D98A8" FontSize="12" TextWrapping="Wrap" VerticalAlignment="Center"/>
                   </DockPanel>
                 </StackPanel>
               </Border>

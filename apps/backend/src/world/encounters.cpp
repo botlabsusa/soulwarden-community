@@ -2376,6 +2376,17 @@ void Encounters::succeed(EncounterInstance& instance) {
         log::write("world: encounters: the encounter %s (generation %llu) succeeded (no success event of the recipe)", recipe.key.c_str(),
                    static_cast<unsigned long long>(instance.generation));
     }
+    if (!recipe.mode.empty()) {
+        const std::int64_t today = current_utc_day();
+        if (is_active_daily_soul_trial(recipe.mode, today)) {
+            for (const auto& [characterId, participant] : instance.participants) {
+                (void)participant;
+                if (Entity* character = m_world.find_character(characterId); character != nullptr) {
+                    (void)award_daily_soul_trial_reward(*character, recipe.mode, today);
+                }
+            }
+        }
+    }
     end_instance(instance.root, EncounterEnd::succeeded);
 }
 
@@ -2808,13 +2819,21 @@ std::size_t Encounters::start_space(SpaceId space, std::string_view mode) {
     const std::string level = spaceLevel != nullptr ? spaceLevel->level : std::string();
     std::vector<std::uint32_t>& list = m_spaces[space];
     list.clear();
+    const bool useDaily = is_active_daily_soul_trial(mode, current_utc_day()) && std::any_of(
+                              m_placements.begin(), m_placements.end(), [&](const EncounterPlacement& p) {
+                                  const gamedata::EncounterRecipe& r = *p.recipe;
+                                  const bool sameLvl = p.level.empty() ? level == kMainLevel : p.level == level;
+                                  return !r.mode.empty() && r.daily && same_mode(r.mode, mode) && p.refused.empty() && sameLvl;
+                              });
     for (std::uint32_t index = 0; index < m_placements.size(); ++index) {
         const gamedata::EncounterRecipe& recipe = *m_placements[index].recipe;
         const bool sameLevel = m_placements[index].level.empty() ? level == kMainLevel : m_placements[index].level == level;
-        if (!recipe.mode.empty() && !recipe.daily && same_mode(recipe.mode, mode) && m_placements[index].refused.empty() && sameLevel) {
+        if (!recipe.mode.empty() && (recipe.daily == useDaily) && same_mode(recipe.mode, mode)
+            && m_placements[index].refused.empty() && sameLevel) {
             list.push_back(index);
-            log::write("world: encounters: the encounter %s (%s) of the mode %s waits in space %u for a character in its detector",
-                       recipe.key.c_str(), short_slice(recipe.slice).c_str(), recipe.mode.c_str(), static_cast<unsigned>(space));
+            log::write("world: encounters: the encounter %s (%s) of the mode %s%s waits in space %u for a character in its detector",
+                       recipe.key.c_str(), short_slice(recipe.slice).c_str(), recipe.mode.c_str(),
+                       useDaily ? " [daily]" : "", static_cast<unsigned>(space));
         }
     }
     scan_soon();
@@ -2957,6 +2976,134 @@ bool Encounters::cutscene_ended(Entity& character) {
         }
     }
     return false;
+}
+
+
+const std::array<std::string_view, 19>& Encounters::daily_soul_trial_pool() {
+    static constexpr std::array<std::string_view, 19> kPool{
+        "QuestAdiana",      "QuestApophis",     "QuestCaerDun",  "QuestDracula",   "QuestEmpressZhou",
+        "QuestGawain",      "QuestHeartforge",  "QuestIsabella", "QuestLiang",     "QuestMammoth",
+        "QuestMedea",       "QuestMedusa",      "QuestMorgaine", "QuestMotherwell", "QuestNihilo",
+        "QuestSeraphim",    "QuestVarlaam",     "QuestWolf",     "QuestYonas",
+    };
+    return kPool;
+}
+
+std::array<std::string_view, 3> Encounters::active_daily_soul_trials(std::int64_t utcDay) {
+    const auto& pool = daily_soul_trial_pool();
+    std::array<std::size_t, 19> indices{};
+    for (std::size_t i = 0; i < indices.size(); ++i) {
+        indices[i] = i;
+    }
+    std::uint64_t state = static_cast<std::uint64_t>(utcDay) ^ 0x9E3779B97F4A7C15ULL;
+    const auto next_u64 = [&]() -> std::uint64_t {
+        state += 0x9E3779B97F4A7C15ULL;
+        std::uint64_t z = state;
+        z = (z ^ (z >> 30U)) * 0xBF58476D1CE4E5B9ULL;
+        z = (z ^ (z >> 27U)) * 0x94D049BB133111EBULL;
+        return z ^ (z >> 31U);
+    };
+    for (std::size_t i = 0; i < 3; ++i) {
+        const std::size_t remaining = indices.size() - i;
+        const std::size_t pick = i + static_cast<std::size_t>(next_u64() % remaining);
+        std::swap(indices[i], indices[pick]);
+    }
+    return {pool[indices[0]], pool[indices[1]], pool[indices[2]]};
+}
+
+bool Encounters::is_active_daily_soul_trial(std::string_view mode, std::int64_t utcDay) {
+    if (mode.empty()) {
+        return false;
+    }
+    const auto active = active_daily_soul_trials(utcDay);
+    for (std::string_view candidate : active) {
+        if (same_mode(candidate, mode)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::int64_t Encounters::utc_day_from_seconds(std::int64_t unixSeconds) {
+    constexpr std::int64_t kDaySeconds = 86400;
+    if (unixSeconds >= 0) {
+        return unixSeconds / kDaySeconds;
+    }
+    return -(((-unixSeconds) + kDaySeconds - 1) / kDaySeconds);
+}
+
+std::int64_t Encounters::current_utc_day() {
+    const auto secs = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    return utc_day_from_seconds(static_cast<std::int64_t>(secs));
+}
+
+bool Encounters::has_daily_recipe(std::string_view mode) {
+    if (!m_loaded && data() != nullptr) {
+        load();
+    }
+    for (const EncounterPlacement& placement : m_placements) {
+        const gamedata::EncounterRecipe& recipe = *placement.recipe;
+        if (!recipe.mode.empty() && recipe.daily && same_mode(recipe.mode, mode) && placement.refused.empty()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+Encounters::DailyTrialRewardResult Encounters::award_daily_soul_trial_reward(Entity& character, std::string_view mode,
+                                                                             std::int64_t utcDay) {
+    DailyTrialRewardResult out;
+    out.trialMode = std::string(mode);
+    out.utcDay = utcDay;
+
+    std::string canonical;
+    for (std::string_view active : active_daily_soul_trials(utcDay)) {
+        if (same_mode(active, mode)) {
+            canonical = std::string(active);
+            break;
+        }
+    }
+    if (canonical.empty()) {
+        out.notInRotation = true;
+        return out;
+    }
+    out.trialMode = canonical;
+
+    if (m_world.store().has_daily_trial_claim(character.characterId, canonical, utcDay)) {
+        out.alreadyClaimed = true;
+        return out;
+    }
+
+    const gamedata::LootTables* tables = m_world.rewards().tables();
+    if (tables != nullptr) {
+        if (const auto tableIndex = tables->table_index("DailySoloTrials"); tableIndex.has_value()) {
+            LootContext ctx;
+            ctx.characterLevel = character.progression.level > 0 ? character.progression.level : 60U;
+            ctx.creatureLevel = std::max<std::uint32_t>(ctx.characterLevel, 60U);
+            ctx.tags = {"SoloTrial"};
+            ctx.container = true;
+            const std::vector<LootDrop> drops = m_world.rewards().roll_root(*tableIndex, ctx);
+            const std::vector<GrantItem> grants = m_world.rewards().grant_items(drops, ctx.characterLevel);
+            if (!grants.empty()) {
+                std::vector<GrantItem> lost;
+                (void)m_world.inventory().grant(character.characterId, grants, 0, &lost);
+                for (const GrantItem& item : grants) {
+                    out.items.push_back(item.itemId);
+                }
+            }
+        }
+    }
+
+    const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    if (!m_world.store().write_daily_trial_claim(character.characterId, canonical, utcDay, static_cast<std::int64_t>(nowMs))) {
+        return out;
+    }
+    out.awarded = true;
+    log::write("world: encounters: daily Soul Trial reward awarded to %s for %s (utcDay=%lld, %zu item(s))",
+               character.characterId.c_str(), canonical.c_str(), static_cast<long long>(utcDay), out.items.size());
+    return out;
 }
 
 } // namespace soulwarden::backend::world

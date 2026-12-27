@@ -205,13 +205,31 @@ bool kiln_causes_supported(const gamedata::Recipe& recipe) {
     if (recipe.stations.size() != 1 || recipe.stations.front() != "gypsumstation1" || recipe.unsupported.empty()) {
         return false;
     }
+    const bool artifactKiln = recipe.category == "ArtifactCrafting";
     for (const std::string& cause : recipe.unsupported) {
-        if (cause != "a cooldown with only a time or only a count (no rule)" && cause != "refining with no rank table of its trade skill"
-            && cause != "reward event of a progression with no rank table") {
-            return false;
+        if (cause == "a cooldown with only a time or only a count (no rule)"
+            || cause == "refining with no rank table of its trade skill"
+            || cause == "reward event of a progression with no rank table") {
+            continue;
         }
+        // Phase 9A: Unblock the 73 Gypsum Kiln Artifact upgrade recipes (ArtifactCrafting) so characters who own the
+        // Artifact + Matrix + Dark Matter + Gypsum Orbs + Chromatic Seal can upgrade Artifacts to GS 725.
+        if (artifactKiln && cause == "recipe unlock or achievement rule (a later stage)") {
+            continue;
+        }
+        return false;
     }
     return true;
+}
+
+bool quest_recipe_supported(const gamedata::Recipe& recipe) {
+    if (recipe.category != "CraftingQuestRecipe" || !recipe.temporary || recipe.known || recipe.unsupported.empty()
+        || !recipe.requiredAchievement.empty() || !recipe.hiddenByAchievement.empty() || !recipe.unlockedAchievement.empty()) {
+        return false;
+    }
+    return std::all_of(recipe.unsupported.begin(), recipe.unsupported.end(), [](const std::string& cause) {
+        return cause == "recipe unlock or achievement rule (a later stage)" || cause == "temporary recipe (no rule)";
+    });
 }
 
 CraftVerdict Crafting::check(Entity& character, const gamedata::Recipe*& recipe, const CraftRequest* request, std::uint32_t quantity,
@@ -238,7 +256,8 @@ CraftVerdict Crafting::check(Entity& character, const gamedata::Recipe*& recipe,
     if (recipe == nullptr) {
         return CraftVerdict::unknownRecipe;
     }
-    if (!recipe->unsupported.empty() && !kiln_causes_supported(*recipe)) {
+    if (!recipe->unsupported.empty() && !kiln_causes_supported(*recipe)
+        && !(quest_recipe_supported(*recipe) && m_world.quests().recipe_quest_active(character, recipe->id, recipe->item))) {
         detail = recipe->unsupported.front();
         return CraftVerdict::unsupported;
     }
@@ -438,7 +457,11 @@ CraftGearScore Crafting::gear_score_of(const Entity& character, const gamedata::
     // pair at it.
     score.rule = true;
     score.base = recipe.baseGearScore;
-    std::int64_t high = recipe.baseGearScore;
+    // Phase 9A: Gypsum Kiln Artifact upgrade recipes (ArtifactCrafting) consume the GS 700 Artifact + Matrix + Dark
+    // Matter + Chromatic Seal with disallowBonuses=true and maxCraftGS=725 to produce the upgraded GS 725 Artifact.
+    std::int64_t high = (recipe.category == "ArtifactCrafting" && !recipe.procedural && recipe.maxCraftGS > recipe.baseGearScore)
+                            ? recipe.maxCraftGS
+                            : recipe.baseGearScore;
     const std::optional<std::uint8_t> code = recipe.skill.empty() ? std::nullopt : tradeskill_code(recipe.skill);
     // The rank of the trade skill (not with DisallowBonusesToGS, recipe +0xD; not for refining, recipe +0x4): the largest gear score bonus of
     // the rank for the tier of the output.

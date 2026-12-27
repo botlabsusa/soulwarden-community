@@ -421,11 +421,14 @@ STATION_OPTIONS = ("OpenCraftingOption", "OpenCraftingOptionLevel60", "BindToCam
 # children. Each other concrete asset with no path stops the tool (a broken join). Stage DG3: two assets of own levels whose ids are in no
 # byte of the asset catalog (a search of the raw catalog for both byte orders): the spawners gt_torch_a__spawner, gt_fence_b__spawner, and
 # gt_fence_d__spawner of the art layer of Glacial Tarn (nw_dungeon_greatcleave_00) and the spawner GateArena of the script layer of the
-# trial Q13 (nw_trial_season_02_q13).
+# trial Q13 (nw_trial_season_02_q13). Phase 9D: the spawner isleofnight_brazier_01 of the art layer raid_art_03 of Isle of Night
+# (nw_raid_monarchbluff_00) names a dynamicslice outside slices/ (objects/crafting/props/props_isleofnight/decor/brazier/), which the
+# catalog reader does not keep: a decoration, not a server interaction object.
 ASSETS_NOT_IN_GAME = frozenset({uuid.UUID("5f3bb00e-2549-523f-9063-98c2c3c132d0"), uuid.UUID("3e227128-6334-5dd2-8929-c12b15a6aadf"),
                                 uuid.UUID("e21df46d-ebfc-57db-82c7-52233ca4ded3"), uuid.UUID("20457a35-8cf2-5045-b297-ddd46a4e4d18"),
                                 uuid.UUID("2c187551-d6fa-5a7f-891a-3470de222a1c"), uuid.UUID("49e52041-3cc5-596d-b868-111bee9f3958"),
-                                uuid.UUID("909e468b-e74e-5754-95fc-025a3dab6c44")})
+                                uuid.UUID("909e468b-e74e-5754-95fc-025a3dab6c44"),
+                                uuid.UUID("0de48896-4ac7-56f6-80d2-19d412913b20")})
 CAUSE_SPAWNER = "a child of a PrefabSpawner that is not a station or a camp, or that the client makes: a later stage"
 CAUSE_EXIT_CHILD_ID_TAKEN = "an exit portal child of a mode root whose client id an earlier child slot has: the first slot keeps the id"
 CAUSE_NOT_IN_GAME = "a child of a PrefabSpawner whose slice asset no record of the asset catalog of the game has (ASSETS_NOT_IN_GAME)"

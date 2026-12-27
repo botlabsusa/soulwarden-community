@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <map>
@@ -438,6 +439,34 @@ public:
      *         runner takes each such recipe of the mode (the instance system refuses an entry otherwise: an empty copy of the world).
      */
     [[nodiscard]] bool runs_mode(std::string_view mode);
+
+    /** Phase 9B: result of attempting to award a per-day Daily Soul Trial reward from DailySoloTrials. */
+    struct DailyTrialRewardResult {
+        bool awarded{false};
+        bool alreadyClaimed{false};
+        bool notInRotation{false};
+        std::string trialMode;
+        std::int64_t utcDay{0};
+        std::vector<std::string> items;
+    };
+
+    /** Phase 9B: the 19 MSQ Soul Trial mode ids in the Daily Soul Trial rotation pool. */
+    [[nodiscard]] static const std::array<std::string_view, 19>& daily_soul_trial_pool();
+    /** Phase 9B: deterministically selects 3 distinct Soul Trials out of the 19 for a UTC epoch day. */
+    [[nodiscard]] static std::array<std::string_view, 3> active_daily_soul_trials(std::int64_t utcDay);
+    /** Phase 9B: true when mode is one of the 3 active Daily Soul Trials for utcDay (case-insensitive). */
+    [[nodiscard]] static bool is_active_daily_soul_trial(std::string_view mode, std::int64_t utcDay);
+    /** Phase 9B: converts Unix epoch seconds to a UTC day index (floor division by 86400). */
+    [[nodiscard]] static std::int64_t utc_day_from_seconds(std::int64_t unixSeconds);
+    /** Phase 9B: returns the current UTC epoch day index from wall clock. */
+    [[nodiscard]] static std::int64_t current_utc_day();
+    /** Phase 9B: true when mode has at least one unrefused daily-variant recipe loaded. */
+    [[nodiscard]] bool has_daily_recipe(std::string_view mode);
+    /**
+     * Phase 9B: awards one daily reward from the DailySoloTrials loot table if mode is active for utcDay
+     * and character has not already claimed that trial on utcDay. Persists the claim in SQLite.
+     */
+    DailyTrialRewardResult award_daily_soul_trial_reward(Entity& character, std::string_view mode, std::int64_t utcDay);
     /**
      * Stage QG9e: the world read the data set of an own level (Levels, the first use of the level): the instance recipes of its file
      * encounter-data.json become placements of that level, resolved with the creature data and the interaction data of the set (no cell of

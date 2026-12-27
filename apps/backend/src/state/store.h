@@ -974,6 +974,12 @@ public:
     [[nodiscard]] bool update_guest_last_login(std::int64_t accountId, std::int64_t lastLoginNs);
     [[nodiscard]] bool delete_guest_account(std::int64_t accountId);
 
+    // Phase 9B (schema version 33): Daily Soul Trial per-character per-UTC-day reward claims.
+    [[nodiscard]] bool has_daily_trial_claim(std::string_view characterId, std::string_view trialModeId, std::int64_t utcDay);
+    [[nodiscard]] bool write_daily_trial_claim(std::string_view characterId, std::string_view trialModeId, std::int64_t utcDay,
+                                               std::int64_t claimedAtMs);
+    [[nodiscard]] std::vector<std::string> list_daily_trial_claims(std::string_view characterId, std::int64_t utcDay);
+
 private:
     /** @return The first column of each row of a query with one parameter (the owner key). */
     [[nodiscard]] std::vector<std::string> list_texts(const char* sql, const std::string& owner);

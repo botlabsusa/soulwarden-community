@@ -9,6 +9,7 @@
 
 #include "core/logging/log.h"
 #include "gamedata/perk_data.h"
+#include "gamedata/crafting_data.h"
 #include "world/world.h"
 #include "gamedata/loot_tables.h"
 #include "world/rewards.h"
@@ -2384,6 +2385,332 @@ std::size_t Inventory::apply_death_durability_loss(const std::string& characterI
     log::write("inventory: character %s died: %zu durable item(s) lost %.1f%% of their maximum durability (no item dropped)",
                characterId.c_str(), changed, percent);
     return changed;
+}
+
+
+std::uint64_t Inventory::umbral_upgrade_cost(std::uint32_t fromGearScore, std::uint32_t toGearScore) {
+    if (fromGearScore < kUmbralMinGearScore || toGearScore <= fromGearScore || toGearScore > kUmbralMaxGearScore) {
+        return 0;
+    }
+    std::uint64_t total = 0;
+    for (std::uint32_t gs = fromGearScore; gs < toGearScore; ++gs) {
+        if (gs < 725) {
+            total += 10ULL + static_cast<std::uint64_t>(gs - 700) * 2ULL;
+        } else if (gs < 750) {
+            total += 60ULL + static_cast<std::uint64_t>(gs - 725) * 4ULL;
+        } else if (gs < 775) {
+            total += 160ULL + static_cast<std::uint64_t>(gs - 750) * 6ULL;
+        } else {
+            total += 320ULL + static_cast<std::uint64_t>(gs - 775) * 10ULL;
+        }
+    }
+    return total;
+}
+
+UmbralUpgradeResult Inventory::upgrade_gear_umbral(const std::string& characterId, int container, std::uint32_t slot,
+                                                   std::uint32_t targetGearScore) {
+    UmbralUpgradeResult result;
+    if (m_catalog == nullptr || !m_catalog->loaded()) {
+        result.error = ItemError::noCatalog;
+        return result;
+    }
+    if (container != state::kContainerBag && container != state::kContainerPaperdoll) {
+        result.detail = "container must be 1 (the bag) or 2 (the paperdoll)";
+        return result;
+    }
+    if (targetGearScore <= kUmbralMinGearScore || targetGearScore > kUmbralMaxGearScore) {
+        result.detail = "target gear score must be between 701 and 800";
+        return result;
+    }
+    const gamedata::ProgressionTables* tables = m_world.options().progressionTables;
+    if (tables != nullptr && tables->loaded()) {
+        const std::uint32_t equipCap = tables->max_equip_gear_score();
+        if (equipCap > 0 && targetGearScore > equipCap) {
+            result.error = ItemError::gearScoreAboveLimit;
+            return result;
+        }
+    }
+
+    Plan plan = stage(characterId, [&](Carried& items, Touched& touched) {
+        ItemInstance* target = nullptr;
+        if (container == state::kContainerBag) {
+            if (slot >= items.bag.slots.size()) {
+                return ItemError::badSlot;
+            }
+            if (!items.bag.slots[slot].item) {
+                return ItemError::emptySlot;
+            }
+            target = &*items.bag.slots[slot].item;
+        } else {
+            const auto found = items.equipment.slots.find(slot);
+            if (found == items.equipment.slots.end() || !found->second.item) {
+                return ItemError::emptySlot;
+            }
+            target = &*found->second.item;
+        }
+
+        const gamedata::ItemDefinition* def = m_catalog->find(target->itemId);
+        if (def == nullptr) {
+            return ItemError::unknownItem;
+        }
+        if (def->maxGearScore == 0) {
+            result.detail = "item is not equippable gear with a gear score";
+            return ItemError::none;
+        }
+        if (target->gearScore < kUmbralMinGearScore) {
+            result.detail = "item must be at least gear score 700 for Umbral upgrades";
+            return ItemError::none;
+        }
+        if (targetGearScore <= target->gearScore) {
+            result.detail = "target gear score must be above the item's current gear score";
+            return ItemError::none;
+        }
+
+        const std::uint64_t cost = umbral_upgrade_cost(target->gearScore, targetGearScore);
+        std::uint64_t available = 0;
+        for (const BagSlot& bagSlot : items.bag.slots) {
+            if (bagSlot.item && bagSlot.item->itemId == kUmbralShardItemId && (bagSlot.item->flags & kItemLocked) == 0) {
+                available += bagSlot.item->quantity;
+            }
+        }
+        if (available < cost) {
+            result.detail = "not enough UmbralShardT1 in unlocked bag slots";
+            return ItemError::missingMaterials;
+        }
+
+        std::uint64_t remainingToTake = cost;
+        for (std::uint32_t bagIdx = 0; bagIdx < items.bag.slots.size() && remainingToTake > 0; ++bagIdx) {
+            BagSlot& bagSlot = items.bag.slots[bagIdx];
+            if (!bagSlot.item || bagSlot.item->itemId != kUmbralShardItemId || (bagSlot.item->flags & kItemLocked) != 0) {
+                continue;
+            }
+            const std::uint64_t take = std::min<std::uint64_t>(bagSlot.item->quantity, remainingToTake);
+            bagSlot.item->quantity -= static_cast<std::uint32_t>(take);
+            remainingToTake -= take;
+            if (bagSlot.item->quantity == 0) {
+                bagSlot.item.reset();
+            }
+            bagSlot.action = sync::kItemRemoved;
+            touched.bag.insert(bagIdx);
+        }
+
+        result.itemId = target->itemId;
+        result.gearScoreBefore = target->gearScore;
+        result.gearScoreAfter = targetGearScore;
+        result.shardsSpent = cost;
+        result.shardsRemaining = available - cost;
+
+        target->gearScore = targetGearScore;
+        if (container == state::kContainerBag) {
+            items.bag.slots[slot].action = sync::kItemAdded;
+            touched.bag.insert(slot);
+        } else {
+            items.equipment.slots[slot].action = sync::kItemAdded;
+            touched.equipment.insert(slot);
+        }
+        return ItemError::none;
+    });
+
+    if (!plan.ok()) {
+        result.error = plan.error;
+        return result;
+    }
+    if (!result.detail.empty()) {
+        return result;
+    }
+
+    bool stored = false;
+    {
+        state::Store::Batch batch(m_store);
+        stored = batch.open() && write(plan) && batch.commit();
+    }
+    if (!stored) {
+        result.error = ItemError::storeFailed;
+        return result;
+    }
+    (void)finish(plan, "an Umbral gear score upgrade");
+    log::write("inventory: character %s upgraded %s from GS %u to GS %u for %llu UmbralShardT1 (%llu left)",
+               characterId.c_str(), result.itemId.c_str(), result.gearScoreBefore, result.gearScoreAfter,
+               static_cast<unsigned long long>(result.shardsSpent), static_cast<unsigned long long>(result.shardsRemaining));
+    return result;
+}
+
+GemSocketResult Inventory::socket_gem(const std::string& characterId, int targetContainer, std::uint32_t targetSlot,
+                                      std::uint32_t gemBagSlot) {
+    GemSocketResult result;
+    if (m_catalog == nullptr || !m_catalog->loaded()) {
+        result.error = ItemError::noCatalog;
+        return result;
+    }
+    const gamedata::PerkData* perks = m_world.perk_data();
+    const gamedata::CraftingData* craftData = m_world.crafting().data();
+    if (perks == nullptr || !perks->loaded() || craftData == nullptr || !craftData->loaded()) {
+        result.detail = "perk or crafting data is not loaded";
+        return result;
+    }
+    if (targetContainer != state::kContainerBag && targetContainer != state::kContainerPaperdoll) {
+        result.detail = "targetContainer must be 1 (the bag) or 2 (the paperdoll)";
+        return result;
+    }
+
+    Plan plan = stage(characterId, [&](Carried& items, Touched& touched) {
+        if (gemBagSlot >= items.bag.slots.size()) {
+            return ItemError::badSlot;
+        }
+        if (!items.bag.slots[gemBagSlot].item) {
+            return ItemError::emptySlot;
+        }
+        if ((items.bag.slots[gemBagSlot].item->flags & kItemLocked) != 0) {
+            return ItemError::itemLocked;
+        }
+        if (targetContainer == state::kContainerBag && targetSlot == gemBagSlot) {
+            return ItemError::sameSlot;
+        }
+
+        ItemInstance* target = nullptr;
+        if (targetContainer == state::kContainerBag) {
+            if (targetSlot >= items.bag.slots.size()) {
+                return ItemError::badSlot;
+            }
+            if (!items.bag.slots[targetSlot].item) {
+                return ItemError::emptySlot;
+            }
+            target = &*items.bag.slots[targetSlot].item;
+        } else {
+            const auto found = items.equipment.slots.find(targetSlot);
+            if (found == items.equipment.slots.end() || !found->second.item) {
+                return ItemError::emptySlot;
+            }
+            target = &*found->second.item;
+        }
+
+        const gamedata::ItemDefinition* targetDef = m_catalog->find(target->itemId);
+        if (targetDef == nullptr) {
+            return ItemError::unknownItem;
+        }
+        if (targetDef->maxGearScore == 0) {
+            result.detail = "target item is not socketable gear";
+            return ItemError::badPerk;
+        }
+        if (gamedata::class_has_tags(targetDef->itemClass, "NoGem")) {
+            result.detail = "target item has the NoGem class tag and cannot accept a gem";
+            return ItemError::badPerk;
+        }
+
+        BagSlot& gemSlotRef = items.bag.slots[gemBagSlot];
+        const std::string gemItemId = gemSlotRef.item->itemId;
+        const gamedata::CraftResource* resource = craftData->resource_of(gemItemId);
+        if (resource == nullptr || (resource->socket != "Gem" && resource->socket != "Runeglass")) {
+            result.detail = "item in gemBagSlot is not a socketable cut gem or Runeglass gem";
+            return ItemError::badPerk;
+        }
+
+        const gamedata::PerkRow* chosen = nullptr;
+        if (!resource->gemPerk.empty()) {
+            const gamedata::PerkRow* direct = perks->find(resource->gemPerk);
+            if (direct != nullptr && direct->gem() && gamedata::PerkData::allowed(*direct, targetDef->itemClass)) {
+                chosen = direct;
+            }
+        }
+        if (chosen == nullptr && !resource->bucket.empty()) {
+            if (const gamedata::PerkBucket* bucket = perks->bucket(resource->bucket)) {
+                for (const gamedata::BucketEntry& entry : bucket->entries) {
+                    if (entry.bucket) {
+                        continue;
+                    }
+                    const gamedata::PerkRow* candidate = perks->find(entry.name);
+                    if (candidate != nullptr && candidate->gem() && gamedata::PerkData::allowed(*candidate, targetDef->itemClass)) {
+                        chosen = candidate;
+                        break;
+                    }
+                }
+            }
+        }
+        if (chosen == nullptr) {
+            result.detail = "gem or Runeglass is not compatible with the target item's class";
+            return ItemError::badPerk;
+        }
+        if (const gamedata::PerkRow* swapped = perks->swap_of(*chosen, targetDef->id, targetDef->itemClass)) {
+            chosen = swapped;
+        }
+
+        std::optional<std::size_t> destSlot;
+        std::string replacedPerk;
+        for (std::size_t i = 0; i < kPerkPlaces; ++i) {
+            if (target->perks[i].empty()) {
+                continue;
+            }
+            const gamedata::PerkRow* existing = perks->find(target->perks[i]);
+            if (existing != nullptr && existing->gem()) {
+                destSlot = i;
+                replacedPerk = target->perks[i];
+                break;
+            }
+        }
+        if (!destSlot) {
+            for (std::size_t i = 0; i < kPerkPlaces; ++i) {
+                if (target->perks[i].empty()) {
+                    destSlot = i;
+                    break;
+                }
+            }
+        }
+        if (!destSlot) {
+            result.detail = "target item has no available gem socket";
+            return ItemError::badPerk;
+        }
+
+        // Consume 1 gem from gemBagSlot.
+        gemSlotRef.item->quantity -= 1;
+        if (gemSlotRef.item->quantity == 0) {
+            gemSlotRef.item.reset();
+        }
+        gemSlotRef.action = sync::kItemRemoved;
+        touched.bag.insert(gemBagSlot);
+
+        // Apply gem perk and resolve swap/indices.
+        target->perks[*destSlot] = chosen->id;
+        (void)resolve_perks(*target);
+
+        result.targetItemId = target->itemId;
+        result.gemItemId = gemItemId;
+        result.gemPerkId = target->perks[*destSlot];
+        result.replacedPerkId = replacedPerk;
+        result.perkSlot = *destSlot;
+        result.isRuneglass = (resource->socket == "Runeglass");
+
+        if (targetContainer == state::kContainerBag) {
+            items.bag.slots[targetSlot].action = sync::kItemAdded;
+            touched.bag.insert(targetSlot);
+        } else {
+            items.equipment.slots[targetSlot].action = sync::kItemAdded;
+            touched.equipment.insert(targetSlot);
+        }
+        return ItemError::none;
+    });
+
+    if (!plan.ok()) {
+        result.error = plan.error;
+        return result;
+    }
+    if (!result.detail.empty()) {
+        return result;
+    }
+
+    bool stored = false;
+    {
+        state::Store::Batch batch(m_store);
+        stored = batch.open() && write(plan) && batch.commit();
+    }
+    if (!stored) {
+        result.error = ItemError::storeFailed;
+        return result;
+    }
+    (void)finish(plan, "socketing a gem");
+    log::write("inventory: character %s socketed %s (%s) into %s perk slot %zu",
+               characterId.c_str(), result.gemItemId.c_str(), result.gemPerkId.c_str(),
+               result.targetItemId.c_str(), result.perkSlot);
+    return result;
 }
 
 } // namespace soulwarden::backend::world

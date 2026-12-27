@@ -42,6 +42,89 @@ constexpr AbilityRule kRules[] = {
     {"Ability_Bow_PenetratingShot", AbilityKind::penetratingShot, "Penetrating Shot"},
     {"Ability_Bow_SplinterShot", AbilityKind::explosiveArrow, "Explosive Arrow"},
     {"Ability_Bow_RapidShot", AbilityKind::rapidShot, "Rapid Shot"},
+    // Phase 9C: 69 newly-wired active weapon abilities across all 15 weapons (90 total).
+    // Sword & Shield (6)
+    {"Ability_Sword_ReverseStab", AbilityKind::reverseStab, "Reverse Stab"},
+    {"Ability_Sword_WhirlingBlade", AbilityKind::whirlingBlade, "Whirling Blade"},
+    {"Ability_Sword_LeapingStrike", AbilityKind::leapingStrike, "Leaping Strike"},
+    {"Ability_Sword_Bash", AbilityKind::shieldBash, "Shield Bash"},
+    {"Ability_Sword_Rush", AbilityKind::shieldRush, "Shield Rush"},
+    {"Ability_Sword_FinalStand", AbilityKind::defiantStance, "Defiant Stance"},
+    // Rapier (5 new; Riposte above)
+    {"Ability_Rapier_Slash", AbilityKind::tondo, "Tondo"},
+    {"Ability_Rapier_Flurry", AbilityKind::flurry, "Flurry"},
+    {"Ability_Rapier_Flourish", AbilityKind::flourishAndFinish, "Flourish and Finish"},
+    {"Ability_Rapier_Aerial_Lunge_Intro", AbilityKind::fleche, "Fleche"},
+    {"Ability_Rapier_Evasion", AbilityKind::evade, "Evade"},
+    // Hatchet (6)
+    {"Ability_Hatchet_Berserk", AbilityKind::berserk, "Berserk"},
+    {"Ability_Hatchet_FeralRush", AbilityKind::feralRush, "Feral Rush"},
+    {"Ability_Hatchet_RagingTorrent", AbilityKind::ragingTorrent, "Raging Torrent"},
+    {"Ability_Hatchet_RendingThrow", AbilityKind::rendingThrow, "Rending Throw"},
+    {"Ability_Hatchet_SocialDistancing", AbilityKind::socialDistancing, "Social Distancing"},
+    {"Ability_Hatchet_InfectedThrow", AbilityKind::infectedThrow, "Infected Throw"},
+    // Spear (6)
+    {"Ability_Spear_Javelin", AbilityKind::javelin, "Javelin"},
+    {"Ability_Spear_Sweep", AbilityKind::sweep, "Sweep"},
+    {"Ability_Spear_Cyclone", AbilityKind::cyclone, "Cyclone"},
+    {"Ability_Spear_Skewer", AbilityKind::skewer, "Skewer"},
+    {"Ability_Spear_Perforate", AbilityKind::perforate, "Perforate"},
+    {"Ability_Spear_VaultKick", AbilityKind::vaultKick, "Vault Kick"},
+    // Greatsword (6)
+    {"Ability_Greatsword_DashAttack", AbilityKind::relentlessRush, "Relentless Rush"},
+    {"Ability_Greatsword_Combo", AbilityKind::crosscut, "Crosscut"},
+    {"Ability_Greatsword_DefenseBreak", AbilityKind::skywardSlash, "Skyward Slash"},
+    {"Ability_Greatsword_Counter", AbilityKind::calamityCounter, "Calamity Counter"},
+    {"Ability_Greatsword_DrainAttack", AbilityKind::steadfastStrike, "Steadfast Strike"},
+    {"Ability_Greatsword_Burst", AbilityKind::roaringRupture, "Roaring Rupture"},
+    // Bow (3 new)
+    {"Ability_Bow_PoisonShot", AbilityKind::poisonShot, "Poison Shot"},
+    {"Ability_Bow_EvadeShot", AbilityKind::evadeShot, "Evade Shot"},
+    {"Ability_Bow_RainofArrows", AbilityKind::rainOfArrows, "Rain of Arrows"},
+    // Musket (5 new; Traps above)
+    {"Ability_Musket_PowerShot", AbilityKind::powerShot, "Power Shot"},
+    {"Ability_Musket_PowderBurn", AbilityKind::powderBurn, "Powder Burn"},
+    {"Ability_Musket_ShootersStance", AbilityKind::shootersStance, "Shooter's Stance"},
+    {"Ability_Musket_StickyBomb", AbilityKind::stickyBomb, "Sticky Bomb"},
+    {"Ability_Musket_StoppingPower", AbilityKind::stoppingPower, "Stopping Power"},
+    // Blunderbuss (6)
+    {"Ability_Blunderbuss_ClawShot", AbilityKind::clawShot, "Claw Shot"},
+    {"Ability_Blunderbuss_NetShot", AbilityKind::netShot, "Net Shot"},
+    {"Ability_Blunderbuss_AzothShrapnelBlast", AbilityKind::azothShrapnelBlast, "Azoth Shrapnel Blast"},
+    {"Ability_Blunderbuss_SplittingGrenade", AbilityKind::splittingGrenade, "Splitting Grenade"},
+    {"Ability_Blunderbuss_MortarShot", AbilityKind::mortarCharge, "Mortar Charge"},
+    {"Ability_Blunderbuss_VortexShot", AbilityKind::blastShot, "Blast Shot"},
+    // Fire Staff (6)
+    {"Ability_Firestaff_PillarofFire", AbilityKind::pillarOfFire, "Pillar of Fire"},
+    {"Ability_Firestaff_MeteorShower", AbilityKind::meteorShower, "Meteor Shower"},
+    {"Ability_Firestaff_Fireball", AbilityKind::fireball, "Fireball"},
+    {"Ability_Firestaff_Incinerate", AbilityKind::incinerate, "Incinerate"},
+    {"Ability_Firestaff_FlameThrower", AbilityKind::flamethrower, "Flamethrower"},
+    {"Ability_Firestaff_BurnOut", AbilityKind::burnOut, "Burn Out"},
+    // Ice Gauntlet (5 new; Ice Pylon above)
+    {"IceMagic_Spikes", AbilityKind::iceSpikes, "Ice Spikes"},
+    {"IceMagic_IceStorm", AbilityKind::iceStorm, "Ice Storm"},
+    {"IceMagic_WindChill", AbilityKind::windChill, "Wind Chill"},
+    {"IceMagic_IceShower", AbilityKind::iceShower, "Ice Shower"},
+    {"IceMagic_Entombed", AbilityKind::entombed, "Entombed"},
+    // Void Gauntlet (6)
+    {"Ability_VoidGauntlet_VoidBlade", AbilityKind::voidBlade, "Void Blade"},
+    {"Ability_VoidGauntlet_NullChamber", AbilityKind::oblivion, "Oblivion"},
+    {"Ability_VoidGauntlet_Scream", AbilityKind::petrifyingScream, "Petrifying Scream"},
+    {"Ability_VoidGauntlet_DecayingOrb", AbilityKind::orbOfDecay, "Orb of Decay"},
+    {"Ability_VoidGauntlet_DrainingTether", AbilityKind::balefulTether, "Baleful Tether"},
+    {"Ability_VoidGauntlet_EssenceRupture", AbilityKind::essenceRupture, "Essence Rupture"},
+    // Life Staff (3 new; Beacon, Divine Embrace, Sacred Ground above)
+    {"Ability_Lifestaff_SplashofLight", AbilityKind::splashOfLight, "Splash of Light"},
+    {"Ability_Lifestaff_OrbofProtection", AbilityKind::orbOfProtection, "Orb of Protection"},
+    {"Ability_Lifestaff_LightsEmbrace", AbilityKind::lightsEmbrace, "Light's Embrace"},
+    // Flail (6)
+    {"Ability_Flail_Slam", AbilityKind::arcaneSmite, "Arcane Smite"},
+    {"Ability_Flail_Blast", AbilityKind::arcaneEruption, "Arcane Eruption"},
+    {"Ability_Flail_Burst", AbilityKind::arcaneVortex, "Arcane Vortex"},
+    {"Ability_Flail_Charge", AbilityKind::barrage, "Barrage"},
+    {"Ability_Flail_Trip", AbilityKind::trip, "Trip"},
+    {"Ability_Flail_DefensiveStrike", AbilityKind::wardingBludgeon, "Warding Bludgeon"},
 };
 
 /**
@@ -598,6 +681,8 @@ std::optional<CastPlan> Abilities::plan(std::uint32_t ability, const SkillSet& s
         plan.volley = VolleyPlan{};
         break;
     }
+    default:
+        return weapon_ability_plan(rule->kind, skills, data);
     }
     return plan;
 }
@@ -773,7 +858,17 @@ CastVerdict Abilities::press_entity(Entity& entity, SessionId session, const Abi
         log::write("world: ability: the data has no status effect %s of %s", planned->window.c_str(), rule->name);
         return refuse(CastVerdict::noRule);
     }
-    // The direct heal of the cast (stage 3.3b-S6): its spell row, the status rows of the spell, and the cost id of the spell (ManaCost).
+    for (const std::string& st : planned->selfStatuses) {
+        if (!st.empty() && m_data->status(st) == nullptr) {
+            log::write("world: ability: the data has no self status %s of %s", st.c_str(), rule->name);
+            return refuse(CastVerdict::noRule);
+        }
+    }
+    if (!planned->manaCostId.empty() && !m_data->mana_cost(planned->manaCostId)) {
+        log::write("world: ability: the data has no mana cost %s of %s", planned->manaCostId.c_str(), rule->name);
+        return refuse(CastVerdict::noRule);
+    }
+    // The direct heal of the cast (stage 3.3b-S6; Phase 9C: AoE heals and non-mana heals like Flail Chain Heal).
     if (planned->heal) {
         HealPlan& heal = *planned->heal;
         const gamedata::SpellRow* row = m_data->spell(heal.spell);
@@ -786,7 +881,8 @@ CastVerdict Abilities::press_entity(Entity& entity, SessionId session, const Abi
             }
             heal.payment = std::string(row->cells.text("ManaCost"));
         }
-        if (!statuses || heal.statuses.empty() || heal.payment.empty() || !m_data->mana_cost(heal.payment)) {
+        const bool costOk = heal.payment.empty() ? heal.aoe : m_data->mana_cost(heal.payment).has_value();
+        if (!statuses || heal.statuses.empty() || !costOk) {
             log::write("world: ability: the data has no spell %s, a status of it, or its cost of %s", heal.spell.c_str(), rule->name);
             return refuse(CastVerdict::noRule);
         }
@@ -1083,6 +1179,9 @@ CastVerdict Abilities::press_entity(Entity& entity, SessionId session, const Abi
         if (phase.kind == PhaseKind::around) {
             ++stored.pending;
             m_world.after(phase.at + delay, [this, number, index](World&) { run_area(number, index, {}); });
+        } else if (phase.kind == PhaseKind::forward) {
+            ++stored.pending;
+            m_world.after(phase.at + delay, [this, number, index](World&) { run_forward(number, index); });
         } else if (phase.kind == PhaseKind::path) {
             const gamedata::SpellRow* spell = m_data->spell(phase.spell);
             const std::array<float, 2> ahead = direction_of(stored.yaw);
@@ -1198,6 +1297,23 @@ CastVerdict Abilities::press_entity(Entity& entity, SessionId session, const Abi
         StatusApply how;
         how.source = StatusSource{StatusSourceKind::ability, ability_text(stored.ability), 0, character->id};
         m_world.statuses().apply(*character, stored.plan.window, how);
+    }
+    if (!stored.plan.selfStatuses.empty()) {
+        StatusApply how;
+        how.source = StatusSource{StatusSourceKind::ability, ability_text(stored.ability), 0, character->id};
+        for (const std::string& st : stored.plan.selfStatuses) {
+            if (!st.empty()) {
+                // BaseDuration -1 is a status with no end (Shooter's Stance, Oblivion empower). The status system treats
+                // a duration of 0 or less as one instant application, so these self buffs are applied as permanent.
+                const gamedata::StatusRow* row = m_data->status(st);
+                how.permanent = row != nullptr && row->duration < 0.0F;
+                m_world.statuses().apply(*character, st, how);
+                how.permanent = false;
+            }
+        }
+    }
+    if (stored.plan.cleanse > 0) {
+        cleanse_debuffs(*character, stored.plan.cleanse);
     }
     ++m_counts.presses[static_cast<std::size_t>(CastVerdict::accepted)];
     // The client leaves its basic attack for the action of the ability (stage 3.3b-M1); a cast of the sequence started its fragment.
@@ -1991,9 +2107,58 @@ void Abilities::cast_heal(std::uint64_t number) {
     }
     const std::string ability = ability_text(cast.ability);
     const HealSource source = heal_source(cast, *caster, plan.spell);
+    const float cost = plan.payment.empty() ? 0.0F : mana_cost_of(*caster, plan.payment);
+    if (plan.aoe) {
+        if (cost > 0.0F && caster->vitals.mana + 0.001F < cost) {
+            ++m_counts.healsRefused;
+            return;
+        }
+        const float radius = plan.aoeRadius > 0.0F ? plan.aoeRadius : std::max(spell->radius, 5.0F);
+        std::vector<EntityId> targetIds{caster->id};
+        m_world.for_each_near(caster->space, caster->position, radius, [&](Entity& other) {
+            if (other.id == caster->id || other.kind != EntityKind::player || other.life.dead) {
+                return;
+            }
+            if (horizontal_distance(caster->position, other.position) <= radius
+                && m_world.navigation(caster->space).sees(caster->position, other.position, caster->space)) {
+                targetIds.push_back(other.id);
+            }
+        });
+        StatusApply how;
+        how.source = StatusSource{StatusSourceKind::ability, ability, 0, caster->id};
+        how.heal = source;
+        bool anyGiven = false;
+        for (const EntityId tid : targetIds) {
+            bool given = false;
+            for (const std::string& status : plan.statuses) {
+                Entity* own = m_world.find(tid);
+                if (own == nullptr) {
+                    break;
+                }
+                const StatusVerdict verdict = m_world.statuses().apply(*own, status, how);
+                given = given || verdict == StatusVerdict::applied || verdict == StatusVerdict::renewed || verdict == StatusVerdict::instant;
+            }
+            if (Entity* own = m_world.find(tid); own != nullptr && plan.cleanse > 0) {
+                cleanse_debuffs(*own, plan.cleanse);
+            }
+            if (given) {
+                anyGiven = true;
+                ++(tid == caster->id ? m_counts.healsSelf : m_counts.healsFriend);
+            }
+        }
+        if (!anyGiven) {
+            ++m_counts.healsRefused;
+            return;
+        }
+        if (Entity* payer = m_world.find(cast.caster); payer != nullptr && cost > 0.0F) {
+            change_mana(*payer, -cost, ability_name(cast.plan.kind));
+        }
+        log::write("world: ability: %s of %s heals %zu target(s) (%s, radius %.1f m, cost %.1f)", ability_name(cast.plan.kind),
+                   caster->name.c_str(), targetIds.size(), plan.spell.c_str(), static_cast<double>(radius), static_cast<double>(cost));
+        return;
+    }
     Entity* target = heal_target(*caster, *spell, ability, cast.self, source);
     // The choice of the target and the cost go together (stage 3.3b-S6): no target, or less mana than the cost now: no heal, no payment.
-    const float cost = mana_cost_of(*caster, plan.payment);
     if (target == nullptr || (cost > 0.0F && caster->vitals.mana + 0.001F < cost)) {
         ++m_counts.healsRefused;
         log::write("world: ability: %s of %s heals nobody (%s): no payment", ability_name(cast.plan.kind), caster->name.c_str(),
@@ -2019,6 +2184,9 @@ void Abilities::cast_heal(std::uint64_t number) {
         log::write("world: ability: %s of %s: the target %s takes no status of the heal: no payment", ability_name(cast.plan.kind),
                    caster->name.c_str(), targetName.c_str());
         return;
+    }
+    if (Entity* own = m_world.find(target->id); own != nullptr && plan.cleanse > 0) {
+        cleanse_debuffs(*own, plan.cleanse);
     }
     if (Entity* payer = m_world.find(cast.caster); payer != nullptr && cost > 0.0F) {
         change_mana(*payer, -cost, ability_name(cast.plan.kind));
@@ -2285,14 +2453,14 @@ void Abilities::run_area(std::uint64_t number, std::uint32_t index, state::World
         return;
     }
     const PhasePlan& phase = cast.plan.phases[index];
-    const gamedata::SpellRow* spell = m_data->spell(phase.spell);
-    if (spell == nullptr) {
+    const gamedata::SpellRow* spell = phase.spell.empty() ? nullptr : m_data->spell(phase.spell);
+    if (spell == nullptr && !phase.radius) {
         return;
     }
     if (phase.kind == PhaseKind::around) {
         center = caster->position;
     }
-    const float height = std::max(ability_rules::kAreaHeight, spell->height);
+    const float height = std::max(ability_rules::kAreaHeight, spell != nullptr ? spell->height : ability_rules::kAreaHeight);
     // The creatures of the area from the position index: the cost depends on the creatures near
     // the center, not on the creatures of the world. An area of bodies (stage B1: the explosion of Explosive Arrow) takes a creature whose
     // capsule reaches into its sphere: the query reaches the largest capsule of the creature data farther.
@@ -2300,7 +2468,7 @@ void Abilities::run_area(std::uint64_t number, std::uint32_t index, state::World
     const float reach = phase.bodies ? m_world.projectiles().capsule_reach() : 0.0F;
     // The radius of the offense of the slice when the plan has it (the explosion of Explosive Arrow; code review of stage B1, finding B1-R7),
     // else the radius of the spell row.
-    const float radius = phase.radius.value_or(spell->radius);
+    const float radius = phase.radius.value_or(spell != nullptr ? spell->radius : 0.0F);
     m_world.for_each_near(caster->space, center, radius + reach, [&](Entity& entity) {
         ++m_counts.areaLooked;
         if (entity.kind != EntityKind::creature || entity.creature.dead || std::fabs(entity.position.z - center.z) > height) {
@@ -2363,6 +2531,142 @@ void Abilities::run_area(std::uint64_t number, std::uint32_t index, state::World
                static_cast<double>(radius),
                found_.size(),
                hits);
+}
+
+void Abilities::run_forward(std::uint64_t number, std::uint32_t index) {
+    const auto found = m_casts.find(number);
+    if (found == m_casts.end()) {
+        return;
+    }
+    Cast& cast = found->second;
+    --cast.pending;
+    Entity* caster = m_world.find(cast.caster);
+    if (caster == nullptr || caster->characterId != cast.characterId || caster->life.dead || !has_data()
+        || caster->space != cast.space || index >= cast.plan.phases.size()) {
+        return;
+    }
+    const PhasePlan& phase = cast.plan.phases[index];
+    const std::array<float, 2> ahead = direction_of(cast.yaw);
+    const float range = std::max(phase.range, 1.0F);
+    const float height = ability_rules::kAreaHeight;
+    const std::size_t cap = phase.maxTargets > 0 ? static_cast<std::size_t>(phase.maxTargets) : ability_rules::kAreaMost;
+
+    if (phase.snapToTarget) {
+        const float radius = phase.radius.value_or(std::max(phase.width, 3.0F));
+        const float corridor = std::max({phase.width, radius, 2.5F});
+        state::WorldPosition center{caster->position.x + ahead[0] * (phase.offset > 0.0F ? phase.offset : range * 0.5F),
+                                    caster->position.y + ahead[1] * (phase.offset > 0.0F ? phase.offset : range * 0.5F),
+                                    caster->position.z};
+        float bestAlong = std::numeric_limits<float>::max();
+        m_world.for_each_near(caster->space, caster->position, range + corridor, [&](Entity& entity) {
+            if (entity.kind != EntityKind::creature || entity.creature.dead
+                || std::fabs(entity.position.z - caster->position.z) > height) {
+                return;
+            }
+            const float dx = entity.position.x - caster->position.x;
+            const float dy = entity.position.y - caster->position.y;
+            const float along = dx * ahead[0] + dy * ahead[1];
+            if (along < -0.5F || along > range) {
+                return;
+            }
+            const float perp = std::fabs(dx * (-ahead[1]) + dy * ahead[0]);
+            if (perp <= corridor && along < bestAlong
+                && m_world.navigation(entity.space).sees(caster->position, entity.position, entity.space)) {
+                bestAlong = along;
+                center = entity.position;
+            }
+        });
+        std::vector<std::pair<float, EntityId>> targets;
+        m_world.for_each_near(caster->space, center, radius, [&](Entity& entity) {
+            ++m_counts.areaLooked;
+            if (entity.kind != EntityKind::creature || entity.creature.dead
+                || std::fabs(entity.position.z - center.z) > height) {
+                return;
+            }
+            const float away = horizontal_distance(entity.position, center);
+            if (away <= radius) {
+                targets.emplace_back(away, entity.id);
+            }
+        });
+        std::sort(targets.begin(), targets.end());
+        if (targets.size() > cap) {
+            targets.resize(cap);
+        }
+        std::size_t hits = 0;
+        for (const auto& [away, id] : targets) {
+            if (hits >= cap) {
+                break;
+            }
+            Entity* target = m_world.creatures().find(id);
+            if (target == nullptr || target->creature.dead || cast.hits.count({index, id}) != 0) {
+                continue;
+            }
+            if (target->creature.immune()) {
+                ++m_counts.effectsRefused;
+                continue;
+            }
+            if (!m_world.navigation(target->space).sees(center, target->position, target->space)) {
+                ++m_counts.blocked;
+                continue;
+            }
+            if (area_hit(cast, index, *caster, *target, 1.0F, center, static_cast<std::uint32_t>(targets.size()))) {
+                ++hits;
+            }
+        }
+        return;
+    }
+
+    const float halfWidth = std::max(phase.width, 1.5F);
+    std::vector<std::pair<float, EntityId>> targets;
+    m_world.for_each_near(caster->space, caster->position, range + halfWidth, [&](Entity& entity) {
+        ++m_counts.areaLooked;
+        if (entity.kind != EntityKind::creature || entity.creature.dead
+            || std::fabs(entity.position.z - caster->position.z) > height) {
+            return;
+        }
+        const float dx = entity.position.x - caster->position.x;
+        const float dy = entity.position.y - caster->position.y;
+        const float along = dx * ahead[0] + dy * ahead[1];
+        if (along < -0.5F || along > range) {
+            return;
+        }
+        const float perp = std::fabs(dx * (-ahead[1]) + dy * ahead[0]);
+        if (perp <= halfWidth) {
+            targets.emplace_back(std::max(along, 0.0F), entity.id);
+        }
+    });
+    std::sort(targets.begin(), targets.end());
+    std::size_t hits = 0;
+    for (const auto& [along, id] : targets) {
+        if (hits >= cap) {
+            break;
+        }
+        Entity* target = m_world.creatures().find(id);
+        if (target == nullptr || target->creature.dead || cast.hits.count({index, id}) != 0) {
+            continue;
+        }
+        if (target->creature.immune()) {
+            ++m_counts.effectsRefused;
+            continue;
+        }
+        if (!m_world.navigation(target->space).sees(caster->position, target->position, target->space)) {
+            ++m_counts.blocked;
+            continue;
+        }
+        if (area_hit(cast, index, *caster, *target, 1.0F, caster->position, static_cast<std::uint32_t>(targets.size()))) {
+            ++hits;
+        }
+    }
+}
+
+unsigned Abilities::cleanse_debuffs(Entity& target, unsigned limit) {
+    if (limit == 0 || target.kind != EntityKind::player || target.life.dead) {
+        return 0;
+    }
+    static const std::vector<std::string> kDebuffCategories = {
+        "Debuff", "DoT", "Dot", "Bleed", "Burn", "FireBurn", "Poison", "Disease", "Weaken", "ArmorRend", "Slow", "Root", "Stun",
+    };
+    return m_world.statuses().remove_rows(target, {}, kDebuffCategories, StatusEnd::replaced);
 }
 
 bool Abilities::area_hit(Cast& cast, std::uint32_t index, Entity& caster, Entity& target, float factor, const state::WorldPosition& center,
@@ -2524,6 +2828,9 @@ bool Abilities::reset_cooldowns(const std::string& characterId, bool client) {
 float Abilities::mana_cost(const Entity& character, const CastPlan& plan) const {
     if (!has_data()) {
         return 0.0F;
+    }
+    if (!plan.manaCostId.empty() && m_data->mana_cost(plan.manaCostId)) {
+        return mana_cost_of(character, plan.manaCostId);
     }
     for (const PhasePlan& phase : plan.phases) {
         const gamedata::SpellRow* spell = phase.spell.empty() ? nullptr : m_data->spell(phase.spell);

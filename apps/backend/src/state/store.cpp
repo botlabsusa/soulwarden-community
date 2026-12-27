@@ -16,7 +16,7 @@
 namespace soulwarden::backend::state {
 namespace {
 
-constexpr int kSchemaVersion = 32;
+constexpr int kSchemaVersion = 33;
 
 constexpr const char* kMigration28GuestAccounts = R"sql(
 CREATE TABLE IF NOT EXISTS guest_accounts(
@@ -91,6 +91,17 @@ CREATE TABLE IF NOT EXISTS character_gypsum_daily (
     count INTEGER NOT NULL DEFAULT 0,
     window_start_ms INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (character_id, gypsum_id)
+);
+)sql";
+
+/** Phase 9B (schema version 33): Daily Soul Trial per-character per-UTC-day reward claim lockouts. */
+constexpr const char* kMigration33DailySoulTrials = R"sql(
+CREATE TABLE IF NOT EXISTS character_daily_trial_claims (
+    character_id TEXT NOT NULL,
+    trial_mode_id TEXT NOT NULL,
+    utc_day INTEGER NOT NULL,
+    claimed_at_ms INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (character_id, trial_mode_id, utc_day)
 );
 )sql";
 
@@ -694,7 +705,7 @@ constexpr const char* kCharacterTables[] = {"items",        "currencies",       
                                             "craft_cooldowns", "character_quests",  "character_quest_tasks", "character_quest_pins",
                                             "character_quest_grants", "character_quest_undo", "character_quest_awards",
                                             "character_quest_repeats", "character_factions", "character_mission_offers",
-                                            "character_faction_offers", "character_daily_bonuses", "character_instances", "character_shop_cooldowns", "character_houses", "character_house_items", "character_storage_items", "town_project_missions", "character_fishing_records", "character_transmog_unlocks", "character_mounts", "character_mount_state", "character_discovered_places"};
+                                            "character_faction_offers", "character_daily_bonuses", "character_instances", "character_shop_cooldowns", "character_houses", "character_house_items", "character_storage_items", "town_project_missions", "character_fishing_records", "character_transmog_unlocks", "character_mounts", "character_mount_state", "character_discovered_places", "character_aptitude", "character_gypsum_daily", "character_daily_trial_claims"};
 
 struct Statement {
     sqlite3_stmt* handle{nullptr};
@@ -1128,6 +1139,13 @@ bool Store::migrate() {
     }
     if (version < 32) {
         if (!execute("BEGIN IMMEDIATE") || !execute(kMigration32AptitudeAndGypsum) || !execute("PRAGMA user_version=32")
+            || !execute("COMMIT")) {
+            (void)execute("ROLLBACK");
+            return false;
+        }
+    }
+    if (version < 33) {
+        if (!execute("BEGIN IMMEDIATE") || !execute(kMigration33DailySoulTrials) || !execute("PRAGMA user_version=33")
             || !execute("COMMIT")) {
             (void)execute("ROLLBACK");
             return false;
@@ -4476,6 +4494,56 @@ bool Store::save_gypsum_daily(const GypsumDailyRow& row) {
     sqlite3_bind_int64(statement.handle, 4, static_cast<sqlite3_int64>(row.windowStartMs));
     const bool ok = sqlite3_step(statement.handle) == SQLITE_DONE;
     return end_write(ok);
+}
+
+
+bool Store::has_daily_trial_claim(std::string_view characterId, std::string_view trialModeId, std::int64_t utcDay) {
+    std::lock_guard lock(m_mutex);
+    if (m_database == nullptr) {
+        return false;
+    }
+    Statement statement(m_database,
+                        "SELECT 1 FROM character_daily_trial_claims "
+                        "WHERE character_id=?1 AND trial_mode_id=?2 AND utc_day=?3 LIMIT 1");
+    statement.bind(1, std::string(characterId));
+    statement.bind(2, std::string(trialModeId));
+    sqlite3_bind_int64(statement.handle, 3, static_cast<sqlite3_int64>(utcDay));
+    return sqlite3_step(statement.handle) == SQLITE_ROW;
+}
+
+bool Store::write_daily_trial_claim(std::string_view characterId, std::string_view trialModeId, std::int64_t utcDay,
+                                    std::int64_t claimedAtMs) {
+    std::lock_guard lock(m_mutex);
+    if (m_database == nullptr || !begin_write()) {
+        return false;
+    }
+    Statement statement(m_database,
+                        "INSERT INTO character_daily_trial_claims(character_id, trial_mode_id, utc_day, claimed_at_ms) "
+                        "VALUES(?1,?2,?3,?4) "
+                        "ON CONFLICT(character_id, trial_mode_id, utc_day) DO NOTHING");
+    statement.bind(1, std::string(characterId));
+    statement.bind(2, std::string(trialModeId));
+    sqlite3_bind_int64(statement.handle, 3, static_cast<sqlite3_int64>(utcDay));
+    sqlite3_bind_int64(statement.handle, 4, static_cast<sqlite3_int64>(claimedAtMs));
+    const bool ok = sqlite3_step(statement.handle) == SQLITE_DONE;
+    return end_write(ok);
+}
+
+std::vector<std::string> Store::list_daily_trial_claims(std::string_view characterId, std::int64_t utcDay) {
+    std::lock_guard lock(m_mutex);
+    std::vector<std::string> modes;
+    if (m_database == nullptr) {
+        return modes;
+    }
+    Statement statement(m_database,
+                        "SELECT trial_mode_id FROM character_daily_trial_claims "
+                        "WHERE character_id=?1 AND utc_day=?2 ORDER BY trial_mode_id ASC");
+    statement.bind(1, std::string(characterId));
+    sqlite3_bind_int64(statement.handle, 2, static_cast<sqlite3_int64>(utcDay));
+    while (sqlite3_step(statement.handle) == SQLITE_ROW) {
+        modes.push_back(column_text(statement.handle, 0));
+    }
+    return modes;
 }
 
 } // namespace soulwarden::backend::state

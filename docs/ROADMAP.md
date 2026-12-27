@@ -16,7 +16,7 @@ The system list comes from the client, not from memory of the game:
 
 The tables below are the upstream roadmap of Project Soulwarden, with the status of
 2026-10-13 and the upstream stage notes. Soulwarden Community builds on that work. This
-section gives the status of the Community systems today (SQLite schema v32). See
+section gives the status of the Community systems today (SQLite schema v33). See
 [COMMUNITY-EDITION.md](../COMMUNITY-EDITION.md) for the overview.
 
 | Area | Upstream row | Status in Soulwarden Community |
@@ -39,6 +39,12 @@ section gives the status of the Community systems today (SQLite schema v32). See
 | Grit and blocking | — | Implemented: blocking stamina, block mitigation, guard-break lockout, grit windows. |
 | Azoth and fast travel | — | Implemented: spendable Azoth, shrine and place discovery (schema v31), fast-travel Azoth cost, `/admin/v1/travel-network`. |
 | Heartrunes, Gypsum Kiln, Aptitude, elite chests | — | Implemented: nine heartrunes besides Detonate, Gypsum Kiln recipes, Trade Skill Aptitude, and 23 h elite chest lockouts (schema v32). |
+| Endgame gear and builds | — | Implemented: 73 Artifact Kiln recipes, Umbral upgrades from gear score 700 to 800, gem and Runeglass socketing, Azoth weapon mastery respec, `/admin/v1/endgame`. |
+| Soul Trials, The Lighthouse | — | Implemented: the 3 remaining main story Soul Trials, 5 seasonal Soul Trials, the daily rotation of 3 of 19 daily Soul Trials (schema v33), and The Lighthouse expedition. |
+| Weapon abilities | — | Implemented: all 90 active weapon abilities across all 15 weapons. |
+| Raids and 10-player trials | — | Implemented, scaled for solo play: Hive of Gorgons, Isle of Night, and the 10-player Hatchery and Winter Rune Forge trials. |
+| Main story quest gaps | — | Implemented: temporary quest recipes, go-to-territory, gather-cyclic-state, and use-items quest tasks, and the tool and rank gathering yield bonus (main story quest support 186 to 196 of 255). |
+| Admin launcher | — | Implemented: a Phase 9 Endgame Gear & Respec card and a Phase 9 server status card, and maximized startup. |
 
 Still future work: the native client windows of the Trading Post and the storage shed,
 cosmetics,

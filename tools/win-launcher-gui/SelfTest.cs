@@ -94,6 +94,58 @@ public static class SelfTest
             _fail++;
             _log.AppendLine("EXCEPTION " + ex);
         }
+            // 5. Phase 9 rules: Umbral shard cost, step targets, respec Azoth cost, daily Soul Trial rotation.
+            Check(Phase9Rules.UmbralUpgradeCost(700, 701) == 10, "p9 umbral cost 700->701 = 10");
+            Check(Phase9Rules.UmbralUpgradeCost(700, 705) == 10 + 12 + 14 + 16 + 18, "p9 umbral cost 700->705 = 70");
+            Check(Phase9Rules.UmbralUpgradeCost(799, 800) == 320 + 24 * 10, "p9 umbral cost 799->800 = 560");
+            Check(Phase9Rules.UmbralUpgradeCost(700, 800) > 0 && Phase9Rules.UmbralUpgradeCost(699, 700) == 0 && Phase9Rules.UmbralUpgradeCost(800, 800) == 0, "p9 umbral cost bounds");
+            Check(Phase9Rules.StepTarget(700, "one", 0) == 701 && Phase9Rules.StepTarget(700, "five", 0) == 705, "p9 step +1 / +5");
+            Check(Phase9Rules.StepTarget(798, "five", 0) == 800 && Phase9Rules.StepTarget(730, "max", 0) == 800 && Phase9Rules.StepTarget(730, "custom", 760) == 760, "p9 step clamps and custom");
+            Check(Phase9Rules.RespecAzothCost(1, false) == 0 && Phase9Rules.RespecAzothCost(11, false) == 6 && Phase9Rules.RespecAzothCost(20, false) == 50, "p9 respec Azoth cost by level");
+            Check(Phase9Rules.RespecAzothCost(20, true) == 0, "p9 free respec costs 0");
+            var d0 = Phase9Rules.ActiveDailySoulTrials(20814);
+            Check(d0.Length == 3 && d0.Distinct().Count() == 3 && d0.All(x => Phase9Rules.DailyTrialPool.Contains(x)), "p9 daily rotation picks 3 distinct pool trials");
+            Check(Phase9Rules.UtcDay(new DateTime(2026, 12, 27, 12, 0, 0, DateTimeKind.Utc)) == 20814, "p9 UTC day number");
+            _log.AppendLine("p9 daily 20814: " + string.Join(",", d0));
+
+            // 6. Phase 9 JSON readers for /admin/v1/endgame and /admin/v1/state.
+            using (var eg = System.Text.Json.JsonDocument.Parse("""{"characterId":"c1","azoth":120,"freeFastTravelAndRespec":false,"umbralShards":450,"umbralMinGearScore":700,"umbralMaxGearScore":800,"upgradableGear":[{"container":2,"slot":3,"itemId":"SwordT5","gearScore":705,"nextStepCost":20,"toMaxCost":9000}],"gemsInBag":[{"slot":7,"itemId":"GemRubyT5","quantity":2,"socket":"Gem","locked":false},{"slot":9,"itemId":"RuneglassGemAmethyst","quantity":1,"socket":"Runeglass","locked":true}]}"""))
+            {
+                var up = Phase9Rules.ReadUpgradable(eg.RootElement);
+                Check(up.Count == 1 && up[0].Container == 2 && up[0].Slot == 3 && up[0].ItemId == "SwordT5" && up[0].GearScore == 705, "p9 reads upgradableGear");
+                var gems = Phase9Rules.ReadGems(eg.RootElement);
+                Check(gems.Count == 2 && gems[0].Slot == 7 && gems[1].Socket == "Runeglass" && gems[1].Locked, "p9 reads gemsInBag");
+            }
+            using (var st = System.Text.Json.JsonDocument.Parse("""{"selected":"c1","items":{"items":[{"slot":4,"item":"BowT5","gearScore":712,"locked":false,"perks":["PerkA",""]},{"slot":5,"item":"IronOre","gearScore":0}],"equipment":[{"slot":3,"item":"SwordT5","gearScore":800,"perks":["GemRuby"]}]},"progress":{"weapons":[{"id":"SwordAbilityTable","level":14,"freePoints":2,"spentPoints":11,"nodes":["Sword_A","Sword_B"]},{"id":"Mining","level":50}]}}"""))
+            {
+                var gear = Phase9Rules.ReadGearFromState(st.RootElement);
+                Check(gear.Count == 2 && gear[0].Container == 2 && gear[0].ItemId == "SwordT5" && gear[0].GearScore == 800 && gear[1].Container == 1 && gear[1].Slot == 4, "p9 reads gear from state items/equipment");
+                Check(gear[1].Perks == "PerkA", "p9 gear perks skip empty entries");
+                var ms = Phase9Rules.ReadMasteries(st.RootElement);
+                Check(ms.Count == 1 && ms[0].Weapon == "SwordAbilityTable" && ms[0].Level == 14 && ms[0].SpentPoints == 11 && ms[0].Nodes.Count == 2, "p9 reads weapon masteries (trade skills excluded)");
+            }
+            using (var bad = System.Text.Json.JsonDocument.Parse("""{}"""))
+            {
+                Check(Phase9Rules.ReadUpgradable(bad.RootElement).Count == 0 && Phase9Rules.ReadGems(bad.RootElement).Count == 0
+                      && Phase9Rules.ReadGearFromState(bad.RootElement).Count == 0 && Phase9Rules.ReadMasteries(bad.RootElement).Count == 0, "p9 readers tolerate missing fields");
+            }
+
+            // 7. Phase 9 controls exist in the Admin Launcher window.
+            try
+            {
+                var w = new MainWindow();
+                string[] names = { "P9Shards", "P9Azoth", "P9Upgradable", "P9Gems", "P9RespecMode", "P9GearList", "P9GemList", "P9MasteryList", "P9MasteryDetail",
+                                   "P9StepOne", "P9StepFive", "P9StepMax", "P9StepCustom", "P9TargetGsBox", "P9UpgradeCost", "P9UpgradeButton", "P9SocketPick", "P9SocketButton",
+                                   "P9WeaponCombo", "P9RespecCost", "P9RespecButton", "P9Status", "P9Schema", "P9Recipes", "P9Trials", "P9DailyTrials", "P9ServerStatus" };
+                var missing = names.Where(n => w.FindName(n) == null).ToList();
+                Check(missing.Count == 0, "p9 controls present" + (missing.Count > 0 ? ": missing " + string.Join(",", missing) : ""));
+                Check(w.WindowState == System.Windows.WindowState.Maximized, "admin launcher starts maximized");
+                w.Close();
+            }
+            catch (Exception ex)
+            {
+                Check(false, "p9 window controls: " + ex.GetType().Name + " " + ex.Message);
+            }
         _log.AppendLine(_fail == 0 ? "ALL PASSED" : $"{_fail} FAILED");
         File.WriteAllText(report, _log.ToString());
         return _fail == 0 ? 0 : 1;

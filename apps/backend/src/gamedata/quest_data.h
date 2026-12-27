@@ -34,6 +34,8 @@ inline constexpr std::uint8_t kSimpleContainer = 0;
 inline constexpr std::uint8_t kConsecutiveContainer = 1;
 inline constexpr std::uint8_t kPartialContainer = 2;
 inline constexpr std::uint8_t kTriggerArea = 3;
+/** Phase 9E: TaskGoToTerritory (the territory of the character is TerritoryID). */
+inline constexpr std::uint8_t kGoToTerritory = 5;
 inline constexpr std::uint8_t kGoToPoi = 6;
 inline constexpr std::uint8_t kGoToPoiOnTerritory = 7;
 inline constexpr std::uint8_t kExitPoi = 9;
@@ -52,8 +54,12 @@ inline constexpr std::uint8_t kHaveAndReturnItems = 26;
 inline constexpr std::uint8_t kGatherItems = 29;
 inline constexpr std::uint8_t kGatherAndReturnItems = 30;
 inline constexpr std::uint8_t kRequireGatherItems = 31;
+/** Phase 9E: TaskGatherCyclicState (a cyclic puzzle object; completed near its pin). */
+inline constexpr std::uint8_t kGatherCyclicState = 32;
 inline constexpr std::uint8_t kGiveItem = 33;
 inline constexpr std::uint8_t kGiveAndTakeItem = 34;
+/** Phase 9E: TaskUseItems (the use of a consumable item). */
+inline constexpr std::uint8_t kUseItems = 35;
 inline constexpr std::uint8_t kRemoveItem = 36;
 inline constexpr std::uint8_t kCraftRecipe = 38;
 inline constexpr std::uint8_t kRefineRecipe = 42;
@@ -99,6 +105,22 @@ enum class AreaRule : std::uint8_t { enter, leave, stayInside };
     return type <= task_type::kPartialContainer;
 }
 
+/** Phase 9E: the place of an OverrideLocation cell ("x y" or "x y z"). */
+struct QuestPin {
+    float x{0.0F};
+    float y{0.0F};
+    std::optional<float> z;
+    bool operator==(const QuestPin&) const = default;
+};
+
+/** Phase 9E: @return The first place of an OverrideLocation text, or no value when it has no two numbers. */
+[[nodiscard]] std::optional<QuestPin> parse_quest_pin(std::string_view text);
+
+/** Phase 9E: the horizontal range (meters) of a cyclic puzzle task at its own pin or at the pin of its SS_VariantName puzzle. */
+inline constexpr float kCyclicRange = 8.0F;
+/** Phase 9E: the horizontal range of a cyclic task that has only the pin of an earlier task of its objective (09A_M13). */
+inline constexpr float kCyclicFallbackRange = 30.0F;
+
 /** One task row of a tree. The cells keep the rule of the source: a blank cell has no value, an explicit 0 is 0. */
 struct QuestTask {
     /** TaskID of the game table. */
@@ -137,6 +159,13 @@ struct QuestTask {
     bool enforceLocation{false};
     /** Stage QG3: OverrideLocation has a text (the place of the pin of the task: three numbers). The support manifest only. */
     bool pin{false};
+    /** Phase 9E: the place of OverrideLocation. */
+    std::optional<QuestPin> pinAt;
+    /** Phase 9E: SS_VariantName (lower case): the cyclic variants of a puzzle task. */
+    std::vector<std::string> cyclicVariants;
+    /** Phase 9E: the place of a TaskGatherCyclicState (its own pin, else the pin of its puzzle, else an earlier pin of its objective). */
+    std::optional<QuestPin> cyclicAt;
+    float cyclicRange{kCyclicRange};
     /** ItemDropVC: the vitals categories (a possession task) or the gatherable ids (a gather task) of a quest drop. */
     std::vector<std::string> dropSources;
     /** ItemDropProbability: 0 to 100 (a blank cell: 0). */

@@ -33,7 +33,7 @@
 // - The ability bar of a weapon has three places for active abilities of its tree that the
 //   character has.
 // - A tree reset gives all points of a weapon back and makes its bar empty. It has a cost in
-//   the currency "Azoth" from rank 10 on. The backend does not have that currency: it does a
+//   the currency "Azoth" from rank 10 on (Phase 9A: charged atomically unless freeFastTravelAndRespec is on).
 //   reset only when the cost is 0.
 //
 // A system that gives mastery or trade skill experience later calls add_experience.

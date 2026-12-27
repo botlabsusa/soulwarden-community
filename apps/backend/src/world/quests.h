@@ -392,6 +392,8 @@ enum class QuestEventKind : std::uint8_t {
     topic,
     /** Stage 1.8b: the person system selected a conversation state for the character: `keys` has "NPC|STATE" (lower case). */
     state,
+    /** Phase 9E: the character used a consumable item (TaskUseItems): `keys` has the item id. */
+    itemUse,
 };
 
 /** One event of a different system for one character (stage 1.8c; research quest-progress.md 8: the values that a task needs). */
@@ -635,6 +637,13 @@ public:
      *         three encounters of Yonas; docs/systems/encounters.md).
      */
     [[nodiscard]] bool mode_task_active(const Entity& entity, std::string_view mode, const std::vector<std::string>& keys);
+    /**
+     * Phase 9E: @return True when an active quest of the character names the recipe (a craft task) or its output item (a possession or a
+     * use task): the character can craft that temporary quest recipe.
+     */
+    [[nodiscard]] bool recipe_quest_active(const Entity& entity, std::string_view recipe, std::string_view output) const;
+    /** Phase 9E: the character used one consumable item: its TaskUseItems tasks of that item progress. */
+    void item_used(Entity& entity, const std::string& itemId);
     /** The items (bag or paperdoll) of a character changed (World::touch): its possession and equip tasks look again at the next tick. */
     void items_touched(const Entity& entity);
     /**

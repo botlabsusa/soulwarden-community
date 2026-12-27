@@ -142,8 +142,14 @@ struct GatherParts {
     /** The luck: RollBonus of the rank row and the ROL parts. */
     float rollBonus{0.0F};
     float rollEffects{0.0F};
-    /** Kept, not used (no rule of the client for them): GatheringMultiplier and the MULT parts, the INS parts. */
+    /** GatheringMultiplier of the tool and of the rank and the MULT parts, summed as the data gives them. */
     float multiplier{0.0F};
+    /**
+     * Phase 9E: the yield bonus of the gather (0.15: 15 % more of each stacked material): GatheringMultiplier of the tool above 1, the
+     * rank part, and the MULT parts of the statuses, the trophies, and the tool perks.
+     */
+    float yieldBonus{0.0F};
+    /** Kept, not used (no rule of the client for it): the INS parts. */
     float instant{0.0F};
     /** The tool item and its gear score (empty: no tool). */
     std::string toolItem;
@@ -357,6 +363,11 @@ public:
      *         trade skill; a craft (stage 3.7b) uses ROL of the trade skill of the recipe (the roll bonus of the bonus items).
      */
     [[nodiscard]] float effect_sum(const Entity& character, const std::string& column) const;
+    /**
+     * Phase 9E: @return The quantity of a gathered material with a yield bonus: the whole part of quantity x (1 + bonus), and one more
+     * when `draw` (0 to 1) is below the rest. At least 1 for a quantity above 0.
+     */
+    [[nodiscard]] static std::uint32_t yield_quantity(std::uint32_t quantity, float bonus, float draw);
 
 private:
     struct Due {

@@ -107,6 +107,7 @@ public partial class MainWindow
             case "mount": SetLine(MountStatus, MountDot, message, level); break;
             case "salvage": SetLine(SalvageStatus, SalvageDot, message, level); break;
             case "travel": SetLine(TravelStatus, TravelDot, message, level); break;
+            case "p9": SetLine(P9Status, P9Dot, message, level); break;
             default: SetLine(MutStatus, MutDot, message, level); break;
         }
     }
@@ -138,10 +139,13 @@ public partial class MainWindow
         {
             foreach (var card in new[] { "mount", "salvage", "travel", "mut" })
                 EndgameLine(card, "AdminToken not configured (Guest mode)", LogLevel.Warn);
+            SetPhase9Enabled(false);
         }
     }
 
-    private UIElement[] EndgameControls() => new UIElement[]
+    private UIElement[] EndgameControls() => _endgameControlsCache ??= EndgameControlsCore().Concat(Phase9Controls()).ToArray();
+    private UIElement[]? _endgameControlsCache;
+    private UIElement[] EndgameControlsCore() => new UIElement[]
     {
         EndgameCharacterCombo, EndgameRefreshButton,
         MountLoadButton, MountMoonshadowButton, MountBloodfeastButton, MountYaeHuaButton, MountSummonButton, MountSprintButton,
@@ -153,6 +157,7 @@ public partial class MainWindow
         MutLoadButton, MutApplyButton, MutResetButton, MutScopeCombo, MutRotationCombo, MutElementalCombo, MutPromotionCombo, MutCurseCombo,
         MutActivePanel,
     };
+
 
     private async Task LoadEndgameAsync()
     {
@@ -174,6 +179,7 @@ public partial class MainWindow
         await LoadSalvageAsync();
         await LoadTravelAsync();
         await LoadMutatorsAsync();
+        await LoadPhase9Async();
         _endgameLoadedOnce = true;
     }
 
@@ -227,6 +233,7 @@ public partial class MainWindow
         await LoadMountsAsync();
         await LoadSalvageAsync();
         await LoadTravelAsync();
+        await LoadPhase9CharacterAsync();
     }
 
     private async Task LoadPlacesAsync(string host, string port, string token)

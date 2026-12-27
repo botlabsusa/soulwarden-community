@@ -370,6 +370,12 @@ struct CraftingView {
     const gamedata::CraftingStation* stationRow{nullptr};
 };
 
+/**
+ * Phase 9E: @return True for a temporary quest recipe (CraftingQuestRecipe, IsTemporary, not known by default, no achievement rule) whose
+ * only causes are the unlock and the temporary rule. A character crafts it while a quest that names it is active.
+ */
+[[nodiscard]] bool quest_recipe_supported(const gamedata::Recipe& recipe);
+
 class Crafting {
 public:
     /** @param data The crafting data (game data), or null: each request is refused. */

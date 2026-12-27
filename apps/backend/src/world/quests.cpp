@@ -71,13 +71,13 @@ bool is_counter(std::uint8_t type) {
            || type == task_type::kCraftRecipe || type == task_type::kCraftMultipleRecipes || type == task_type::kRefineRecipe
            || type == task_type::kOpenUiScreen || type == task_type::kInteract || type == task_type::kCutsceneComplete
            || type == task_type::kCinematicStart || type == task_type::kCinematicComplete || type == task_type::kConversationTopic
-           || type == task_type::kConversationState;
+           || type == task_type::kConversationState || type == task_type::kUseItems;
 }
 
 /** Stage 1.8c: the tasks of a place; stage 1.8b: TaskTriggerArea (a volume of the trigger data and the accepted position). */
 bool is_place(std::uint8_t type) {
     return type == task_type::kGoToPoi || type == task_type::kGoToPoiOnTerritory || type == task_type::kExitPoi || type == task_type::kTriggerArea
-           || type == task_type::kPatrol;
+           || type == task_type::kPatrol || type == task_type::kGoToTerritory || type == task_type::kGatherCyclicState;
 }
 
 /** Stage QG6b: the sample of an active patrol task while its character is inside (the update 0x3B094A0 samples at one whole second). */
@@ -724,6 +724,23 @@ struct Quests::Plan {
         }
         if (task.type == task_type::kGoToPoi || task.type == task_type::kGoToPoiOnTerritory) {
             return in_place(task) ? node.target : 0U;
+        }
+        if (task.type == task_type::kGoToTerritory) {
+            // Phase 9E: the territory at the accepted position of the character.
+            return task.territory != 0 && !entity.positionEstimated && owner.m_world.territory_of(entity) == task.territory ? node.target : 0U;
+        }
+        if (task.type == task_type::kGatherCyclicState) {
+            // Phase 9E: the backend has no cyclic puzzle objects; the task completes when the character comes near the pin of the puzzle.
+            // A solved puzzle stays solved when the character walks away (StayActive).
+            if (before >= node.target) {
+                return node.target;
+            }
+            if (!task.cyclicAt || entity.positionEstimated || entity.space != kMainSpace || !location_ok(task)) {
+                return before;
+            }
+            const float dx = entity.position.x - task.cyclicAt->x;
+            const float dy = entity.position.y - task.cyclicAt->y;
+            return dx * dx + dy * dy <= task.cyclicRange * task.cyclicRange ? node.target : before;
         }
         if (task.type == task_type::kExitPoi) {
             // Outside each point of interest of the tags, also at the activation (0x825EBF0). No data, or no shape of a tag of the task:
@@ -1575,6 +1592,9 @@ void Quests::index(const Entity& entity, const std::set<std::uint64_t>& instance
                 break;
             case task_type::kRequireGatherItems:
                 subscriptions.add("g:" + lower_text(task.itemName), entry);
+                break;
+            case task_type::kUseItems:
+                subscriptions.add("u:" + lower_text(trimmed_text(task.itemName)), entry);
                 break;
             case task_type::kCraftRecipe:
                 subscriptions.add(task.anyRecipe ? std::string("c:*") : "c:" + task.recipe, entry);
@@ -2842,6 +2862,9 @@ std::vector<std::tuple<std::uint64_t, std::uint8_t, std::uint32_t>> Quests::matc
         case QuestEventKind::gather:
             keys.emplace_back("g:" + key, amount);
             break;
+        case QuestEventKind::itemUse:
+            keys.emplace_back("u:" + key, amount);
+            break;
         case QuestEventKind::craft:
             keys.emplace_back("c:" + key, amount);
             keys.emplace_back("c:*", amount);
@@ -3200,6 +3223,49 @@ bool Quests::mode_task_active(const Entity& entity, std::string_view mode, const
         }
     }
     return false;
+}
+
+bool Quests::recipe_quest_active(const Entity& entity, std::string_view recipe, std::string_view output) const {
+    if (data() == nullptr || !entity.quests.loaded || recipe.empty()) {
+        return false;
+    }
+    const std::string wanted = lower_text(std::string(recipe));
+    const std::string item = lower_text(std::string(output));
+    for (const QuestInstance& quest : entity.quests.active) {
+        const QuestObjective* objective = m_data->objective_by_crc(quest.objectiveCrc, quest.mission);
+        if (objective == nullptr) {
+            continue;
+        }
+        for (const gamedata::QuestNode& node : objective->nodes) {
+            if (node.task == gamedata::kNoTask) {
+                continue;
+            }
+            const QuestTask& task = m_data->task(node.task);
+            if ((task.type == task_type::kCraftRecipe || task.type == task_type::kRefineRecipe) && task.recipe == wanted) {
+                return true;
+            }
+            if (task.type == task_type::kCraftMultipleRecipes
+                && std::find(task.dropSources.begin(), task.dropSources.end(), wanted) != task.dropSources.end()) {
+                return true;
+            }
+            if (!item.empty() && (gamedata::is_possession(task.type) || task.type == task_type::kUseItems)
+                && lower_text(trimmed_text(task.itemName)) == item) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+void Quests::item_used(Entity& entity, const std::string& itemId) {
+    const auto found = m_subscriptions.find(entity.id);
+    if (found == m_subscriptions.end() || !found->second || found->second->find("u:" + lower_text(itemId)) == nullptr) {
+        return;
+    }
+    QuestEvent used;
+    used.kind = QuestEventKind::itemUse;
+    used.keys = {itemId};
+    (void)event(entity, used);
 }
 
 void Quests::items_touched(const Entity& entity) {

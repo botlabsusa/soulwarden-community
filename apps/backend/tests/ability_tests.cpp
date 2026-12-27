@@ -1058,7 +1058,7 @@ void plans(const Options&) {
     const auto path = world::Abilities::plan(kPathOfDestiny, bare);
     check(path && path->phases[0].row == "Warhammer_Damage_PathOfDestiny" && !path->phases[0].cooldownPerHit,
           "Path of Destiny with no upgrade: the base row, no shorter cooldown");
-    check(!world::Abilities::plan(gamedata::progression_id("Ability_Sword_WhirlingBlade"), full),
+    check(!world::Abilities::plan(gamedata::progression_id("Ability_Unknown_NoRule"), full),
           "an ability of a different weapon has no rule in this stage");
 }
 

@@ -112,6 +112,23 @@ std::vector<std::string> text_list(const json& value) {
 
 } // namespace
 
+std::optional<QuestPin> parse_quest_pin(std::string_view text) {
+    std::string first(text.substr(0, text.find(',')));
+    if (first.find_first_not_of(" \t") == std::string::npos) {
+        return std::nullopt;
+    }
+    std::istringstream input(first);
+    QuestPin pin;
+    if (!(input >> pin.x >> pin.y) || !std::isfinite(pin.x) || !std::isfinite(pin.y)) {
+        return std::nullopt;
+    }
+    float z = 0.0F;
+    if (input >> z && std::isfinite(z)) {
+        pin.z = z;
+    }
+    return pin;
+}
+
 std::uint32_t quest_crc(std::string_view text) {
     const std::string lower = lower_text(text);
     return server::hub::crc32(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(lower.data()), lower.size()));
@@ -240,6 +257,11 @@ bool QuestData::load_text(const std::string& text) {
         }
         task.enforceLocation = flag(cell(cells, "EnforceLocationRequirement"));
         task.pin = !trimmed(cell(cells, "OverrideLocation")).empty();
+        task.pinAt = parse_quest_pin(cell(cells, "OverrideLocation"));
+        task.cyclicVariants = lower_list(cell(cells, "SS_VariantName"));
+        if (task.type == task_type::kGatherCyclicState) {
+            task.cyclicAt = task.pinAt;
+        }
         task.dropSources = lower_list(cell(cells, "ItemDropVC"));
         task.dropChance = std::clamp(number(cell(cells, "ItemDropProbability")).value_or(0.0), 0.0, 100.0);
         task.chestChance = std::clamp(number(cell(cells, "ChestDropProbability")).value_or(0.0), 0.0, 100.0); // Stage QG5a.
@@ -560,6 +582,37 @@ bool QuestData::load_text(const std::string& text) {
             m_schedules[lower_text(row["id"].get<std::string>())] = kind;
         }
     }
+    // Phase 9E: a cyclic task with no pin of its own takes the pin of the task of its objective whose SS_VariantName names its variant,
+    // else the nearest earlier pin of its objective (a wider range).
+    for (const QuestObjective& objective : m_objectives) {
+        for (std::size_t at = 0; at < objective.nodes.size(); ++at) {
+            if (objective.nodes[at].task == kNoTask) {
+                continue;
+            }
+            QuestTask& task = m_tasks[objective.nodes[at].task];
+            if (task.type != task_type::kGatherCyclicState || task.cyclicAt) {
+                continue;
+            }
+            const std::string variant = lower_text(trimmed(task.itemName));
+            for (const QuestNode& other : objective.nodes) {
+                if (other.task == kNoTask) {
+                    continue;
+                }
+                const QuestTask& puzzle = m_tasks[other.task];
+                if (puzzle.pinAt && std::find(puzzle.cyclicVariants.begin(), puzzle.cyclicVariants.end(), variant) != puzzle.cyclicVariants.end()) {
+                    task.cyclicAt = puzzle.pinAt;
+                    break;
+                }
+            }
+            for (std::size_t before = at; !task.cyclicAt && before > 0; --before) {
+                const QuestNode& earlier = objective.nodes[before - 1];
+                if (earlier.task != kNoTask && m_tasks[earlier.task].pinAt) {
+                    task.cyclicAt = m_tasks[earlier.task].pinAt;
+                    task.cyclicRange = kCyclicFallbackRange;
+                }
+            }
+        }
+    }
     m_loaded = true;
     return true;
 }
@@ -732,6 +785,13 @@ MissionOverrides QuestData::apply_overrides(const MissionRow& row, const QuestOb
         }
         if (!row.location.empty() && !(task.type == task_type::kInteract && task.interactTag == "returntogiver")) {
             task.pin = true;
+            if (task.type == task_type::kGatherCyclicState) {
+                if (const std::optional<QuestPin> place = parse_quest_pin(row.location)) {
+                    task.pinAt = place;
+                    task.cyclicAt = place;
+                    task.cyclicRange = kCyclicRange;
+                }
+            }
         }
         switch (task.type) {
         case task_type::kKillContribution:
@@ -806,7 +866,7 @@ bool QuestData::same_effect(const QuestTask& left, const QuestTask& right) {
     return left.territory == right.territory && left.poiTags == right.poiTags && left.pin == right.pin && left.targets == right.targets
            && left.targetQty == right.targetQty && left.itemName == right.itemName && left.dropChance == right.dropChance
            && left.chestChance == right.chestChance && left.dropSources == right.dropSources && left.pauseLoot == right.pauseLoot
-           && left.useGlobalStorage == right.useGlobalStorage && left.duration == right.duration;
+           && left.useGlobalStorage == right.useGlobalStorage && left.duration == right.duration && left.cyclicAt == right.cyclicAt;
 }
 
 std::uint32_t QuestData::patrol_target(const QuestTask& task) {

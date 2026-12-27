@@ -330,10 +330,11 @@ bool read_objective(const json& objective, EncounterObjective& out) {
  * @return false when a duplicate non-daily QuestMorgaine recipe should be skipped.
  */
 bool normalize_msq_solo_trial(EncounterRecipe& recipe, const std::vector<EncounterRecipe>& existing) {
-    if (recipe.daily || recipe.mode.empty()) {
+    if (recipe.mode.empty()) {
         return true;
     }
     const std::string modeLower = lower_text(recipe.mode);
+    const std::string sliceLower = lower_text(recipe.slice);
     const auto detach_stage = [&](std::string_view name) {
         for (std::uint32_t idx = 0; idx < recipe.stages.size(); ++idx) {
             if (recipe.stages[idx].name != name) {
@@ -353,7 +354,23 @@ bool normalize_msq_solo_trial(EncounterRecipe& recipe, const std::vector<Encount
             stage.objective.end = StageEnd::start;
         }
     };
+    const auto make_kill_objective = [&](std::string_view stageName, const std::string& trackedSlice, std::uint32_t count) {
+        for (EncounterStage& stage : recipe.stages) {
+            if (stage.name == stageName) {
+                const std::int32_t savedLeaf = stage.objective.leaf;
+                stage.objective = EncounterObjective{};
+                stage.objective.kind = EncounterObjectiveKind::destroyed;
+                stage.objective.type = "SliceDestroyedObjective";
+                stage.objective.requiredCount = count;
+                stage.objective.tracked = trackedSlice;
+                stage.objective.leaf = savedLeaf;
+                stage.objective.target = static_cast<std::int32_t>(count);
+                stage.more.clear();
+            }
+        }
+    };
 
+    // Phase 5A + Phase 9B: main-world MSQ solo trials (both normal and daily variants).
     if (modeLower == "questgawain") {
         detach_stage("Phase4 - Destroy the Statues");
         detach_stage("Phase5a - Destroy Altar");
@@ -361,13 +378,19 @@ bool normalize_msq_solo_trial(EncounterRecipe& recipe, const std::vector<Encount
         recipe.refused.clear();
         return true;
     }
-    if (modeLower == "questempresszhou") {
+    if (recipe.daily && (modeLower == "questmedea" || modeLower == "questmedusa" || modeLower == "questheartforge"
+                         || modeLower == "questmammoth")) {
+        // Phase 9B: unblock the remaining 4 main-world daily-variant encounter recipes (refused only for daily flag).
+        recipe.refused.clear();
+        return true;
+    }
+    if (!recipe.daily && modeLower == "questempresszhou") {
         detach_stage("BeforeIntro");
         detach_stage("Phase_2");
         recipe.refused.clear();
         return true;
     }
-    if (modeLower == "questmorgaine") {
+    if (!recipe.daily && modeLower == "questmorgaine") {
         const bool alreadyHas = std::any_of(existing.begin(), existing.end(), [](const EncounterRecipe& r) {
             return !r.daily && lower_text(r.mode) == "questmorgaine";
         });
@@ -379,23 +402,70 @@ bool normalize_msq_solo_trial(EncounterRecipe& recipe, const std::vector<Encount
         recipe.refused.clear();
         return true;
     }
-    if (modeLower == "questvarlaam") {
+    if (!recipe.daily && modeLower == "questvarlaam") {
         detach_stage("Phase 2e - 3rd Wave");
-        for (EncounterStage& stage : recipe.stages) {
-            if (stage.name == "_Wave 2 - Defend") {
-                const std::int32_t savedLeaf = stage.objective.leaf;
-                stage.objective = EncounterObjective{};
-                stage.objective.kind = EncounterObjectiveKind::destroyed;
-                stage.objective.type = "SliceDestroyedObjective";
-                stage.objective.requiredCount = 1;
-                stage.objective.tracked = "slices/encounters/msq/werewolf_lord.dynamicslice";
-                stage.objective.leaf = savedLeaf;
-                stage.objective.target = 1;
-                stage.more.clear();
-            }
-        }
+        make_kill_objective("_Wave 2 - Defend", "slices/encounters/msq/werewolf_lord.dynamicslice", 1);
         recipe.refused.clear();
         return true;
+    }
+
+    // Phase 9B: newly extracted own-level MSQ & Seasonal Solo Trials (normal + daily variants).
+    if (modeLower == "questisabella") {
+        make_kill_objective("Wave 1 - Isabella_Normal", "slices/characters/isabella_msq2.dynamicslice", 1);
+        detach_stage("Wave 2 - Transformation");
+        detach_stage("Wave 3 - Isabella_Winged");
+        detach_stage("Wave 4 - 2ndCheckpointAndTimer");
+        detach_stage("Phase 1a - Intro Wait");
+        detach_stage("Phase 1b - Intro Complete");
+        detach_stage("First_Checkpoint");
+        detach_stage("Checkpoint_3");
+        recipe.refused.clear();
+        return true;
+    }
+    if (modeLower == "trialseason02q13" || modeLower == "trialseason04q02") {
+        // Legacy of the Sands (Malek) & Daichi Saito: refused only because of the seasonal/daily gate.
+        recipe.refused.clear();
+        return true;
+    }
+    if (modeLower == "trialseason04q06") {
+        // Eternal Frost (Mordred): convert fight stage to clean Mordred kill objective.
+        make_kill_objective("Wave 1 - Encounter_Stage", "slices/characters/season_04_mordred_ai.dynamicslice", 1);
+        detach_stage("Intro_Wait");
+        detach_stage("Intro");
+        detach_stage("Phase_1");
+        detach_stage("Phase 2");
+        recipe.refused.clear();
+        return true;
+    }
+    if (modeLower == "trialseason04q05") {
+        // Winter Rune Forge solo: unblock fodder01-03 setup stages and daily Ice Guardian variant.
+        if (sliceLower.find("fodder") != std::string::npos) {
+            detach_stage("Wave_00 - Setup");
+            recipe.refused.clear();
+            return true;
+        }
+        if (recipe.daily) {
+            recipe.refused.clear();
+            return true;
+        }
+    }
+    if (modeLower == "trialseason02q12") {
+        // Break Some Eggs (Hadish Azar): skip pure intro-bark stub; normalize fodder and Flamekeeper boss fight.
+        if (sliceLower.find("flamekeeper_intro") != std::string::npos) {
+            return false;
+        }
+        if (sliceLower.find("fodder") != std::string::npos) {
+            detach_stage("Wave_00 - Setup");
+            recipe.refused.clear();
+            return true;
+        }
+        if (sliceLower.find("flamekeeper") != std::string::npos) {
+            detach_stage("00 - IntroWait");
+            detach_stage("01 - Intro - Flamekeeper");
+            detach_stage("02 - Fight - Flamekeeper");
+            recipe.refused.clear();
+            return true;
+        }
     }
     return true;
 }
