@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import queue
+import shlex
 import shutil
 import subprocess
 import sys
@@ -19,6 +20,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ENGINE = HERE / "play-soulwarden-linux.sh"
+PREREQS = HERE / "install-linux-prereqs.sh"
 CONFIG_FILE = Path(os.environ.get("SOULWARDEN_LINUX_CONFIG") or
                    Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "soulwarden" / "linux-launcher.conf")
 LOG_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) / "soulwarden" / "logs"
@@ -115,7 +117,7 @@ def default_game_dir(cfg: dict) -> str:
 
 def detect_runtimes() -> list[tuple[str, str]]:
     """Return (label, value) pairs for the Proton picker."""
-    items: list[tuple[str, str]] = [("Auto (bundled GE-Proton, else proton-cachyos)", "auto")]
+    items: list[tuple[str, str]] = [("Auto (GE-Proton 11, else proton-cachyos or another installed Proton)", "auto")]
     rt = HERE / "runtime"
     archives = sorted(p for p in rt.glob("GE-Proton*.tar.gz") if "aarch64" not in p.name)
     extracted = sorted(p for p in (rt / "extracted").glob("GE-Proton*") if (p / "proton").is_file()) if (rt / "extracted").is_dir() else []
@@ -186,6 +188,84 @@ class Engine:
             self.log(line.rstrip("\n"))
         proc.wait()
         self.log(f"Game process exited with status {proc.returncode}.")
+
+
+# ------------------------------------------------------- prerequisites
+TERMINALS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("konsole", ("-e",)),
+    ("kitty", ()),
+    ("alacritty", ("-e",)),
+    ("ghostty", ("-e",)),
+    ("gnome-terminal", ("--",)),
+    ("ptyxis", ("--",)),
+    ("kgx", ("--",)),
+    ("xfce4-terminal", ("-x",)),
+    ("mate-terminal", ("--",)),
+    ("lxterminal", ("-e",)),
+    ("terminator", ("-x",)),
+    ("tilix", ("-e",)),
+    ("foot", ()),
+    ("xterm", ("-e",)),
+)
+
+
+def find_terminal() -> tuple[str, tuple[str, ...]] | None:
+    """First installed terminal emulator, preferring the one named by $TERMINAL."""
+    preferred = os.environ.get("TERMINAL", "").strip()
+    order = list(TERMINALS)
+    if preferred:
+        order.sort(key=lambda t: Path(preferred).name != t[0])
+    for name, flag in order:
+        path = shutil.which(name) or (preferred if preferred and Path(preferred).name == name and Path(preferred).is_file() else None)
+        if path:
+            return path, flag
+    return None
+
+
+def run_prereq_check(log) -> int:
+    """Run install-linux-prereqs.sh --check (read-only) and log its status lines."""
+    if not PREREQS.is_file():
+        log(f"Missing {PREREQS.name}; re-extract the launcher zip.")
+        return 2
+    log("$ install-linux-prereqs.sh --check")
+    proc = subprocess.run(["bash", str(PREREQS), "--check"], stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=str(HERE))
+    for line in (proc.stdout or "").splitlines():
+        log(line)
+    return proc.returncode
+
+
+def install_prereqs(log) -> None:
+    """Check prerequisites; if anything is missing, run the installer in a terminal
+    (so password prompts work) or stream it into the status log when no terminal exists."""
+    rc = run_prereq_check(log)
+    if rc == 0:
+        log("Nothing to install. If the game still fails to start, see README-CACHYOS.txt.")
+        return
+    if rc == 2:
+        return
+    term = find_terminal()
+    if term:
+        path, flag = term
+        inner = (f"bash {shlex.quote(str(PREREQS))}; rc=$?; echo; "
+                 "echo Installer finished. Press Enter to close this window.; read -r _")
+        try:
+            subprocess.Popen([path, *flag, "bash", "-c", inner], cwd=str(HERE), start_new_session=True)
+            log(f"Opened {Path(path).name} to run install-linux-prereqs.sh. "
+                "Enter your password there if asked. When it finishes, click Install Prerequisites again to re-check.")
+            return
+        except OSError as ex:
+            log(f"Could not open {Path(path).name}: {ex}")
+    log("No terminal emulator found; running install-linux-prereqs.sh here (it cannot ask for a password).")
+    log("$ install-linux-prereqs.sh")
+    proc = subprocess.Popen(["bash", str(PREREQS)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True, cwd=str(HERE))
+    assert proc.stdout is not None
+    for line in proc.stdout:
+        log(line.rstrip("\n"))
+    proc.wait()
+    log(f"install-linux-prereqs.sh exited with status {proc.returncode}.")
+    run_prereq_check(log)
 
 
 # --------------------------------------------------------------------------- Tk
@@ -554,6 +634,26 @@ def run_tk() -> None:
     btn_stage = ttk.Button(actions, text="Verify & Stage Files", style="Ghost.TButton", command=stage)
     btn_stage.pack(side="left", padx=(px(10), 0))
     ttk.Button(actions, text="Open Wine Prefix / Logs", style="Ghost.TButton", command=open_prefix).pack(side="left", padx=(px(10), 0))
+    btn_prereq = ttk.Button(actions, text="Install Prerequisites", style="Ghost.TButton", command=lambda: prereqs())
+    btn_prereq.pack(side="left", padx=(px(10), 0))
+
+    prereq_busy = {"on": False}
+
+    def prereqs():
+        if prereq_busy["on"]:
+            return
+        prereq_busy["on"] = True
+        btn_prereq.configure(state="disabled")
+        def work():
+            try:
+                install_prereqs(log)
+            except Exception as ex:  # noqa: BLE001
+                log(f"ERROR: {ex}")
+            def done():
+                prereq_busy["on"] = False
+                btn_prereq.configure(state="normal")
+            root.after(0, done)
+        threading.Thread(target=work, daemon=True).start()
 
     log_frame = tk.Frame(canvas, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
     text = tk.Text(log_frame, bg="#0A0C10", fg=TEXT, insertbackground=GOLD, relief="flat", height=10,
@@ -841,9 +941,11 @@ def run_gtk() -> None:
     btn_launch.get_style_context().add_class("gold")
     btn_stage = Gtk.Button(label="Verify & Stage Files")
     btn_open = Gtk.Button(label="Open Wine Prefix / Logs")
+    btn_prereq = Gtk.Button(label="Install Prerequisites")
     actions.pack_start(btn_launch, False, False, 0)
     actions.pack_start(btn_stage, False, False, 0)
     actions.pack_start(btn_open, False, False, 0)
+    actions.pack_start(btn_prereq, False, False, 0)
     outer.pack_start(actions, False, False, 0)
 
     scroll = Gtk.ScrolledWindow()
@@ -1022,6 +1124,26 @@ def run_gtk() -> None:
             subprocess.Popen([opener, target])
         log(f"Folder: {target}")
     btn_open.connect("clicked", open_prefix)
+
+    prereq_busy = {"on": False}
+
+    def prereqs(*_):
+        if prereq_busy["on"]:
+            return
+        prereq_busy["on"] = True
+        btn_prereq.set_sensitive(False)
+        def work():
+            try:
+                install_prereqs(log)
+            except Exception as ex:  # noqa: BLE001
+                log(f"ERROR: {ex}")
+            def done():
+                prereq_busy["on"] = False
+                btn_prereq.set_sensitive(True)
+                return False
+            GLib.idle_add(done)
+        threading.Thread(target=work, daemon=True).start()
+    btn_prereq.connect("clicked", prereqs)
 
     log("Soulwarden Linux launcher ready. Settings: " + str(CONFIG_FILE))
     win.show_all()

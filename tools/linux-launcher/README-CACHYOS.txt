@@ -1,57 +1,80 @@
-SOULWARDEN COMMUNITY EDITION - CACHYOS / LINUX
-================================================
+SOULWARDEN COMMUNITY EDITION - LINUX LAUNCHER
+=============================================
 
-Play New World build 22469132 on a private Soulwarden server from CachyOS
-or another Linux desktop, without Steam installed or running.
+Play New World build 22469132 on a private Soulwarden server from CachyOS,
+SteamOS, or another Linux desktop, without Steam installed or running.
 
 You need the portable New World build 22469132 client folder
 (the folder that contains Bin64/NewWorld.exe). This package does not
 include the game.
 
+GE-Proton 11, umu-launcher, and the Steam Linux Runtime are NOT included
+in this zip. The "Install Prerequisites" button (or install-linux-prereqs.sh)
+downloads GE-Proton 11 and umu-launcher from their official GitHub releases.
 
-WHAT IS IN THIS FOLDER
-----------------------
+
+WHAT IS IN THIS ZIP
+-------------------
   Soulwarden-Linux-Launcher.sh   Opens the launcher window (or the command line if there is no desktop)
   soulwarden-launcher-gui.py     "Soulwarden Community Edition" window (Tk, or GTK 3 if Tk is missing)
-  hero-aeternum.png              Background image used by the launcher window
   play-soulwarden-linux.sh       Command-line launcher and the launch engine used by the window
-  Install-Desktop-Shortcut.sh    Adds "Soulwarden" to your app menu
-  soulwarden-icon.svg            Icon for the desktop entry
-  steam_api64.dll                Soulwarden game hook
-  SHA256SUMS.txt                 Checksums for the files in this folder
-  runtime/                       Bundled GE-Proton 11, umu-launcher, and Steam Linux Runtime 4
+  install-linux-prereqs.sh       Checks for and installs python3, umu-launcher, and GE-Proton 11
+  hero-aeternum.png              Background image used by the launcher window
+  README-CACHYOS.txt             This file
 
 
 SETUP
 -----
-1. Copy this linux-cachyos folder to your Linux machine.
+1. Copy the game client and this launcher folder to a Linux partition
+   formatted as ext4 or btrfs. Do not run them from an NTFS drive
+   (for example a Windows partition): Proton needs Linux file permissions
+   and symbolic links, which NTFS does not provide reliably.
 
-2. If a script says "Permission denied", restore the executable bits:
-     chmod +x *.sh soulwarden-launcher-gui.py
-
-3. Optional check:
-     sha256sum -c SHA256SUMS.txt
-
-4. Put the game client next to this folder, for example:
-     ~/Games/Soulwarden/client/          <- contains Bin64/NewWorld.exe
-     ~/Games/Soulwarden/linux-cachyos/   <- this folder
-   The launcher uses ../client automatically. If the client is somewhere
+   A good layout:
+     ~/Games/Soulwarden/client/           <- contains Bin64/NewWorld.exe
+     ~/Games/Soulwarden/linux-launcher/   <- this folder
+   The launcher finds ../client automatically. If the client is somewhere
    else, pick it with Browse under GAME FOLDER.
 
-5. The window needs Tk or GTK 3:
-     sudo pacman -S tk
-     sudo pacman -S gtk3 python-gobject
+2. Open a terminal in this folder and make the scripts executable:
+     chmod +x Soulwarden-Linux-Launcher.sh play-soulwarden-linux.sh install-linux-prereqs.sh soulwarden-launcher-gui.py
+
+3. Install the prerequisites (internet needed, about 600 MB for GE-Proton 11).
+   Either start the launcher and click "Install Prerequisites", or run:
+     ./install-linux-prereqs.sh
+   It detects CachyOS / Arch, Ubuntu / Debian, Fedora, or SteamOS, installs
+   anything missing, and asks for your password when a system package is
+   needed. On SteamOS it only installs into your home folder.
+
+   To see what is installed without changing anything:
+     ./install-linux-prereqs.sh --check
+   To see what it would do without changing anything:
+     ./install-linux-prereqs.sh --dry-run
+
+   Manual alternative:
+     CachyOS / Arch:   sudo pacman -S python tk umu-launcher curl
+                       (umu-launcher may be in the AUR: paru -S umu-launcher)
+     Ubuntu / Debian:  sudo apt install python3 python3-tk curl
+                       then install umu-launcher from the Open-Wine-Components
+                       umu-launcher releases on GitHub
+     Fedora:           sudo dnf install python3 python3-tkinter curl umu-launcher
+     Then extract the latest GE-Proton11 x86_64 tarball from the
+     GloriousEggroll proton-ge-custom releases on GitHub into
+     ~/.local/share/Steam/compatibilitytools.d/
+
+   The launcher window needs Tk or GTK 3. Without either, the command-line
+   launcher is used instead.
 
 
 PLAY
 ----
 1. Start the launcher:
      ./Soulwarden-Linux-Launcher.sh
-   It opens maximized as "Soulwarden Community Edition".
+   It opens as "Soulwarden Community Edition".
 
-2. SERVER: choose LAN (home network) or Tailscale (away from home),
-   or Custom and type the server address. Click Check Server and wait
-   for Online.
+2. SERVER: choose Custom and type the server address you were given
+   (host name or IP, optionally with :port) into the "Custom URL / host:port"
+   field. Click Check Server and wait for Online.
 
 3. ACCOUNT: sign in with the guest username and password you were given,
    or choose "Local display name" and type a name.
@@ -59,37 +82,41 @@ PLAY
 
 4. GAME FOLDER: confirm it says Bin64/NewWorld.exe was found.
 
-5. PROTON RUNTIME: leave "Auto". Auto uses the bundled GE-Proton 11
-   through umu-launcher, so Steam is not needed. The first launch
-   unpacks the bundled runtime and can take a minute or two.
+5. PROTON RUNTIME: leave "Auto". Auto uses GE-Proton 11 from your
+   compatibility tools folder (installed in step 3), or proton-cachyos
+   if that is what you have.
 
-6. Click "Launch Soulwarden".
-   The first start can stutter while DirectX 12 shaders compile.
-   Later starts are smoother.
+6. Click "Verify & Stage Files". This checks the game folder and server,
+   stages the Soulwarden files, and writes your settings, without starting
+   the game. Read the log at the bottom for any errors.
 
-Desktop shortcut:
-  ./Install-Desktop-Shortcut.sh
+7. Click "Launch Soulwarden".
+   The first start can take a few minutes: umu-launcher downloads the
+   Steam Linux Runtime it needs (internet once), and DirectX 12 shaders
+   compile. Later starts are smoother.
 
 
 COMMAND LINE
 ------------
-  ./play-soulwarden-linux.sh --mode lan
-  ./play-soulwarden-linux.sh --mode tailscale
-  ./play-soulwarden-linux.sh --game-dir /path/to/client
-  ./play-soulwarden-linux.sh --dry-run --mode lan
+  ./play-soulwarden-linux.sh --mode custom --server HOST:PORT
+  ./play-soulwarden-linux.sh --game-dir /path/to/client --mode custom --server HOST:PORT
+  ./play-soulwarden-linux.sh --dry-run --mode custom --server HOST:PORT
+  ./play-soulwarden-linux.sh --list-runtimes
   ./play-soulwarden-linux.sh --help
 
 Force the command-line launcher:
-  ./Soulwarden-Linux-Launcher.sh --cli --mode lan
+  ./Soulwarden-Linux-Launcher.sh --cli --mode custom --server HOST:PORT
 
 
 IF SOMETHING GOES WRONG
 -----------------------
-- Server Offline: check that you are on the home network, or that
-  Tailscale is connected (tailscale status). The server uses TCP 32200
-  and UDP 32210.
+- "Permission denied": repeat the chmod +x step above.
+- Server Offline: check the address in the Custom URL field, and that you
+  can reach the server (same network, or your VPN / remote-access link is
+  connected). The server uses TCP 32200 and UDP 32210.
 - Game folder not found: use Browse and pick the folder that contains
   Bin64/NewWorld.exe.
+- No Proton runtime found: run ./install-linux-prereqs.sh --check.
 - Graphics look broken after a runtime change: close the game, move
   <game>/.soulwarden-wineprefix aside, and launch again.
 - Logs: ~/.local/state/soulwarden/logs/

@@ -625,6 +625,8 @@ resolve_umu() {
         return 0
     fi
     if command -v umu-run >/dev/null 2>&1; then UMU_RUN="$(command -v umu-run)"; UMU_LABEL="system umu-run"; return 0; fi
+    # User-space install (SteamOS, or distros without a umu-launcher package).
+    if [[ -x "${HOME}/.local/bin/umu-run" ]]; then UMU_RUN="${HOME}/.local/bin/umu-run"; UMU_LABEL="user umu-run (~/.local/bin)"; return 0; fi
     UMU_RUN=""; UMU_LABEL="none (Proton direct fallback)"
 }
 
@@ -638,6 +640,7 @@ print_runtimes() {
     p="$(find_extracted_umu || true)"; echo "Bundled umu-run: ${p:-none}"
     echo "Bundled umu archive: $(find_umu_archive)"
     echo "System umu-run: $(command -v umu-run || echo none)"
+    echo "User umu-run (~/.local/bin): $([[ -x "${HOME}/.local/bin/umu-run" ]] && echo "${HOME}/.local/bin/umu-run" || echo none)"
 }
 
 WINEPREFIX_DIR=""
