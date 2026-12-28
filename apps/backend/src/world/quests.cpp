@@ -61,6 +61,59 @@ std::string trimmed_text(const std::string& text) {
     return text.substr(first, text.find_last_not_of(" \t") - first + 1);
 }
 
+
+/**
+ * Phase 10A: the puzzle objects of the slayer-script puzzles of the data (quest-objects.json and gathering-data.json): each object
+ * has its InteractTag and gives its game event "<row>_interact". The slayer scripts themselves are not in the extracts, so the
+ * backend completes a TaskSlayerScript when the character used each distinct object of its puzzle one time (a solo approximation:
+ * the order and the time limits of the script are not known).
+ */
+struct SlayerPuzzle {
+    const char* script;
+    std::vector<std::pair<std::string, std::string>> objects;
+};
+
+const std::vector<SlayerPuzzle>& slayer_puzzles() {
+    static const std::vector<SlayerPuzzle> puzzles = [] {
+        std::vector<SlayerPuzzle> out;
+        const auto numbered = [](const std::string& tagPrefix, const std::string& eventPrefix, int first, int last, bool pad) {
+            std::vector<std::pair<std::string, std::string>> list;
+            for (int n = first; n <= last; ++n) {
+                const std::string number = pad && n < 10 ? "0" + std::to_string(n) : std::to_string(n);
+                list.emplace_back(tagPrefix + number, eventPrefix + number + "_interact");
+            }
+            return list;
+        };
+        out.push_back({"puzzlemsqgong", numbered("io_99f_msq_02_puzzle", "99f_msq_02_puzzle", 1, 3, false)});
+        out.push_back({"puzzlemsqattackmentally",
+                       {{"io_99g_msq_sm_attackmentally_broochaltar", "99g_msq_sm_attackmentally_broochaltar_interact"},
+                        {"io_99g_msq_sm_attackmentally_cupaltar", "99g_msq_sm_attackmentally_cupaltar_interact"},
+                        {"io_99g_msq_sm_attackmentally_logaltar", "99g_msq_sm_attackmentally_logaltar_interact"}}});
+        out.push_back({"puzzle17zqstatues", numbered("io_17_zqbru4_statue_", "17_zqbru4_statue_", 1, 9, true)});
+        out.push_back({"puzzle17zqcoffins", numbered("io_17_zqus3_sarchophagus", "17_zqus3_sarchophagus", 1, 12, true)});
+        out.push_back({"puzzleseason04q02",
+                       {{"io_95_s4_q2_shootrocketa", "95_s04_q2_shootrocket_a_interact"},
+                        {"io_95_s4_q2_shootrocketb", "95_s04_q2_shootrocket_b_interact"},
+                        {"io_95_s4_q2_shootrocketc", "95_s04_q2_shootrocket_c_interact"},
+                        {"io_95_s4_q2_shootrocketd", "95_s04_q2_shootrocket_d_interact"}}});
+        return out;
+    }();
+    return puzzles;
+}
+
+const SlayerPuzzle* slayer_puzzle_of(const gamedata::QuestTask& task) {
+    if (task.type != task_type::kSlayerScript) {
+        return nullptr;
+    }
+    const std::string script = lower_text(trimmed_text(task.itemName));
+    for (const SlayerPuzzle& puzzle : slayer_puzzles()) {
+        if (script == puzzle.script) {
+            return &puzzle;
+        }
+    }
+    return nullptr;
+}
+
 /** Active (1) or CompleteActive (3): the activity predicate of the client (0x3AD5B80). */
 bool running(std::uint8_t state) {
     return state == quest_state::kActive || state == quest_state::kCompleteActive;
@@ -1529,6 +1582,14 @@ void Quests::index(const Entity& entity, const std::set<std::uint64_t>& instance
             if (!task.interactTag.empty() && open) {
                 subscriptions.add("t:" + task.interactTag, entry);
             }
+            // Phase 10A: an active TaskSlayerScript opens the puzzle objects of its script and counts their uses.
+            if (const SlayerPuzzle* puzzle = open ? slayer_puzzle_of(task) : nullptr) {
+                for (const auto& [tag, event] : puzzle->objects) {
+                    subscriptions.add("t:" + tag, entry);
+                    subscriptions.add("i:" + tag, entry);
+                    subscriptions.add("e:" + event, entry);
+                }
+            }
             // An Active give and an Active TaskTriggerGameEvent wait for a place in the bag (code review of stage 1.8b, finding QR8B-R11).
             if (gamedata::is_possession(task.type) || task.type == task_type::kEquipItem
                 || (open && (task.type == task_type::kGiveItem || task.type == task_type::kGiveAndTakeItem
@@ -2811,6 +2872,13 @@ QuestEventOutcome Quests::event(Entity& entity, const QuestEvent& event) {
     Plan plan(*this, entity, now_ns());
     for (const auto& [instance, index, amount] : matched) {
         if (QuestInstance* quest = plan.edit(instance)) {
+            // Phase 10A: a TaskSlayerScript counts each distinct puzzle object one time and completes at the last one.
+            if (const std::optional<std::uint32_t> credit = slayer_credit(entity, *quest, index, event)) {
+                if (*credit > 0) {
+                    plan.add_progress(*quest, index, *credit);
+                }
+                continue;
+            }
             plan.add_progress(*quest, index, amount);
         }
     }
@@ -3005,6 +3073,11 @@ QuestError Quests::object_destroyed(Entity& entity, const std::vector<QuestDrop>
     }
     // One plan: the quest drops (a give of the items, with the cause ItemGathered of the plan of the quest items, whole or not at all; the
     // award rows of AwardOnlyOnce), then the progress of the tasks of the events.
+    // Phase 10A: the keys of all events of the one destroyed object (a slayer puzzle object counts one time).
+    QuestEvent destroyed;
+    for (const QuestEvent& one : events) {
+        destroyed.keys.insert(destroyed.keys.end(), one.keys.begin(), one.keys.end());
+    }
     Plan plan(*this, entity, now_ns());
     for (const QuestDrop& drop : drops) {
         plan.itemActions.push_back(QuestItemAction{true, GrantItem{drop.itemId, drop.quantity, std::nullopt, {}}});
@@ -3019,6 +3092,12 @@ QuestError Quests::object_destroyed(Entity& entity, const std::vector<QuestDrop>
     }
     for (const auto& [instance, index, amount] : matched) {
         if (QuestInstance* quest = plan.edit(instance)) {
+            if (const std::optional<std::uint32_t> credit = slayer_credit(entity, *quest, index, destroyed)) {
+                if (*credit > 0) {
+                    plan.add_progress(*quest, index, *credit);
+                }
+                continue;
+            }
             plan.add_progress(*quest, index, amount);
         }
     }
@@ -3192,6 +3271,47 @@ void Quests::drops_done(Entity& entity, const std::vector<QuestDrop>& drops) {
         log::write("quests: character %s got the quest drop %u %s (objective %s, task %u)", entity.characterId.c_str(), drop.quantity,
                    drop.itemId.c_str(), drop.objective.c_str(), static_cast<unsigned>(drop.index));
     }
+}
+
+std::vector<std::pair<std::string, std::string>> Quests::slayer_puzzle_objects(const std::string& script) {
+    const std::string wanted = lower_text(script);
+    for (const SlayerPuzzle& puzzle : slayer_puzzles()) {
+        if (wanted == puzzle.script) {
+            return puzzle.objects;
+        }
+    }
+    return {};
+}
+
+std::optional<std::uint32_t> Quests::slayer_credit(const Entity& entity, const QuestInstance& quest, std::uint8_t index,
+                                                   const QuestEvent& event) {
+    if (m_data == nullptr || index >= quest.tasks.size()) {
+        return std::nullopt;
+    }
+    const QuestObjective* objective = m_data->objective_by_crc(quest.objectiveCrc, quest.mission);
+    if (objective == nullptr || index >= objective->nodes.size() || objective->nodes[index].task == gamedata::kNoTask) {
+        return std::nullopt;
+    }
+    const SlayerPuzzle* puzzle = slayer_puzzle_of(m_data->task(objective->nodes[index].task));
+    if (puzzle == nullptr) {
+        return std::nullopt;
+    }
+    const auto key = std::make_tuple(entity.id, quest.instance, index);
+    std::uint32_t& bits = m_slayerProgress[key];
+    for (const std::string& raw : event.keys) {
+        const std::string k = lower_text(raw);
+        for (std::size_t at = 0; at < puzzle->objects.size() && at < 32; ++at) {
+            if (k == puzzle->objects[at].first || k == puzzle->objects[at].second) {
+                bits |= 1U << at;
+            }
+        }
+    }
+    const std::uint32_t all = puzzle->objects.size() >= 32 ? 0xFFFFFFFFU : (1U << puzzle->objects.size()) - 1U;
+    if ((bits & all) == all) {
+        m_slayerProgress.erase(key);
+        return 1U;
+    }
+    return 0U;
 }
 
 bool Quests::quest_object_open(const Entity& entity, const std::string& interactTag) const {

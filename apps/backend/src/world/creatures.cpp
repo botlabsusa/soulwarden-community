@@ -1,6 +1,7 @@
 #include "world/creatures.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 
 #include "core/logging/log.h"
@@ -1409,6 +1410,13 @@ bool Creatures::give_status(Entity& entity, const gamedata::StatusRow& row, Enti
     const bool given = apply_effect(entity, effect);
     if (given) {
         (void)application_ready(entity, row, true);
+        // Phase 10A: TauntAI (4 s) forces the target of the creature to the character that gave it.
+        std::string statusId = row.id;
+        std::transform(statusId.begin(), statusId.end(), statusId.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (statusId == "tauntai" && source != 0) {
+            const auto lasting = effect.ends > now ? std::chrono::duration<float>(effect.ends - now).count() : row.duration;
+            (void)m_behavior.taunt(entity, source, lasting > 0.0F ? lasting : 4.0F);
+        }
     }
     ++(given ? m_counts.statusesGiven : m_counts.statusesRefused);
     return given;

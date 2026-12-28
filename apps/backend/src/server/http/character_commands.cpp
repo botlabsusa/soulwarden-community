@@ -1,6 +1,8 @@
 #include "server/http/character_commands.h"
 
 #include <array>
+#include <vector>
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -10,6 +12,8 @@
 #include <utility>
 
 #include "server/http/router.h"
+#include "state/store.h"
+#include "world/world.h"
 #include "world/behavior.h"
 #include "world/creatures.h"
 #include "world/projectiles.h"
@@ -311,6 +315,69 @@ WorldCommand remove_item(const std::string& character, const Arguments& argument
     }
     return [character, slot = static_cast<std::uint32_t>(*slot), quantity](world::World& target) {
         return item_reply(target.inventory().remove(character, slot, quantity));
+    };
+}
+
+/** Phase 10A: the 14 Title achievements of the quest data (category Title). */
+constexpr std::array<const char*, 14> kTitleAchievements{
+    "TerritoryPermanentOwner02", "TerritoryPermanentOwner04", "TerritoryPermanentOwner05", "TerritoryPermanentOwner06",
+    "TerritoryPermanentOwner08", "TerritoryPermanentOwner09", "TerritoryPermanentOwner10", "TerritoryPermanentOwner11",
+    "TerritoryPermanentOwner12", "TerritoryPermanentOwner13", "TerritoryPermanentOwner14", "TerritoryPermanentOwner15",
+    "TerritoryPermanentOwner16", "TerritoryPermanentOwner17"};
+
+std::vector<std::string> unlocked_titles(world::World& target, const std::string& character) {
+    const std::vector<std::string> have = target.store().list_achievements(character);
+    std::vector<std::string> titles;
+    for (const char* title : kTitleAchievements) {
+        if (std::find(have.begin(), have.end(), title) != have.end()) {
+            titles.emplace_back(title);
+        }
+    }
+    return titles;
+}
+
+service::HttpResponse titles_reply(world::World& target, const std::string& character) {
+    if (!target.store().find_character(character)) {
+        return message(404, "no character " + character);
+    }
+    const json body{{"character", character},
+                    {"unlocked", unlocked_titles(target, character)},
+                    {"equipped", target.store().equipped_title(character)}};
+    service::HttpResponse reply;
+    reply.status = 200;
+    reply.body = body.dump();
+    return reply;
+}
+
+WorldCommand list_titles(const std::string& character, const Arguments&, service::HttpResponse&) {
+    return [character](world::World& target) { return titles_reply(target, character); };
+}
+
+WorldCommand equip_title(const std::string& character, const Arguments& arguments, service::HttpResponse& refusal) {
+    std::string title;
+    if (arguments.has("title")) {
+        const auto value = arguments.text("title");
+        if (!value) {
+            refusal = message(400, "title must be a title id, or empty to clear the equipped title");
+            return {};
+        }
+        title = *value;
+    }
+    return [character, title](world::World& target) {
+        if (!target.store().find_character(character)) {
+            return message(404, "no character " + character);
+        }
+        if (!title.empty()) {
+            const std::vector<std::string> unlocked = unlocked_titles(target, character);
+            if (std::find(unlocked.begin(), unlocked.end(), title) == unlocked.end()) {
+                return message(400, "the character has not unlocked the title " + title);
+            }
+        }
+        const auto atMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        if (!target.store().set_equipped_title(character, title, static_cast<std::int64_t>(atMs))) {
+            return message(500, "the equipped title was not saved");
+        }
+        return titles_reply(target, character);
     };
 }
 

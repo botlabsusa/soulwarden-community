@@ -19,6 +19,7 @@
 //   QG2G  the loaders: the salvage events, the container events, and the category groups of the loot data; a file of before; the reader of
 //         a game event (CurrencyReward as a whole number, LootTags, the Azoth amount)
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -345,12 +346,13 @@ void purse_event(const Options& options) {
     GapShop shop(path.string());
     shop.enter();
     world::ItemContainers& containers = shop.host.world.item_containers();
-    check(containers.openable("Test_Purse") && containers.openable("Test_BothBox") && !containers.openable("Test_SkinBox")
+    // Phase 10A: a skin box whose salvage event pays only an EntitlementId opens (the entitlement of the account).
+    check(containers.openable("Test_Purse") && containers.openable("Test_BothBox") && containers.openable("Test_SkinBox")
               && !containers.openable("Test_NoRowBox"),
-          "the purse (a coin event, no table) and a box with a table and a coin event open; a skin box and an event with no row do not");
-    check(containers.open_refusal("Test_SkinBox").find("EntitlementId EntitlementSkin_Test") != std::string::npos
+          "the purse (a coin event, no table) and a box with a table and a coin event open; a skin box opens too; an event with no row does not");
+    check(containers.open_refusal("Test_SkinBox").empty()
               && containers.open_refusal("Test_NoRowBox").find("has no row") != std::string::npos,
-          "the cause of each refusal names the reward with no owner, or the event with no row");
+          "the skin box has no refusal; the cause of the other refusal names the event with no row");
     check(shop.host.world.inventory().give(kCharacterA, "Test_Purse", 2).ok(), "setup: A has 2 purses");
     const std::uint64_t coinA = shop.own(kCharacterA).wallet.coin;
     const std::uint64_t coinB = shop.own(kCharacterB).wallet.coin;
@@ -379,10 +381,13 @@ void purse_event(const Options& options) {
           "setup: a skin box and a box with no event row");
     const world::OpenResult skin = shop.open(kCharacterA, "Test_SkinBox");
     const world::OpenResult noRow = shop.open(kCharacterA, "Test_NoRowBox");
-    check(skin.error == world::OpenError::eventNotPayable && noRow.error == world::OpenError::eventNotPayable
-              && shop.count(kCharacterA, "Test_SkinBox") == 1 && shop.count(kCharacterA, "Test_NoRowBox") == 1
+    const std::vector<std::string> aliases = shop.host.store.list_entitlements(shop.own(kCharacterA).personaId);
+    check(skin.ok() && shop.count(kCharacterA, "Test_SkinBox") == 0
+              && std::find(aliases.begin(), aliases.end(), "EntitlementSkin_Test") != aliases.end(),
+          "a skin box (EntitlementId) opens with no item: the box goes, and the account gets the entitlement");
+    check(noRow.error == world::OpenError::eventNotPayable && shop.count(kCharacterA, "Test_NoRowBox") == 1
               && shop.own(kCharacterA).wallet.coin == coinA + 2500,
-          "a skin box (EntitlementId) and an event with no row are refused: the item and the coin stay");
+          "an event with no row is refused: the item and the coin stay");
     // A box with a table and an event: the roll and the coin.
     check(shop.host.world.inventory().give(kCharacterA, "Test_BothBox", 1).ok(), "setup: a box with a table and a coin event");
     const std::uint32_t fiber = shop.count(kCharacterA, "TestFiberT1");
@@ -397,9 +402,9 @@ void purse_event(const Options& options) {
           "the reward join: a coin purse is a reward that the backend pays");
     const world::QuestError skinJoin = shop.quests().reward_join(shop.own(kCharacterA), *shop.host.quests.objective("Gap_SkinQuest"), 0, join, detail);
     note("QG2C the join of the skin box: " + detail);
-    check(skinJoin == world::QuestError::cannotPay && detail.find("loot container that cannot open") != std::string::npos
-              && detail.find("EntitlementId") != std::string::npos,
-          "the reward join of a skin box is refused with its cause (EntitlementId)");
+    // Phase 10A: the skin box opens, so it is a reward that the backend pays.
+    check(skinJoin == world::QuestError::none && join.items.size() == 1 && join.items[0].itemId == "Test_SkinBox",
+          "the reward join of a skin box pays the box (Phase 10A: the box opens)");
 }
 
 /** QG2E: the Azoth amount. */

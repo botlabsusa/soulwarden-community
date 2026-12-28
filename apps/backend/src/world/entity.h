@@ -928,6 +928,12 @@ struct CreatureMind {
     /** True: the roam of the creature is complete (a waypoint with a wait for ever, a route of one waypoint at its end). */
     bool settled{false};
     /**
+     * Phase 10A: the character that taunted the creature (TauntAI), and the end of the taunt. While the taunt lasts the creature
+     * keeps this target. 0: no taunt.
+     */
+    EntityId tauntedBy{0};
+    WorldClock::time_point tauntUntil{};
+    /**
      * True: the creature stands on a free floor of the navigation of the world (with no
      * navigation data: on the terrain) and walks. False: it does not leave its place: it turns
      * to its target and attacks in its reach. The value is the answer of the navigation at the

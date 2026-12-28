@@ -187,11 +187,12 @@ void refused_container(const Options&) {
     add_task(document, "Review_OnlyInside", "taskhaveitems", 25, {{"ItemName", "Review_OnlyInside"}, {"TargetQty", "1"}});
     add_objective(document, "Review_OnlyInside", "Review_OnlyInside");
     check(shop.host.quests.load_text(document.dump()), "control: the quest needs only the item in the box");
-    check(!shop.host.world.item_containers().openable("Review_ClosedBox"), "control: the runtime refuses to open the box");
+    // Phase 10A: a box whose salvage event pays only an entitlement opens.
+    check(shop.host.world.item_containers().openable("Review_ClosedBox"), "control: the runtime opens the box (its entitlement is paid)");
     world::QuestSupport support(shop.host.world);
     const json manifest = support.manifest({});
-    check(manifest_row(manifest, "Review_OnlyInside")["tasks"][0]["supported"] == false,
-          "a box whose salvage event has an unpaid reward is no source of the items of its table");
+    check(manifest_row(manifest, "Review_OnlyInside")["tasks"][0]["supported"] == true,
+          "a box whose salvage event pays an entitlement is a source of the items of its table (Phase 10A)");
 }
 
 /** QGR2A4: a fractional CurrencyReward. */

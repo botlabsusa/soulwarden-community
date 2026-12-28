@@ -1,6 +1,7 @@
 #include "world/behavior.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -416,6 +417,50 @@ void Behavior::hurt_by(Entity& creature, EntityId attacker) {
     take_target(creature, *target, "it did hurt the creature", distance(creature.position, target->position));
 }
 
+bool Behavior::taunt(Entity& creature, EntityId source, float seconds) {
+    if (!m_world.options().creatureBehavior || creature.kind != EntityKind::creature || creature.creature.dead
+        || !creature.creature.body->fights() || creature.creature.immune()) {
+        return false;
+    }
+    if (creature.creature.kind != nullptr) {
+        std::string type = creature.creature.kind->creatureType;
+        std::transform(type.begin(), type.end(), type.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (type.find("elite") != std::string::npos || type.find("boss") != std::string::npos) {
+            return false; // Bosses and elites ignore taunts (AI_Taunt_Immunity).
+        }
+    }
+    for (const CreatureEffect& effect : creature.creature.effects) {
+        std::string status = effect.status;
+        std::transform(status.begin(), status.end(), status.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (status == "ai_taunt_immunity") {
+            return false;
+        }
+    }
+    Entity* target = fightable(source);
+    if (target == nullptr || target->space != creature.space) {
+        return false;
+    }
+    CreatureMind& mind = creature.creature.mind;
+    if (mind.target != target->id) {
+        if (fightable(mind.target) == nullptr && mind.mode != CreatureMode::fight) {
+            take_target(creature, *target, "a taunt", distance(creature.position, target->position));
+        } else {
+            mind.target = target->id;
+            mind.mode = CreatureMode::fight;
+            mind.holdUntil.reset();
+            m_active.insert(creature.id);
+            m_world.health().fought(*target);
+        }
+    }
+    mind.tauntedBy = target->id;
+    mind.tauntUntil = m_world.clock().now() + std::chrono::milliseconds(std::lround(std::max(seconds, 0.1F) * 1000.0F));
+    ++m_counts.targetChanges;
+    log::write("world: creature %016llx (%s) is taunted by %s for %.1f s", id_number(creature.id),
+               creature.creature.kind != nullptr ? creature.creature.kind->id.c_str() : "?", target->name.c_str(),
+               static_cast<double>(seconds));
+    return true;
+}
+
 void Behavior::provoke(Entity& creature, EntityId character) {
     if (!m_world.options().creatureBehavior || creature.creature.dead || !creature.creature.body->fights() || creature.creature.immune()) {
         return;
@@ -637,6 +682,10 @@ void Behavior::decide(Entity& creature, float seconds) {
 
 bool Behavior::keep_target(Entity& creature, float loseDistance, float arena) {
     CreatureMind& mind = creature.creature.mind;
+    // Phase 10A: a taunt that is over ends here too (the creature keeps its target until another rule changes it).
+    if (mind.tauntedBy != 0 && (m_world.clock().now() >= mind.tauntUntil || fightable(mind.tauntedBy) == nullptr)) {
+        mind.tauntedBy = 0;
+    }
     const gamedata::CreatureSlice& body = *creature.creature.body;
     Entity* target = step_target(creature);
     if (target == nullptr) {
@@ -2771,6 +2820,17 @@ bool Behavior::choose_target(Entity& creature, const float* values, CreatureBrai
     CreatureMind& mind = creature.creature.mind;
     if (mind.mode != CreatureMode::fight) {
         return false;
+    }
+    // Phase 10A: a taunt holds the target on the taunter while it lasts.
+    if (mind.tauntedBy != 0) {
+        Entity* taunter = fightable(mind.tauntedBy);
+        if (taunter != nullptr && m_world.clock().now() < mind.tauntUntil) {
+            if (mind.target != taunter->id) {
+                mind.target = taunter->id;
+            }
+            return true;
+        }
+        mind.tauntedBy = 0;
     }
     Entity* current = step_target(creature);
     const WorldClock::time_point now = m_world.clock().now();

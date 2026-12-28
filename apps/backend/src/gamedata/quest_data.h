@@ -56,6 +56,8 @@ inline constexpr std::uint8_t kGatherAndReturnItems = 30;
 inline constexpr std::uint8_t kRequireGatherItems = 31;
 /** Phase 9E: TaskGatherCyclicState (a cyclic puzzle object; completed near its pin). */
 inline constexpr std::uint8_t kGatherCyclicState = 32;
+/** Phase 10A: TaskSlayerScript (a slayer-script puzzle; completed by the puzzle objects of its script). */
+inline constexpr std::uint8_t kSlayerScript = 82;
 inline constexpr std::uint8_t kGiveItem = 33;
 inline constexpr std::uint8_t kGiveAndTakeItem = 34;
 /** Phase 9E: TaskUseItems (the use of a consumable item). */

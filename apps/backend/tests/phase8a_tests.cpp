@@ -529,7 +529,7 @@ void migration(const Options& options) {
     {
         state::Store store;
         check(store.open(scratch.string()), "the scratch copy opens and migrates");
-        check(store.schema_version() == 33, "the migrated scratch database is schema version 32");
+        check(store.schema_version() == 34, "the migrated scratch database is schema version 32");
     }
     sqlite3* db = nullptr;
     check(sqlite3_open(scratch.string().c_str(), &db) == SQLITE_OK, "open the scratch database for checks");
@@ -543,7 +543,7 @@ void migration(const Options& options) {
         sqlite3_finalize(st);
         return out;
     };
-    check(scalar("PRAGMA user_version") == "33", "PRAGMA user_version = 32");
+    check(scalar("PRAGMA user_version") == "34", "PRAGMA user_version = 32");
     check(scalar("PRAGMA integrity_check") == "ok", "PRAGMA integrity_check = ok");
     check(scalar("SELECT count(*) FROM sqlite_master WHERE name IN ('character_aptitude','character_gypsum_daily')") == "2",
           "the aptitude and daily gypsum tables exist");

@@ -189,7 +189,7 @@ void daily_soul_trial_recipes_and_rotation(const Options&) {
     {
         state::Store s;
         check(s.open(tmpDb.string()), "P9B2: fresh store opens at schema v33");
-        check(scalar_sql_p9b(tmpDb, "PRAGMA user_version;") == "33", "P9B2: fresh DB has user_version = 33");
+        check(scalar_sql_p9b(tmpDb, "PRAGMA user_version;") == "34", "P9B2: fresh DB has user_version = 33");
         check(scalar_sql_p9b(tmpDb, "PRAGMA integrity_check;") == "ok", "P9B2: fresh DB integrity_check = ok");
     }
     check(exec_sql_p9b(tmpDb, "DROP TABLE character_daily_trial_claims; PRAGMA user_version=32;"),
@@ -197,7 +197,7 @@ void daily_soul_trial_recipes_and_rotation(const Options&) {
     {
         state::Store s;
         check(s.open(tmpDb.string()), "P9B2: v32->v33 migration succeeds");
-        check(scalar_sql_p9b(tmpDb, "PRAGMA user_version;") == "33", "P9B2: migrated DB has user_version = 33");
+        check(scalar_sql_p9b(tmpDb, "PRAGMA user_version;") == "34", "P9B2: migrated DB has user_version = 33");
         check(scalar_sql_p9b(tmpDb, "PRAGMA integrity_check;") == "ok", "P9B2: migrated DB integrity_check = ok");
     }
     std::filesystem::remove(tmpDb);

@@ -5,6 +5,8 @@
 #include "core/logging/log.h"
 #include "gamedata/item_catalog.h"
 #include "gamedata/loot_tables.h"
+#include "state/store.h"
+#include "world/ownership.h"
 #include "world/rewards.h"
 #include "world/world.h"
 
@@ -51,6 +53,22 @@ std::string unpaid_reward(const gamedata::QuestGameEvent& event) {
     return {};
 }
 
+/**
+ * Phase 10A: @return The entitlement of a salvage event whose only reward is an EntitlementId (the skin boxes:
+ * Award_Skin_FirstLightZone_AzothStaff pays EntitlementSkin_FirstLightZone_AzothStaff), or an empty text.
+ */
+std::string entitlement_reward(const gamedata::QuestGameEvent& event) {
+    if (event.unpaid.size() != 1 || event.unpaid.front().rfind("EntitlementId ", 0) != 0) {
+        return {};
+    }
+    if ((!event.item.empty() && event.itemQty != 0) || event.experience > 0 || event.azoth > 0 || event.standing > 0
+        || (!event.progression.empty() && event.progressionAmount > 0) || !event.achievement.empty() || event.gearScoreRange || event.coin > 0) {
+        return {};
+    }
+    std::string alias = event.unpaid.front().substr(std::string("EntitlementId ").size());
+    return alias;
+}
+
 std::string coin_text(std::uint64_t coin) {
     return std::to_string(coin / 100) + "." + (coin % 100 < 10 ? "0" : "") + std::to_string(coin % 100) + " coin";
 }
@@ -87,7 +105,7 @@ bool ItemContainers::openable(const std::string& itemId) const {
     const std::string event = tables->container_event(itemId);
     if (!event.empty()) {
         const gamedata::QuestGameEvent* row = tables->salvage_event(event);
-        return row != nullptr && unpaid_reward(*row).empty();
+        return row != nullptr && (unpaid_reward(*row).empty() || !entitlement_reward(*row).empty());
     }
     return tables->container_table(itemId).has_value();
 }
@@ -108,7 +126,7 @@ std::string ItemContainers::open_refusal(const std::string& itemId) const {
         if (row == nullptr) {
             return "its salvage event " + event + " has no row in the loot data";
         }
-        if (const std::string unpaid = unpaid_reward(*row); !unpaid.empty()) {
+        if (const std::string unpaid = unpaid_reward(*row); !unpaid.empty() && entitlement_reward(*row).empty()) {
             return "its salvage event " + event + " has a reward with no owner in the open (" + unpaid + ")";
         }
         return {};
@@ -150,6 +168,9 @@ OpenResult ItemContainers::open(Entity& character, std::uint32_t slot, const Ins
     }
     if (!eventId.empty()) {
         result.detail = event == nullptr ? "the salvage event " + eventId + " has no row" : unpaid_reward(*event);
+        if (event != nullptr && !entitlement_reward(*event).empty()) {
+            result.detail.clear(); // Phase 10A: the open records the entitlement on the account.
+        }
         if (!result.detail.empty()) {
             log::write("world: the salvage event %s of %s: %s", eventId.c_str(), item.itemId.c_str(), result.detail.c_str());
             return refuse(OpenError::eventNotPayable);
@@ -180,8 +201,18 @@ OpenResult ItemContainers::open(Entity& character, std::uint32_t slot, const Ins
             coin += event->coin;
         }
     }
-    if (drops.empty() && coin == 0) {
+    // Phase 10A: a box whose salvage event pays an entitlement gives the entitlement of the account, also with no item and no coin.
+    const std::string entitlement = event != nullptr ? entitlement_reward(*event) : std::string{};
+    if (drops.empty() && coin == 0 && entitlement.empty()) {
         return refuse(OpenError::emptyRoll);
+    }
+    if (!entitlement.empty()) {
+        if (character.personaId.empty()
+            || !m_world.store().grant_entitlements(character.personaId, {entitlement}, "container " + item.itemId, nullptr)) {
+            log::write("world: the entitlement %s of %s was not recorded for character %s", entitlement.c_str(), item.itemId.c_str(),
+                       character.characterId.c_str());
+            return refuse(OpenError::eventNotPayable);
+        }
     }
     // Finding QR8D-R5: each rolled loot container must open, before the take (the rule of a hand-in reward: Quests::reward_join).
     for (const LootDrop& drop : drops) {

@@ -632,6 +632,11 @@ public:
      */
     [[nodiscard]] bool quest_object_open(const Entity& entity, const std::string& interactTag) const;
     /**
+     * Phase 10A: the puzzle objects of a TaskSlayerScript (its ItemName, the script), lower case: the InteractTags and the game
+     * events of the objects. Empty: a script that this table does not know.
+     */
+    [[nodiscard]] static std::vector<std::pair<std::string, std::string>> slayer_puzzle_objects(const std::string& script);
+    /**
      * Stage QG9b: @return True when the character has an active task with the GameModeID `mode` whose event key is one of `keys` ("e:" a
      *         game event, "k:" a kill category, lower case): the gate of a recipe of a mode with more than one recipe (the four seraphs, the
      *         three encounters of Yonas; docs/systems/encounters.md).
@@ -871,6 +876,12 @@ private:
     /** @return The active quest of an instance id of a character (the index of the character; finding QR8C-R11), or null. */
     [[nodiscard]] const QuestInstance* instance_of(const Entity& entity, std::uint64_t instance);
     /**
+     * Phase 10A: an event that a TaskSlayerScript takes. No value: the task is not a TaskSlayerScript of a known script (the caller
+     * adds the amount of the event). 0: a puzzle object that counted before, or not each object yet. 1: this object was the last one.
+     */
+    [[nodiscard]] std::optional<std::uint32_t> slayer_credit(const Entity& entity, const QuestInstance& quest, std::uint8_t index,
+                                                             const QuestEvent& event);
+    /**
      * @return The active tasks of a character that an event credits (the rules of `event`: the keys, the weapon of a kill, the gear score
      *         of a craft, OnInteractStart, EnforceLocationRequirement; a retry only the tasks of its first delivery): the instance, the
      *         index, and the amount of each. No change.
@@ -894,6 +905,11 @@ private:
     QuestCounts m_counts;
     /** The task index of each character in the world (a cache of its active tasks; MP-1: the state stays in the entity). */
     std::unordered_map<EntityId, std::unique_ptr<Subscriptions>> m_subscriptions;
+    /**
+     * Phase 10A: the puzzle objects that a character used for an active TaskSlayerScript (entity, instance, task index): a bit for
+     * each object of the script. In memory: a puzzle that is not solved starts again at the next entry of the character.
+     */
+    std::map<std::tuple<EntityId, std::uint64_t, std::uint8_t>, std::uint32_t> m_slayerProgress;
     std::set<EntityId> m_itemsDirty;
     std::set<EntityId> m_placesDirty;
     /**

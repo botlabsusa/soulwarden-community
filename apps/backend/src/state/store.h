@@ -980,6 +980,20 @@ public:
                                                std::int64_t claimedAtMs);
     [[nodiscard]] std::vector<std::string> list_daily_trial_claims(std::string_view characterId, std::int64_t utcDay);
 
+    // Phase 10A (schema version 34): the equipped title of a character (empty: none) and its camp bind.
+    [[nodiscard]] std::string equipped_title(const std::string& characterId);
+    /** Sets the equipped title; an empty title clears it. */
+    [[nodiscard]] bool set_equipped_title(const std::string& characterId, const std::string& titleId, std::int64_t atMs);
+    struct CampBindRow {
+        std::string campKey;
+        double x{0.0};
+        double y{0.0};
+        double z{0.0};
+        std::int64_t boundAtMs{0};
+    };
+    [[nodiscard]] std::optional<CampBindRow> camp_bind(const std::string& characterId);
+    [[nodiscard]] bool set_camp_bind(const std::string& characterId, const CampBindRow& row);
+
 private:
     /** @return The first column of each row of a query with one parameter (the owner key). */
     [[nodiscard]] std::vector<std::string> list_texts(const char* sql, const std::string& owner);

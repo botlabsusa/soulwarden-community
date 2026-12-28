@@ -1677,6 +1677,16 @@ QuestSupport::Row QuestSupport::evaluate(std::uint32_t at, const BoardMission* m
             }
             break;
         }
+        case task_type::kSlayerScript: {
+            // Phase 10A: the puzzle objects of the script; the task completes when the character used each distinct one.
+            const std::vector<std::pair<std::string, std::string>> objects = Quests::slayer_puzzle_objects(task.itemName);
+            if (objects.empty()) {
+                block("the slayer script " + task.itemName + " has no puzzle objects that the backend knows");
+            } else {
+                fact.supplier = "the " + std::to_string(objects.size()) + " puzzle objects of the slayer script " + task.itemName;
+            }
+            break;
+        }
         case task_type::kGatherCyclicState:
             if (!task.cyclicAt) {
                 block("the cyclic task " + task.itemName + " has no OverrideLocation and no pin of its puzzle in its objective");
@@ -1772,6 +1782,11 @@ QuestSupport::Row QuestSupport::evaluate(std::uint32_t at, const BoardMission* m
             if (task.targets.empty()) {
                 // Stage QG2a: a pin or a map task of the data (PinTask, Dummy_WorldPin): no event, it never completes.
                 block("the task names no game event: a pin or a map task of the data (it never completes)");
+                break;
+            }
+            // Phase 10A: the bind of a camp (the option BindToCampOption of a permanent camp) gives the game event BindCamp.
+            if (std::find(task.targets.begin(), task.targets.end(), std::string("bindcamp")) != task.targets.end()) {
+                fact.supplier = "the bind of a camp (BindToCampOption)";
                 break;
             }
             // The first target that a kill or a producer gives. Code review of stage QG5c2, finding QG5C2R-R6: a producer is taken as a

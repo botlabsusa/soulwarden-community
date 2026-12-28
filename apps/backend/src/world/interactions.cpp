@@ -1,5 +1,7 @@
 #include "world/interactions.h"
 
+#include <chrono>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -105,6 +107,44 @@ public:
         (void)character;
         return context.object->assembly ? InteractionVerdict::accepted : InteractionVerdict::refused;
     }
+};
+
+/**
+ * Phase 10A: the bind option of a camp (BindToCampOption, BindToCampOption_17DW; action 73). The use saves the camp as the bind
+ * (respawn) point of the character (character_camp_binds) and gives the quests the game event BindCamp (06A_MSQ_08_RescueGideon,
+ * 12A_MSQ_12_CampTutorial). A store that refuses the row refuses the use.
+ */
+class CampBindHandler final : public InteractionHandler {
+public:
+    explicit CampBindHandler(World& world) : m_world(world) {}
+
+    [[nodiscard]] const char* name() const override {
+        return "camp bind";
+    }
+
+    [[nodiscard]] InteractionVerdict begin(Entity& character, const InteractionContext& context) override {
+        state::Store::CampBindRow row;
+        row.campKey = context.object != nullptr ? context.object->key : std::string{};
+        const state::WorldPosition place = context.object != nullptr ? context.object->position : character.position;
+        row.x = place.x;
+        row.y = place.y;
+        row.z = place.z;
+        row.boundAtMs = static_cast<std::int64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+        if (!m_world.store().set_camp_bind(character.characterId, row)) {
+            return InteractionVerdict::refused;
+        }
+        QuestEvent bound;
+        bound.kind = QuestEventKind::gameEvent;
+        bound.keys = {"BindCamp"};
+        (void)m_world.quests().event(character, bound);
+        log::write("world: character %s bound to the camp %s (%.2f %.2f %.2f)", character.characterId.c_str(), row.campKey.c_str(),
+                   row.x, row.y, row.z);
+        return InteractionVerdict::accepted;
+    }
+
+private:
+    World& m_world;
 };
 
 /** The timed option of a development fixture (stage 2.5b, the powder keg): the completion counts; no explosion, no reward. */
@@ -217,7 +257,8 @@ const char* service_error_text(ServiceError error) {
 
 Interactions::Interactions(World& world, const gamedata::InteractionData* data)
     : m_world(world), m_data(data), m_lore(std::make_unique<LoreHandler>(world)), m_presentation(std::make_unique<PresentationHandler>()),
-      m_station(std::make_unique<StationHandler>()), m_fixture(std::make_unique<TimedFixtureHandler>()) {
+      m_station(std::make_unique<StationHandler>()), m_fixture(std::make_unique<TimedFixtureHandler>()),
+      m_campBind(std::make_unique<CampBindHandler>(world)) {
     for (const char* name : kLoreOptions) {
         register_handler(gamedata::InteractionKind::lorePage, gamedata::interaction_option_id(name), *m_lore);
     }
@@ -230,6 +271,10 @@ Interactions::Interactions(World& world, const gamedata::InteractionData* data)
     for (const char* name : kStationOptions) {
         register_handler(gamedata::InteractionKind::craftingStation, gamedata::interaction_option_id(name), *m_station);
         register_handler(gamedata::InteractionKind::camp, gamedata::interaction_option_id(name), *m_station);
+    }
+    // Phase 10A: the bind option of a camp.
+    for (const char* name : {"BindToCampOption", "BindToCampOption_17DW"}) {
+        register_handler(gamedata::InteractionKind::camp, gamedata::interaction_option_id(name), *m_campBind);
     }
     for (const char* name : kTimedFixtureOptions) {
         register_handler(gamedata::InteractionKind::other, gamedata::interaction_option_id(name), *m_fixture);
@@ -1288,8 +1333,10 @@ void Interactions::scan() {
         catalog->for_each_spawned_near(
             character.position, kSpawnEnter,
             [&](std::uint32_t index) {
+                // Phase 10A: the permanent camps too (their bind option gives the game event BindCamp).
+                const gamedata::InteractionKind childKind = catalog->templates()[catalog->spawned()[index].templateIndex].kind;
                 if (m_spawnedLive.count(index) == 0
-                    && catalog->templates()[catalog->spawned()[index].templateIndex].kind == gamedata::InteractionKind::craftingStation) {
+                    && (childKind == gamedata::InteractionKind::craftingStation || childKind == gamedata::InteractionKind::camp)) {
                     wanted.insert(index);
                 }
             },

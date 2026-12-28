@@ -309,7 +309,7 @@ void p6d3_scoring(const Options&) {
     if (!run.setup("P6D3")) {
         return;
     }
-    check(run.store.schema_version() == 33, "P6D3: schema starts at v31");
+    check(run.store.schema_version() == 34, "P6D3: schema starts at v31");
     const world::Instance* inst = run.enter("DungeonEdengrove00", 2);
     check(inst != nullptr && inst->difficulty == 2, "P6D3: enter Genesis M2");
     if (inst == nullptr) {
@@ -369,7 +369,7 @@ void p6d3_scoring(const Options&) {
     const std::vector<std::string> ach = run.store.list_achievements(kCharA);
     check(std::find(ach.begin(), ach.end(), "sw.mutation.dungeonedengrove00.m2.silver") != ach.end(),
           "P6D3: best medal stored as achievement sw.mutation.dungeonedengrove00.m2.silver");
-    check(run.store.schema_version() == 33, "P6D3: schema stays at v31");
+    check(run.store.schema_version() == 34, "P6D3: schema stays at v31");
 
     // A second, worse run does not lower the best medal; a Gold run raises it.
     run.leave();
@@ -485,7 +485,7 @@ void p6d4_presets_and_admin(const Options&) {
               std::string("P6D4: the ") + name + " preset scales Genesis enemy HP to x" + std::to_string(mult) + " (" + std::to_string(h.first) + ")");
         run.leave();
     }
-    check(run.store.schema_version() == 33, "P6D4: schema stays at v31");
+    check(run.store.schema_version() == 34, "P6D4: schema stays at v31");
 }
 
 } // namespace

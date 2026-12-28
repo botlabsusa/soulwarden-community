@@ -13,7 +13,7 @@ This is an independent community project with no affiliation with Amazon Games. 
 
 ---
 
-## What's Included (Through Phase 9 · Schema v33)
+## What's Included (Through Phase 10A · Schema v34)
 
 ### Combat, Builds & Progression
 - **Caps & Core Progression:** Level 70, Gear Score 800, Trade Skill 250, Rested XP, and Trade Skill Aptitude rollover across all 17 eligible skills (1/3, 2/3, 3/3 reward crates + Emerald Gypsum daily cap).
@@ -32,7 +32,8 @@ This is an independent community project with no affiliation with Amazon Games. 
 - **Mutated Expeditions:** M1–M3 affixes, Bronze/Silver/Gold scoring, Dark Matter payouts, and Solo/Co-op scaling presets (`solo`, `duo`, `trio`, `full_group`).
 - **Soul Trials & Daily Rotation:** MSQ own-level Soul Trials (Motherwell, Liang, Nihilo, Adiana, Isabella, Dracula), 5 seasonal solo trials, and deterministic **Daily Soul Trial rotation** (3 of 19 per UTC day with `DailySoloTrials` rewards).
 - **Solo-Scaled Raids & 10-Player Trials:** **Hive of Gorgons** (`nw_raid_cutlasskeys_00`, Lv 65), **Isle of Night** (`nw_raid_monarchbluff_00`, Lv 70), **The Hatchery** (`TrialSeason01`), and **The Winter Rune Forge** (`TrialSeason04`) with mode-keyed solo latches.
-- **MSQ & Quests:** Temporary quest recipe unlocks, territory/cyclic-puzzle/item-use tasks (**196 / 255** MSQ quests and **689 / 2,147** overall quests completable), and Mounts & Riding.
+- **MSQ & Quests:** Temporary quest recipe unlocks, territory/cyclic-puzzle/item-use tasks, slayer-script puzzle tasks, camp bind options, and entitlement-only salvage boxes (**201 / 255** MSQ quests and **695 / 2,147** overall quests completable), and Mounts & Riding.
+- **World & Character Polish (Phase 10A):** TauntAI forces and holds a normal creature's target for 4 seconds (elites and bosses ignore it); Titles unlock from the 14 Title achievements and the equipped title persists (`list_titles` / `equip_title`); camp binds are saved per character. SQLite schema v34 adds `character_titles` and `character_camp_binds`.
 
 ### Launchers
 - **Windows Admin Launcher (`SoulwardenLauncher.exe`):** Maximized 4K-DPI WPF control panel for Solo Tuning, scaling presets, Phase 5 & 6 systems, Phase 9 Endgame Gear & Respec, Daily Soul Trial status, backups, and Guest Accounts.
@@ -51,7 +52,7 @@ Requirements: Linux x86_64, `clang++` (C++20), `cmake` 3.25+, `ninja`, `python3`
 # Build the backend binary (outputs apps/backend/dist/soulwarden-backend)
 ./tools/build-soulwarden-backend.sh
 
-# Run the backend test suite (1,350 cases, in-memory SQLite)
+# Run the backend test suite (1,355 cases, in-memory SQLite)
 ./tools/test-soulwarden-backend.sh
 ```
 

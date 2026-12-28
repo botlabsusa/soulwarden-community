@@ -16,7 +16,7 @@
 namespace soulwarden::backend::state {
 namespace {
 
-constexpr int kSchemaVersion = 33;
+constexpr int kSchemaVersion = 34;
 
 constexpr const char* kMigration28GuestAccounts = R"sql(
 CREATE TABLE IF NOT EXISTS guest_accounts(
@@ -102,6 +102,23 @@ CREATE TABLE IF NOT EXISTS character_daily_trial_claims (
     utc_day INTEGER NOT NULL,
     claimed_at_ms INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (character_id, trial_mode_id, utc_day)
+);
+)sql";
+
+/** Phase 10A (schema version 34): the equipped title and the camp bind (respawn point) of a character. */
+constexpr const char* kMigration34TitlesAndCampBinds = R"sql(
+CREATE TABLE IF NOT EXISTS character_titles (
+    character_id TEXT PRIMARY KEY,
+    title_id TEXT NOT NULL,
+    equipped_at_ms INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS character_camp_binds (
+    character_id TEXT PRIMARY KEY,
+    camp_key TEXT NOT NULL,
+    x REAL NOT NULL,
+    y REAL NOT NULL,
+    z REAL NOT NULL,
+    bound_at_ms INTEGER NOT NULL DEFAULT 0
 );
 )sql";
 
@@ -705,7 +722,7 @@ constexpr const char* kCharacterTables[] = {"items",        "currencies",       
                                             "craft_cooldowns", "character_quests",  "character_quest_tasks", "character_quest_pins",
                                             "character_quest_grants", "character_quest_undo", "character_quest_awards",
                                             "character_quest_repeats", "character_factions", "character_mission_offers",
-                                            "character_faction_offers", "character_daily_bonuses", "character_instances", "character_shop_cooldowns", "character_houses", "character_house_items", "character_storage_items", "town_project_missions", "character_fishing_records", "character_transmog_unlocks", "character_mounts", "character_mount_state", "character_discovered_places", "character_aptitude", "character_gypsum_daily", "character_daily_trial_claims"};
+                                            "character_faction_offers", "character_daily_bonuses", "character_instances", "character_shop_cooldowns", "character_houses", "character_house_items", "character_storage_items", "town_project_missions", "character_fishing_records", "character_transmog_unlocks", "character_mounts", "character_mount_state", "character_discovered_places", "character_aptitude", "character_gypsum_daily", "character_daily_trial_claims", "character_titles", "character_camp_binds"};
 
 struct Statement {
     sqlite3_stmt* handle{nullptr};
@@ -1146,6 +1163,13 @@ bool Store::migrate() {
     }
     if (version < 33) {
         if (!execute("BEGIN IMMEDIATE") || !execute(kMigration33DailySoulTrials) || !execute("PRAGMA user_version=33")
+            || !execute("COMMIT")) {
+            (void)execute("ROLLBACK");
+            return false;
+        }
+    }
+    if (version < 34) {
+        if (!execute("BEGIN IMMEDIATE") || !execute(kMigration34TitlesAndCampBinds) || !execute("PRAGMA user_version=34")
             || !execute("COMMIT")) {
             (void)execute("ROLLBACK");
             return false;
@@ -4338,6 +4362,78 @@ bool Store::clear_character_mounts(const std::string& characterId) {
     return end_write(ok);
 }
 
+
+std::string Store::equipped_title(const std::string& characterId) {
+    std::lock_guard lock(m_mutex);
+    if (m_database == nullptr) {
+        return {};
+    }
+    Statement statement(m_database, "SELECT title_id FROM character_titles WHERE character_id=?1");
+    statement.bind(1, characterId);
+    if (sqlite3_step(statement.handle) != SQLITE_ROW) {
+        return {};
+    }
+    const unsigned char* value = sqlite3_column_text(statement.handle, 0);
+    return value != nullptr ? std::string(reinterpret_cast<const char*>(value)) : std::string{};
+}
+
+bool Store::set_equipped_title(const std::string& characterId, const std::string& titleId, std::int64_t atMs) {
+    std::lock_guard lock(m_mutex);
+    if (m_database == nullptr || !begin_write()) {
+        return false;
+    }
+    if (titleId.empty()) {
+        Statement statement(m_database, "DELETE FROM character_titles WHERE character_id=?1");
+        statement.bind(1, characterId);
+        const bool ok = sqlite3_step(statement.handle) == SQLITE_DONE;
+        return end_write(ok);
+    }
+    Statement statement(m_database, "INSERT INTO character_titles(character_id, title_id, equipped_at_ms) VALUES(?1,?2,?3) "
+                                    "ON CONFLICT(character_id) DO UPDATE SET title_id=excluded.title_id, equipped_at_ms=excluded.equipped_at_ms");
+    statement.bind(1, characterId);
+    statement.bind(2, titleId);
+    sqlite3_bind_int64(statement.handle, 3, static_cast<sqlite3_int64>(atMs));
+    const bool ok = sqlite3_step(statement.handle) == SQLITE_DONE;
+    return end_write(ok);
+}
+
+std::optional<Store::CampBindRow> Store::camp_bind(const std::string& characterId) {
+    std::lock_guard lock(m_mutex);
+    if (m_database == nullptr) {
+        return std::nullopt;
+    }
+    Statement statement(m_database, "SELECT camp_key, x, y, z, bound_at_ms FROM character_camp_binds WHERE character_id=?1");
+    statement.bind(1, characterId);
+    if (sqlite3_step(statement.handle) != SQLITE_ROW) {
+        return std::nullopt;
+    }
+    CampBindRow row;
+    const unsigned char* value = sqlite3_column_text(statement.handle, 0);
+    row.campKey = value != nullptr ? std::string(reinterpret_cast<const char*>(value)) : std::string{};
+    row.x = sqlite3_column_double(statement.handle, 1);
+    row.y = sqlite3_column_double(statement.handle, 2);
+    row.z = sqlite3_column_double(statement.handle, 3);
+    row.boundAtMs = static_cast<std::int64_t>(sqlite3_column_int64(statement.handle, 4));
+    return row;
+}
+
+bool Store::set_camp_bind(const std::string& characterId, const CampBindRow& row) {
+    std::lock_guard lock(m_mutex);
+    if (m_database == nullptr || !begin_write()) {
+        return false;
+    }
+    Statement statement(m_database, "INSERT INTO character_camp_binds(character_id, camp_key, x, y, z, bound_at_ms) VALUES(?1,?2,?3,?4,?5,?6) "
+                                    "ON CONFLICT(character_id) DO UPDATE SET camp_key=excluded.camp_key, x=excluded.x, y=excluded.y, "
+                                    "z=excluded.z, bound_at_ms=excluded.bound_at_ms");
+    statement.bind(1, characterId);
+    statement.bind(2, row.campKey);
+    sqlite3_bind_double(statement.handle, 3, row.x);
+    sqlite3_bind_double(statement.handle, 4, row.y);
+    sqlite3_bind_double(statement.handle, 5, row.z);
+    sqlite3_bind_int64(statement.handle, 6, static_cast<sqlite3_int64>(row.boundAtMs));
+    const bool ok = sqlite3_step(statement.handle) == SQLITE_DONE;
+    return end_write(ok);
+}
 
 std::vector<DiscoveredPlaceRow> Store::list_discovered_places(const std::string& characterId) {
     std::lock_guard lock(m_mutex);

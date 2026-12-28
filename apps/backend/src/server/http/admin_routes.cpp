@@ -168,6 +168,8 @@ constexpr NamedCommand kCommands[] = {
     {"give_item", commands::give_item},
     {"remove_item", commands::remove_item},
     {"set_coin", commands::set_coin},
+    {"list_titles", commands::list_titles},
+    {"equip_title", commands::equip_title},
     {"set_level", commands::set_level},
     {"add_experience", commands::add_experience},
     {"set_attribute", commands::set_attribute},

@@ -101,6 +101,14 @@ using Command = WorldCommand (*)(const std::string& character, const Arguments& 
 // `quantity`; coin `amount` (hundredths of a coin).
 [[nodiscard]] WorldCommand give_item(const std::string& character, const Arguments& arguments, service::HttpResponse& refusal);
 [[nodiscard]] WorldCommand remove_item(const std::string& character, const Arguments& arguments, service::HttpResponse& refusal);
+/**
+ * Phase 10A: the titles of a character. A title is unlocked when the character has its Title achievement (the 14
+ * TerritoryPermanentOwnerNN rows of the quest data).
+ * list_titles: no argument. equip_title: title (a Title achievement id; empty or missing clears the equipped title).
+ */
+[[nodiscard]] WorldCommand list_titles(const std::string& character, const Arguments& arguments, service::HttpResponse& refusal);
+[[nodiscard]] WorldCommand equip_title(const std::string& character, const Arguments& arguments, service::HttpResponse& refusal);
+
 [[nodiscard]] WorldCommand set_coin(const std::string& character, const Arguments& arguments, service::HttpResponse& refusal);
 
 // The progress commands (world/progress.h). Arguments: level `level` (a level of the screen);

@@ -336,6 +336,13 @@ public:
      * recipe; the aggro delay of the manager). The rule of hurt_by: a creature with a target keeps it.
      */
     void provoke(Entity& creature, EntityId character);
+    /**
+     * Phase 10A: a taunt (the status TauntAI of the character source): the creature takes the source as its target, also when it
+     * has a different target, and keeps it for seconds. A creature of a type Elite or Boss ignores the taunt, and so does a creature
+     * with AI_Taunt_Immunity.
+     * @return True when the creature took the taunt.
+     */
+    bool taunt(Entity& creature, EntityId source, float seconds);
     /** A creature died: it has no target and no attack. */
     void died(Entity& creature);
     /** The world removed an entity. */

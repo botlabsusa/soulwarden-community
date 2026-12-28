@@ -180,9 +180,9 @@ void p5b1_schema_unlock_and_quests(const Options&) {
         {
             state::Store store;
             check(store.open(db.string()), "P5B1: a new database opens at schema 30");
-            check(store.schema_version() == 33, "P5B1: Store::schema_version reports 30");
+            check(store.schema_version() == 34, "P5B1: Store::schema_version reports 30");
         }
-        check(scalar(db, "PRAGMA user_version") == 33, "P5B1: fresh DB has user_version 30");
+        check(scalar(db, "PRAGMA user_version") == 34, "P5B1: fresh DB has user_version 30");
         // Roll back to simulated v29.
         check(exec_sql(db, "DROP TABLE character_mounts; DROP TABLE character_mount_state; PRAGMA user_version=29;"),
               "P5B1: simulated schema v29 DB prepared");
@@ -190,14 +190,14 @@ void p5b1_schema_unlock_and_quests(const Options&) {
         {
             state::Store store;
             check(store.open(db.string()), "P5B1: schema v29 database opens and migrates to v30");
-            check(store.schema_version() == 33, "P5B1: Store::schema_version reports 30 after migration");
+            check(store.schema_version() == 34, "P5B1: Store::schema_version reports 30 after migration");
         }
-        check(scalar(db, "PRAGMA user_version") == 33, "P5B1: PRAGMA user_version is 30 after migration");
+        check(scalar(db, "PRAGMA user_version") == 34, "P5B1: PRAGMA user_version is 30 after migration");
         check(scalar(db, "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('character_mounts','character_mount_state')") == 2,
               "P5B1: character_mounts and character_mount_state tables exist");
         {
             state::Store store;
-            check(store.open(db.string()) && scalar(db, "PRAGMA user_version") == 33, "P5B1: reopening v30 is idempotent");
+            check(store.open(db.string()) && scalar(db, "PRAGMA user_version") == 34, "P5B1: reopening v30 is idempotent");
         }
         std::filesystem::remove(db);
     }
