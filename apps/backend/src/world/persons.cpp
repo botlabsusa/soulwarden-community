@@ -205,7 +205,24 @@ Revision Persons::selection_revision(const Entity& character) {
     return revision;
 }
 
-bool Persons::present(const Entity& character, const gamedata::PersonBinding& person) const {
+namespace {
+
+// Phase 12 (stage 12A): 1625_Ghazi_p4 and 1625_Ghazi_p6 stand at one place of the cave of Brimstone Sands with one client id, so the
+// interaction data keeps only the slot of p6 (p4 is in personsApart, idTaken). The two have presence windows that do not overlap
+// (SwapActive_1625_Ghazi_p4_On, SwapActive_1625_Ghazi_p6_On). The slot of p6 stands in for p4: it is there for a character while either
+// flag is set, and while the flag of p4 is set (and the rule of p6 does not hold) it speaks as p4 (its conversation, its offers
+// 1625_0202_pastprologue and 1624_0301_wateringtheseed, and the hand-in of 1625_0202_pastprologue to 1625_Ghazi_p4).
+constexpr std::string_view kGhaziSlot = "1625_ghazi_p6";
+constexpr const char* kGhaziP4 = "1625_Ghazi_p4";
+constexpr const char* kGhaziP4On = "SwapActive_1625_Ghazi_p4_On";
+
+bool ghazi_slot(const gamedata::PersonBinding& person) {
+    return gamedata::lower_text(person.npc) == kGhaziSlot;
+}
+
+} // namespace
+
+bool Persons::own_present(const Entity& character, const gamedata::PersonBinding& person) const {
     switch (person.presence) {
     case gamedata::PersonPresence::always:
         return true;
@@ -215,6 +232,18 @@ bool Persons::present(const Entity& character, const gamedata::PersonBinding& pe
         return !m_world.quests().conditional(character, person.condition);
     }
     return false;
+}
+
+bool Persons::present(const Entity& character, const gamedata::PersonBinding& person) const {
+    if (own_present(character, person)) {
+        return true;
+    }
+    // Phase 12 (stage 12A): the slot of p6 while the flag of p4 is set.
+    return ghazi_slot(person) && m_world.quests().conditional(character, kGhaziP4On);
+}
+
+bool Persons::speaks_as_p4(const Entity& character, const gamedata::PersonBinding& person) const {
+    return ghazi_slot(person) && !own_present(character, person) && m_world.quests().conditional(character, kGhaziP4On);
 }
 
 bool Persons::passes(const Entity& character, const gamedata::ConversationRequirements& requirements, bool topic) const {
@@ -308,7 +337,8 @@ PersonSelection Persons::select(const Entity& character, const gamedata::PersonB
     if (catalog == nullptr) {
         return selection;
     }
-    selection.npc = catalog->npc(person.npc);
+    // Phase 12 (stage 12A): the slot of p6 speaks as p4 while the flag of p4 is set.
+    selection.npc = catalog->npc(speaks_as_p4(character, person) ? std::string(kGhaziP4) : person.npc);
     if (selection.npc == nullptr) {
         return selection;
     }
@@ -383,8 +413,9 @@ void Persons::started(Entity& character, const InteractionContext& context) {
     conversation.object = context.objectIndex;
     conversation.bound = context.boundIndex;
     conversation.source = character.interaction->reference;
-    conversation.npc = person.npc;
-    conversation.npcCrc = person.npcCrc;
+    const bool asP4 = speaks_as_p4(character, person);
+    conversation.npc = asP4 ? std::string(kGhaziP4) : person.npc;
+    conversation.npcCrc = asP4 && selection.npc != nullptr ? selection.npc->crc : person.npcCrc;
     conversation.state = selection.state;
     conversation.topics = selection.topics;
     conversation.services = selection.services;
@@ -415,7 +446,7 @@ void Persons::started(Entity& character, const InteractionContext& context) {
     }
     // Stage 1.8b: TaskConversationState (the person and the selected state).
     if (selection.state >= 0) {
-        m_world.quests().state_selected(character, person.npc, catalog->state(static_cast<std::uint32_t>(selection.state)).id);
+        m_world.quests().state_selected(character, conversation.npc, catalog->state(static_cast<std::uint32_t>(selection.state)).id);
     }
 }
 
@@ -459,6 +490,12 @@ void Persons::lost_presence(Entity& character, const char* cause) {
 void Persons::reselect(Entity& character, const gamedata::PersonBinding& person) {
     PersonConversation& conversation = *character.conversation;
     const PersonSelection selection = select(character, person);
+    // Phase 12 (stage 12A): the identity of the slot of p6 follows the flags of the character.
+    if (ghazi_slot(person)) {
+        const bool asP4 = speaks_as_p4(character, person);
+        conversation.npc = asP4 ? std::string(kGhaziP4) : person.npc;
+        conversation.npcCrc = asP4 && selection.npc != nullptr ? selection.npc->crc : person.npcCrc;
+    }
     conversation.state = selection.state;
     conversation.topics = selection.topics;
     conversation.services = selection.services;

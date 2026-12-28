@@ -108,6 +108,13 @@ using Command = WorldCommand (*)(const std::string& character, const Arguments& 
  */
 [[nodiscard]] WorldCommand list_titles(const std::string& character, const Arguments& arguments, service::HttpResponse& refusal);
 [[nodiscard]] WorldCommand equip_title(const std::string& character, const Arguments& arguments, service::HttpResponse& refusal);
+/**
+ * Phase 11C: the lore pages that a character read (read-only). The lore achievements are the achievements of the lore pages of the
+ * interaction data; the unlocked ones are the rows of the table achievements of the character. No lore experience or topic reward is
+ * added (the data of the backend has none that is proved).
+ * @return {"character", "readCount", "totalLoreAchievements", "totalLorePages", "unlocked": [achievement id, ...]}
+ */
+[[nodiscard]] service::HttpResponse lore_reply(world::World& target, const std::string& character);
 
 [[nodiscard]] WorldCommand set_coin(const std::string& character, const Arguments& arguments, service::HttpResponse& refusal);
 

@@ -215,6 +215,13 @@ def read_definitions(sources: Sources) -> dict[int, dict]:
                                              "radius": float(radius) if re.fullmatch(r"[0-9.]+", radius) else 0.0,
                                              "poi": sheet.source(row, "IsPOI").strip() in ("1", "true", "TRUE", "True"),
                                              "area": sheet.source(row, "IsArea").strip() in ("1", "true", "TRUE", "True")})
+                # Phase 11B: the developer name of the row (a sheet with no such column: empty), for the sibling rule below.
+                try:
+                    dev = sheet.source(row, "DevName").strip()
+                except (KeyError, IndexError, ValueError, TypeError):
+                    dev = ""
+                if dev and not rows[identifier].get("dev"):
+                    rows[identifier]["dev"] = dev
         except (struct.error, ValueError, IndexError, TypeError) as error:
             raise Failure(f"{path}: the table did not parse: {error}") from error
     if not rows:
@@ -362,6 +369,19 @@ def unshaped_tags(definitions: dict[int, dict], pois: list[dict], left: list[dic
     return [{"tag": item["tag"], "ids": item["ids"], "cause": "; ".join(item["causes"])} for _, item in sorted(result.items())]
 
 
+def sibling_of(identifier: int, row: dict, definitions: dict[int, dict], shape_ids: set[int],
+               positives: dict[int, list]) -> int | None:
+    """Phase 11B: @return The one sibling row of a shape id with no entry of the region metadata: the same developer name (not empty),
+    the same first POI tag, no shape file of its own, and entries of the region metadata. No value when there is none or more than one."""
+    dev = row.get("dev", "")
+    if not dev or not row.get("tags"):
+        return None
+    found = [other for other, other_row in definitions.items()
+             if other != identifier and other_row.get("dev", "") == dev and other_row.get("tags")
+             and other_row["tags"][0].lower() == row["tags"][0].lower() and other not in shape_ids and positives.get(other)]
+    return found[0] if len(found) == 1 else None
+
+
 def build(sources: Sources, regions: list[str] | None, task_tags: set[str] | None = None) -> dict:
     definitions = read_definitions(sources)
     shapes: dict[str, list[tuple[int, str]]] = {}
@@ -428,6 +448,7 @@ def build(sources: Sources, regions: list[str] | None, task_tags: set[str] | Non
         found = owners.get(identifier)
         return found.most_common(1)[0][0] if found else 0
 
+    shape_ids = {identifier for files in shapes.values() for identifier, _ in files}
     for region in sorted(shapes):
         counts["shapeRegions"] += 1
         for identifier, path in sorted(shapes[region]):
@@ -440,10 +461,25 @@ def build(sources: Sources, regions: list[str] | None, task_tags: set[str] | Non
             if row is None:
                 left.append({"id": identifier, "source": path, "cause": "no row of the territory tables"})
                 continue
+            check_id = identifier
             if not positives.get(identifier):
-                left.append({"id": identifier, "source": path, "cause": "no entry of the region metadata names the id"})
+                # Phase 11B: a shape whose id has no entry of the region metadata can have a sibling row of the territory tables with the
+                # same developer name and the same first POI tag, no shape file of its own, and entries of the region metadata (40419
+                # lowermine: the sibling 40438, "Ambusti Inferior"). The sibling is used only when there is exactly one, and the origin
+                # must pass the unchanged fit rule with exactly one placement that agrees.
+                sibling = sibling_of(identifier, row, definitions, shape_ids, positives)
+                if sibling is None:
+                    left.append({"id": identifier, "source": path, "cause": "no entry of the region metadata names the id"})
+                    continue
+                check_id = sibling
+            found = origin_of(check_id, shape, plots, positives[check_id], grid, region)
+            if check_id != identifier and found is not None and found[3] != 1:
+                found = None
+            if check_id != identifier and found is None:
+                left.append({"id": identifier, "source": path,
+                             "cause": "no entry of the region metadata names the id, and the sibling row " + str(check_id)
+                                      + " has no placement that agrees"})
                 continue
-            found = origin_of(identifier, shape, plots, positives[identifier], grid, region)
             if found is None:
                 left.append({"id": identifier, "source": path,
                              "cause": "no POI or area plot of the world agrees with the entries of the region metadata"})
@@ -451,7 +487,8 @@ def build(sources: Sources, regions: list[str] | None, task_tags: set[str] | Non
             plot, inner, wrong, agree = found
             if not plot[3].startswith(f"{region}/capitals/pois/"):
                 counts["poisWithAnOtherPlot"] += 1  # stage QG3: the origin is in another layer or region than the folder of the shape
-            pois.append(entry_of(identifier, row, owner(identifier), plot, inner, wrong, agree, shape, "poi", path))
+            # Phase 11B: the territory comes from the entries that proved the origin (the sibling row when the id has none).
+            pois.append(entry_of(identifier, row, owner(check_id), plot, inner, wrong, agree, shape, "poi", path))
     # Stage QG3: the area shapes (world coordinates). The id of a file is each area row whose entries agree at the origin zero.
     zero = (0.0, 0.0, 0.0, "", -1)
     areas: dict[int, list[tuple[int, int, int, int, str, list]]] = {}

@@ -488,6 +488,17 @@ service::HttpResponse search_creatures(const Services& services, const AdminAcce
     return json_reply(200, reply.dump());
 }
 
+// Phase 11C: GET /admin/v1/characters/{character}/lore, the lore pages that a character read (read-only).
+service::HttpResponse get_character_lore(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    if (!caller(access, context, refusal)) {
+        return refusal;
+    }
+    const auto found = context.parameters.find("character");
+    const std::string character = found != context.parameters.end() ? found->second : std::string();
+    return in_world(services, [character](world::World& target) { return commands::lore_reply(target, character); });
+}
+
 service::HttpResponse list_places(const Services& services, const AdminAccess& access, const RouteContext& context) {
     service::HttpResponse refusal;
     if (!caller(access, context, refusal)) {
@@ -2841,6 +2852,7 @@ void register_admin_routes(Router& router, const Services& services, const Admin
     router.add("GET", "", "/admin/v1/catalog/presets", kAdminPresetCatalogRoute, bind(list_presets));
     router.add("GET", "", "/admin/v1/catalog/backstories", "admin.catalog_backstories", bind(list_backstories));
     router.add("GET", "", "/admin/v1/catalog/quest-support", "admin.catalog_quest_support", bind(list_quest_support));
+    router.add("GET", "", "/admin/v1/characters/{character}/lore", "admin.character_lore", bind(get_character_lore));
     router.add("GET", "", "/admin/v1/catalog/encounters", "admin.catalog_encounters", bind(list_encounters));
     router.add("GET", "", "/admin/v1/tuning", "admin.tuning_get", bind(get_tuning));
     router.add("POST", "", "/admin/v1/tuning", "admin.tuning_set", bind(set_tuning));

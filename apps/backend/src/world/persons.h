@@ -189,6 +189,8 @@ public:
 
     /** @return True when the person of a binding is there for the character now (its presence rule with the bits of the character). */
     [[nodiscard]] bool present(const Entity& character, const gamedata::PersonBinding& person) const;
+    /** Phase 12 (stage 12A): @return True when the slot of 1625_Ghazi_p6 stands in for 1625_Ghazi_p4 for the character now. */
+    [[nodiscard]] bool speaks_as_p4(const Entity& character, const gamedata::PersonBinding& person) const;
     /** @return The selection of a person for a character now (its state and its offer). No data: no state. */
     [[nodiscard]] PersonSelection select(const Entity& character, const gamedata::PersonBinding& person);
     /**
@@ -253,6 +255,8 @@ private:
     [[nodiscard]] static Revision selection_revision(const Entity& character);
     /** @param topic True: the predicate of a topic (no faction cooldown, no objective rule; Any needs a faction). */
     [[nodiscard]] bool passes(const Entity& character, const gamedata::ConversationRequirements& requirements, bool topic) const;
+    /** The presence rule of the binding itself (present() adds the stand-in of stage 12A). */
+    [[nodiscard]] bool own_present(const Entity& character, const gamedata::PersonBinding& person) const;
     /** @return The person binding of the object of a conversation, or null (the data changed: no such object). */
     [[nodiscard]] const gamedata::PersonBinding* binding_of(const PersonConversation& conversation) const;
     /** Ends the conversation of a character (its value); `cause` for the log. */

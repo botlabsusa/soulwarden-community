@@ -143,7 +143,15 @@ std::optional<std::uint32_t> Rewards::numeric(const std::string& tag, const Loot
 }
 
 bool Rewards::has_tag(const std::string& tag, const LootContext& context) const {
-    return std::any_of(context.tags.begin(), context.tags.end(), [&](const std::string& own) { return same_text(own, tag); });
+    if (std::any_of(context.tags.begin(), context.tags.end(), [&](const std::string& own) { return same_text(own, tag); })) {
+        return true;
+    }
+    // Phase 11A: the phase tags of a loot bucket (DayNightFishBait, DayNightFishRareBait: "Day", "Dusk", "Night", "Dawn") fit the
+    // phase of the world clock now (world/world_time.h: day_phase_text gives the same texts in lower case).
+    if (same_text(tag, "day") || same_text(tag, "dusk") || same_text(tag, "night") || same_text(tag, "dawn")) {
+        return same_text(tag, day_phase_text(m_world.world_time().phase()));
+    }
+    return false;
 }
 
 std::vector<LootDrop> Rewards::roll(const gamedata::LootVitals& vitals, const LootContext& context, bool forced, float creditLoot) {
@@ -336,18 +344,33 @@ void Rewards::roll_bucket(std::uint32_t index, const LootContext& context, const
     for (const gamedata::BucketCandidate& candidate : bucket.candidates) {
         bool all = true;
         bool any = false;
+        // Phase 11A: with MatchOne, a numeric tag (a level range such as MinContLevel) is a required gate, not an alternative to the
+        // other tags: DayNightFishRareBait (the only bucket of the data with MatchOne and both kinds of tags) keeps its Day/Night split
+        // when the content level is 5 or more. A candidate with tags of one kind keeps the rule of before.
+        bool numericAll = true;
+        bool textAny = false;
+        bool hasNumeric = false;
+        bool hasText = false;
         for (const gamedata::LootTag& tag : candidate.tags) {
             bool fits = false;
             if (tag.numeric) {
                 const std::optional<std::uint32_t> value = numeric(tag.name, context);
                 fits = value && *value >= tag.low && *value <= tag.high;
+                hasNumeric = true;
+                numericAll = numericAll && fits;
             } else {
                 fits = has_tag(tag.name, context);
+                hasText = true;
+                textAny = textAny || fits;
             }
             all = all && fits;
             any = any || fits;
         }
-        if (!candidate.tags.empty() && !(candidate.matchOne ? any : all)) {
+        bool passes = candidate.matchOne ? any : all;
+        if (candidate.matchOne && hasNumeric && hasText) {
+            passes = numericAll && textAny;
+        }
+        if (!candidate.tags.empty() && !passes) {
             continue;
         }
         if (candidate.odds < 1.0F && !(m_world.random_unit() < candidate.odds)) {

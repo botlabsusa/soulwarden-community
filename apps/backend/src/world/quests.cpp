@@ -1,5 +1,7 @@
 #include "world/quests.h"
 
+#include "world/poi_fallback.h"
+
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -737,9 +739,22 @@ struct Quests::Plan {
         if (pois == nullptr || entity.positionEstimated || entity.space != kMainSpace) {
             return false;
         }
-        return pois->inside(task.poiTags, task.territory, entity.position.x, entity.position.y);
+        if (!task.poiTags.empty() && pois->inside(task.poiTags, task.territory, entity.position.x, entity.position.y)) {
+            return true;
+        }
+        // Phase 12 (stage 12B + B3): the CE POI fallback (a 55 m sphere around a real quest pin or fit point) for a task whose POITag has
+        // no shape, and for the two blank go-to tasks of the main story. An authentic shape takes precedence (world/poi_fallback.h).
+        return ce_poi_fallback_inside(data, pois, task, entity.position.x, entity.position.y);
     }
     /** @return False when the task has the location rule and the character is not in its place (0x825DAD0, 0x825E860). */
+    /** @return True when the character is in an authentic point of interest of the tags of the task (no CE fallback). */
+    bool pois_inside(const QuestTask& task) const {
+        const gamedata::PoiData* pois = owner.pois();
+        if (pois == nullptr || entity.positionEstimated || entity.space != kMainSpace) {
+            return false;
+        }
+        return pois->inside(task.poiTags, task.territory, entity.position.x, entity.position.y);
+    }
     bool location_ok(const QuestTask& task) const {
         return !task.enforceLocation || task.poiTags.empty() || in_place(task);
     }
@@ -799,7 +814,7 @@ struct Quests::Plan {
             // Outside each point of interest of the tags, also at the activation (0x825EBF0). No data, or no shape of a tag of the task:
             // no knowledge of the place (code review of stage 1.8c, finding QR8C-R7: an unknown shape is not an exit).
             return owner.pois() != nullptr && owner.pois()->knows(task.poiTags) && !entity.positionEstimated && entity.space == kMainSpace
-                           && !in_place(task)
+                           && !pois_inside(task)
                        ? node.target
                                                                                                                                  : 0U;
         }
@@ -3026,7 +3041,8 @@ std::vector<std::tuple<std::uint64_t, std::uint8_t, std::uint32_t>> Quests::matc
             if (task.enforceLocation && !task.poiTags.empty()) {
                 const gamedata::PoiData* data = pois();
                 if (data == nullptr || entity.positionEstimated || entity.space != kMainSpace
-                    || !data->inside(task.poiTags, task.territory, entity.position.x, entity.position.y)) {
+                    || (!data->inside(task.poiTags, task.territory, entity.position.x, entity.position.y)
+                        && !ce_poi_fallback_inside(*m_data, data, task, entity.position.x, entity.position.y))) {
                     continue; // EnforceLocationRequirement (0x825DAD0): only in the place of the task.
                 }
             }
@@ -3200,7 +3216,8 @@ std::vector<QuestDrop> Quests::plan_chest_drops(Entity& entity, const state::Wor
         const QuestTask& task = m_data->task(objective->nodes[entry.index].task);
         // The place of the chest: a task with a POITag takes only the chests in a point of interest of its tags (and of its TerritoryID);
         // a task with no POITag takes each chest (docs/systems/quests.md, the quest chest drops).
-        if (!task.poiTags.empty() && (pois() == nullptr || !pois()->inside(task.poiTags, task.territory, chest.x, chest.y))) {
+        if (!task.poiTags.empty() && (pois() == nullptr || (!pois()->inside(task.poiTags, task.territory, chest.x, chest.y)
+                                                           && !ce_poi_fallback_inside(*m_data, pois(), task, chest.x, chest.y)))) {
             continue;
         }
         if (std::optional<QuestDrop> drop = roll_drop(entity, entry.instance, entry.index, task.chestChance, true)) {
@@ -3229,7 +3246,8 @@ std::optional<QuestDrop> Quests::roll_drop(Entity& entity, std::uint64_t instanc
     }
     if (task.enforceLocation && !task.poiTags.empty()
         && (pois() == nullptr || entity.positionEstimated || entity.space != kMainSpace
-            || !pois()->inside(task.poiTags, task.territory, entity.position.x, entity.position.y))) {
+            || (!pois()->inside(task.poiTags, task.territory, entity.position.x, entity.position.y)
+                && !ce_poi_fallback_inside(*m_data, pois(), task, entity.position.x, entity.position.y)))) {
         return std::nullopt;
     }
     // The roll: the chance in percent; GuranteedDropAttempts: the drop after that many misses is sure (0x825F630). Stage QG5a: the chest

@@ -1,5 +1,7 @@
 #include "world/quest_support.h"
 
+#include "world/poi_fallback.h"
+
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -767,6 +769,12 @@ void QuestSupport::build() {
         for (const gamedata::InteractionObject& object : interactions->objects()) {
             if (object.person) {
                 index.persons[lower_text(object.person->npc)].push_back(&object);
+                // Phase 12 (stage 12A): 1625_Ghazi_p4 has no slot of its own (its client id is the slot of 1625_Ghazi_p6 at the cave of
+                // Brimstone Sands, personsApart idTaken). The slot of p6 stands in for p4 while SwapActive_1625_Ghazi_p4_On is set
+                // (Persons::present, Persons::speaks_as_p4).
+                if (lower_text(object.person->npc) == "1625_ghazi_p6" && object.person->unresolved.empty()) {
+                    index.persons["1625_ghazi_p4"].push_back(&object);
+                }
             }
             for (const gamedata::InteractionBound& bound : object.bounds) {
                 if (!bound.tag.empty()) {
@@ -1726,12 +1734,19 @@ QuestSupport::Row QuestSupport::evaluate(std::uint32_t at, const BoardMission* m
                 tags += (tags.empty() ? "" : ",") + tag;
             }
             // Stage QG3: a task with no tag, an empty task of a template, and a tag with no shape (with the cause of the data) stay apart.
-            if (task.poiTags.empty()) {
+            if (task.poiTags.empty() && ce_poi_fallback(data, options.poiData, task)) {
+                // Phase 12 (stage B3): a blank POITag go-to task of 99C_MSQ_03_AncientBridge or 99E_MSQ_10_ToCaerDun with a real pin next
+                // to it: the CE POI fallback of the runtime (world/poi_fallback.h).
+                fact.supplier = "the CE POI fallback (55 m around the real pin of the adjacent task) of the blank POITag";
+            } else if (task.poiTags.empty()) {
                 block(row.kind == "missionTemplate" || row.kind == "communityGoal"
                           ? "the task has no POITag: the mission instance of a template gives the place (the mission boards and the community "
                             "goals: roadmap 4.5, 5.4)"
                           : (task.pin ? "the task has no POITag: a pin task (OverrideLocation) with no place of the data (it never completes)"
                                       : "the task has no POITag: a blank cell of the data, no place (it never completes)"));
+            } else if (ce_poi_fallback(data, options.poiData, task)) {
+                // Phase 12 (stage 12B + B3): the CE POI fallback of the runtime (world/poi_fallback.h): a CE approximation, not QG3 geometry.
+                fact.supplier = "the CE POI fallback (55 m around a real quest pin or fit point) of " + (tags.empty() ? std::string("the blank POITag") : tags);
             } else if (options.poiData == nullptr || !options.poiData->knows(task.poiTags)) {
                 block("no point of interest shape of the tags " + tags + " in the POI data" + poi_causes(options.poiData, task.poiTags));
             } else {
@@ -2089,9 +2104,11 @@ QuestSupport::Row QuestSupport::evaluate(std::uint32_t at, const BoardMission* m
         // any tag of the task in the POI data the task never progresses (brightwood8 of 02A_Side06_01_Bears is a tag with no shape). A place
         // task has its own check above.
         if (fact.supported && task.enforceLocation && !task.poiTags.empty() && enforces_location(task.type)) {
-            const bool shaped = options.poiData != nullptr && options.poiData->loaded()
-                                && std::any_of(task.poiTags.begin(), task.poiTags.end(),
-                                               [&](const std::string& tag) { return options.poiData->knows(std::vector<std::string>{tag}); });
+            // Phase 12 (stage 12B): or the CE POI fallback of the runtime (world/poi_fallback.h).
+            const bool shaped = (options.poiData != nullptr && options.poiData->loaded()
+                                 && std::any_of(task.poiTags.begin(), task.poiTags.end(),
+                                                [&](const std::string& tag) { return options.poiData->knows(std::vector<std::string>{tag}); }))
+                                || ce_poi_fallback(data, options.poiData, task).has_value();
             if (!shaped) {
                 std::string tags;
                 for (const std::string& tag : task.poiTags) {

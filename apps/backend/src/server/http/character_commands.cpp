@@ -1,4 +1,5 @@
 #include "server/http/character_commands.h"
+#include "gamedata/interaction_data.h"
 
 #include <array>
 #include <vector>
@@ -14,6 +15,7 @@
 #include "server/http/router.h"
 #include "state/store.h"
 #include "world/world.h"
+#include "world/interactions.h"
 #include "world/behavior.h"
 #include "world/creatures.h"
 #include "world/projectiles.h"
@@ -343,6 +345,48 @@ service::HttpResponse titles_reply(world::World& target, const std::string& char
     const json body{{"character", character},
                     {"unlocked", unlocked_titles(target, character)},
                     {"equipped", target.store().equipped_title(character)}};
+    service::HttpResponse reply;
+    reply.status = 200;
+    reply.body = body.dump();
+    return reply;
+}
+
+service::HttpResponse lore_reply(world::World& target, const std::string& character) {
+    if (!target.store().find_character(character)) {
+        return message(404, "no character " + character);
+    }
+    // Phase 11C: each lore page names its achievement (InteractionBound::lore, an index into the achievements of the interaction data).
+    std::vector<std::string> loreIds;
+    std::size_t pages = 0;
+    if (const gamedata::InteractionData* data = target.interactions().data(); data != nullptr) {
+        for (const gamedata::InteractionObject& object : data->objects()) {
+            if (object.kind != gamedata::InteractionKind::lorePage) {
+                continue;
+            }
+            ++pages;
+            for (const gamedata::InteractionBound& bound : object.bounds) {
+                if (bound.lore < 0 || static_cast<std::size_t>(bound.lore) >= data->achievements().size()) {
+                    continue;
+                }
+                const std::string& id = data->achievements()[static_cast<std::size_t>(bound.lore)].id;
+                if (std::find(loreIds.begin(), loreIds.end(), id) == loreIds.end()) {
+                    loreIds.push_back(id);
+                }
+            }
+        }
+    }
+    const std::vector<std::string> have = target.store().list_achievements(character);
+    json unlocked = json::array();
+    for (const std::string& id : loreIds) {
+        if (std::find(have.begin(), have.end(), id) != have.end()) {
+            unlocked.push_back(id);
+        }
+    }
+    const json body{{"character", character},
+                    {"readCount", unlocked.size()},
+                    {"totalLoreAchievements", loreIds.size()},
+                    {"totalLorePages", pages},
+                    {"unlocked", unlocked}};
     service::HttpResponse reply;
     reply.status = 200;
     reply.body = body.dump();
