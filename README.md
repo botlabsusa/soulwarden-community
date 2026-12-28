@@ -13,7 +13,7 @@ This is an independent community project with no affiliation with Amazon Games. 
 
 ---
 
-## What's Included (Through Phase 13 · Schema v34)
+## What's Included (Through Phase 16 · Schema v34)
 
 ### Combat, Builds & Progression
 - **Caps & Core Progression:** Level 70, Gear Score 800, Trade Skill 250, Rested XP, and Trade Skill Aptitude rollover across all 17 eligible skills (1/3, 2/3, 3/3 reward crates + Emerald Gypsum daily cap).
@@ -38,8 +38,13 @@ This is an independent community project with no affiliation with Amazon Games. 
 - **MSQ Push (Phase 12):** `1625_Ghazi_p4` offers and hands in `1625_0202_pastprologue` and `1624_0301_wateringtheseed` on the real Brimstone cave slot of `1625_Ghazi_p6`. The **Community-Edition POI fallback** is a CE approximation for quest tasks whose POI has no shape in `poi-data.json` (and for the two blank-`POITag` main story tasks): arrival counts within 55 m of a real quest pin (`OverrideLocation`) or a verified fit point of the game data. Authentic `poi-data.json` shapes always take precedence, and the fallback applies only when no tag of the task has a shape. Schema stays v34.
 - **Quest Completion (Phase 13):** The fishing quest tasks run from the fishing actions: equip, cast, hook, and reel, and catches of any fish, of a named fish, and by weight or length (`TargetThreshold`), covering the task types 69–72 and 75–78 (+6 quests). The corruption trail proximity placements `17_IQ_CorruptionTrail_01..12` give the game event of their own variant, so the trail tasks of `Quest_28002` are supported (+1 MSQ). End-to-end quest chain tests (`P13C1`–`P13C3`) cover the fishing questline (accept, catches, hand-in and reward), the Ghazi `p4` chain at the slot of `p6` (offer, scroll, hand-in, next offer), and the CE POI fallback of `12A_MSQ_13_StormBeach`. Schema stays v34.
 
+### Quests, Mount Races & Dynamic Town Boards (Phases 14–16)
+- **Quest Catalog Coverage:** **1,751 / 2,147** quests completable (**0** stranded supported quests via the Automatic Blocked-Step Chain Bridge, **292** single-character `primaryCompletable`).
+- **Story & Progression:** **230 / 255** MSQ (**325 / 358** `MainStoryQuest` rows), **46 / 46** non-excluded Faction Story quests (including Rank-5 finales with solo CE stand-ins), **14 / 14** Mount Unlock quests, and **21 / 22** Skill Progression quests.
+- **Faction Missions, Mount Races & Town Boards:** Custom PvE Open-World Faction Mission board contract with `M_ReturnToGiver` turn-in, weapon-filter missions, shared PvE kill-category & chest quest-drop binding, **26 / 30** Mount Races (`taskquickcourse`), and **11 / 12** Dynamic Town Board / Community Goal templates.
+
 ### Launchers
-- **Windows Admin Launcher (`SoulwardenLauncher.exe`):** Maximized 4K-DPI WPF control panel for Solo Tuning, scaling presets, Phase 5 & 6 systems, Phase 9 Endgame Gear & Respec, Daily Soul Trial status, backups, and Guest Accounts.
+- **Windows Admin Launcher (`SoulwardenLauncher.exe`):** Maximized 4K-DPI WPF control panel for Solo Tuning, scaling presets, Phase 5 & 6 systems, Phase 9 Endgame Gear & Respec, Phase 11–13 controls (Lore progress, live Quest Support counts, and Day/Night World Clock), Daily Soul Trial status, backups, and Guest Accounts.
 - **Windows Guest Launcher (`SoulwardenGuestLauncher.exe`):** Sleek **"Soulwarden Community Edition"** maximized launcher with zero admin controls, Guest Sign In, and SHA-256 auto-patching.
 - **Linux Steam-Free Guest Launcher (`tools/linux-launcher/`):** Maximized Tk/GTK **"Soulwarden Community Edition"** GUI launching directly through GE-Proton 11 + `umu-launcher` with no Steam client required.
 
@@ -55,7 +60,7 @@ Requirements: Linux x86_64, `clang++` (C++20), `cmake` 3.25+, `ninja`, `python3`
 # Build the backend binary (outputs apps/backend/dist/soulwarden-backend)
 ./tools/build-soulwarden-backend.sh
 
-# Run the backend test suite (1,371 cases, in-memory SQLite)
+# Run the backend test suite (1,398 cases, in-memory SQLite)
 ./tools/test-soulwarden-backend.sh
 ```
 

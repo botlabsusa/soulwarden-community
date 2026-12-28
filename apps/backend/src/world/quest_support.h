@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -69,6 +70,13 @@ public:
 
     /** @return The manifest (members "format", "counts", "profiles", "objectives", "missions"). No quest data: a document with no rows. */
     [[nodiscard]] nlohmann::json manifest(const std::vector<SupportProfile>& profiles);
+
+    /**
+     * Phase 16: computes the automatic blocked-step chain bridge (lower-case achievement id produced ONLY by unsupported objectives
+     * -> deduplicated RequiredAchievementId expressions of those blocked producing objectives). Fast: evaluates row support only
+     * (skips profile history simulation).
+     */
+    [[nodiscard]] std::unordered_map<std::string, std::vector<std::string>> blocked_achievement_bridge();
 
 private:
     struct Index;

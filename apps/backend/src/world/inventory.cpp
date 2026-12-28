@@ -2034,7 +2034,11 @@ bool Inventory::salvageable_gear(std::string_view itemId) const {
         return false;
     }
     const std::string type = lower_ascii_copy(definition->type);
-    return type == "weapon" || type == "armor";
+    if (type == "weapon" || type == "armor") {
+        return true;
+    }
+    // Phase 14B: caught fish/snails/clams (Resource+RawFood+Fish) are salvageable for fishing quests (TaskSalvageItem).
+    return type == "resource" && lower_ascii_copy(definition->itemClass).find("fish") != std::string::npos;
 }
 
 SalvageResult Inventory::salvage(const std::string& characterId, std::uint32_t bagSlot, std::uint32_t quantity,
@@ -2122,6 +2126,9 @@ SalvageResult Inventory::salvage(const std::string& characterId, std::uint32_t b
         m_world.touch(entity->id, ComponentKey::currency);
     }
     (void)finish(plan, "the salvage of gear");
+    if (Entity* ch = m_world.find_character(characterId); ch != nullptr && result.salvaged > 0) {
+        m_world.quests().item_salvaged(*ch, result.itemId, result.salvaged);
+    }
     result.coin = coinAfter - coinBefore;
     result.repairParts = partsAfter - partsBefore;
     result.coinAfter = coinAfter;

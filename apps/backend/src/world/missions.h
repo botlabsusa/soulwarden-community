@@ -232,6 +232,15 @@ public:
      * no active instance of the mission; a mission that the backend can run. Then the instance; the offer stays with available 0 (0x495A166).
      */
     [[nodiscard]] MissionResult select(Entity& character, std::uint8_t index);
+    /** Stage 14C: accept a custom PvE open-world faction mission (FM_*_objective) at the open faction board. */
+    [[nodiscard]] MissionResult accept_faction_custom(Entity& character, std::uint32_t mission);
+    /** Stage 14C: @return The custom PvE open-world faction mission CRCs available to a character at a territory/faction board. */
+    [[nodiscard]] std::vector<std::uint32_t> custom_faction_missions(const Entity& character, std::uint16_t territory,
+                                                                     std::uint8_t faction) const;
+    /** Phase 15: @return Dynamic Town Board / Community Goal mission CRCs available at a territory's Town Board. */
+    [[nodiscard]] std::vector<std::uint32_t> dynamic_town_missions(const Entity& character, std::uint16_t territory) const;
+    /** Phase 15: accept a dynamic Town Board / Community Goal mission at the open Town Board. */
+    [[nodiscard]] MissionResult accept_town_dynamic(Entity& character, std::uint32_t mission);
     /**
      * Stage QG6b: @return The faction offers of a character at a faction board of a territory and a faction in an offer window (the rule of
      * the project: docs/systems/mission-boards.md; the original generator is not in the client). No change.

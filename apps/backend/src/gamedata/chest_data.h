@@ -67,6 +67,8 @@ struct ChestDefinition {
     ChestKind kind{ChestKind::other};
     /** The loot tags of its territories (LootTags of the territory tables: "Everfall"). */
     std::vector<std::string> tags;
+    /** Phase 14D-1: the numeric territory and POI IDs of the chest from region metadata (e.g. [4, 9045, 40303]). */
+    std::vector<std::uint32_t> territories;
     /** The largest creature level of its territories (AIVariantLevelOverride). No value: none. */
     std::optional<std::uint32_t> contentLevel;
     /** False: unavailable (a gate that the backend has no predicate for), with its reason. */
@@ -129,6 +131,11 @@ public:
     [[nodiscard]] std::size_t ordinary() const {
         return m_ordinary;
     }
+    /** Phase 14D-1: @return Indices of ordinary chests tagged with a numeric territory/POI ID in region metadata, or null. */
+    [[nodiscard]] const std::vector<std::uint32_t>* in_territory(std::uint32_t id) const {
+        const auto found = m_byTerritory.find(id);
+        return found != m_byTerritory.end() ? &found->second : nullptr;
+    }
 
     /**
      * Calls `visit(std::uint32_t index)` for each chest whose place is `range` or less from `center` (horizontal). It looks only at
@@ -152,6 +159,7 @@ private:
     std::vector<ChestDefinition> m_chests;
     std::unordered_map<std::string, std::uint32_t> m_byKey;
     std::unordered_map<std::int64_t, std::vector<std::uint32_t>> m_cells;
+    std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> m_byTerritory;
     std::size_t m_ordinary{0};
     std::string m_error;
 };

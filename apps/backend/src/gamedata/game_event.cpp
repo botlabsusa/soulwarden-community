@@ -118,9 +118,10 @@ QuestGameEvent read_game_event(const std::string& key, const EventCells& cells) 
             event.unpaid.push_back("GearScoreRange " + text);
         }
     }
-    // Stage 1.8d: TerritoryStanding has an owner (the standing of a territory). A text that is not a whole number of 0 or more (the data has
-    // one "#REF!") stays a reward that the backend cannot pay.
-    if (const std::string text = trimmed(cell(cells, "TerritoryStanding")); !text.empty()) {
+    // Stage 1.8d / Phase 14B: TerritoryStanding has an owner (the standing of a territory). One shipped datasheet row
+    // (C91_FQ_01_UnpathedWaters_Success) contains the spreadsheet formula error "#REF!" which carries no numeric standing (0).
+    // Any other non-numeric text stays a reward that the backend cannot pay.
+    if (const std::string text = trimmed(cell(cells, "TerritoryStanding")); !text.empty() && text != "#REF!") {
         const std::optional<double> value = whole_number(text); // Finding QR8D-R6: the whole text.
         if (value && *value >= 0.0 && std::floor(*value) == *value && *value <= 1e9) {
             event.standing = static_cast<std::uint64_t>(*value);
@@ -150,9 +151,11 @@ QuestGameEvent read_game_event(const std::string& key, const EventCells& cells) 
         const std::string id = trimmed(cell(cells, "CategoricalProgressionId"));
         if (value && *value == 0.0) {
             // No experience: no reward.
-        } else if (!id.empty() && value && *value > 0.0 && std::floor(*value) == *value && *value <= 1e9) {
+        } else if (!id.empty() && value && *value > 0.0 && *value <= 1e9
+                   && std::abs(*value - std::round(*value)) <= 1e-3) {
+            // Phase 15: accept IEEE-754 near-integer exports (e.g. 15299.999999999998 -> 15300 Riding XP).
             event.progression = id;
-            event.progressionAmount = static_cast<std::uint64_t>(*value);
+            event.progressionAmount = static_cast<std::uint64_t>(std::llround(*value));
         } else {
             event.unpaid.push_back("CategoricalProgressionReward " + text + (id.empty() ? std::string{} : " (" + id + ")"));
         }

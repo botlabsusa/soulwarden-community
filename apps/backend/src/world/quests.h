@@ -394,9 +394,13 @@ enum class QuestEventKind : std::uint8_t {
     state,
     /** Phase 9E: the character used a consumable item (TaskUseItems): `keys` has the item id. */
     itemUse,
+    /** Phase 14B: the character salvaged an item (TaskSalvageItem): keys has the item id. */
+    itemSalvage,
     /** Phase 13A: a fishing action: `keys` has the action ("equip", "cast", "hook", "reel", "catch"); a catch adds the fish id, and
      * `fishWeightLbs` and `fishLengthIn` are the size of the catch. */
     fishing,
+    /** Phase 15: a mounted race / quick-course completion (keys has the course id, e.g. "bs_rally_1"). */
+    quickCourse,
 };
 
 /** One event of a different system for one character (stage 1.8c; research quest-progress.md 8: the values that a task needs). */
@@ -411,6 +415,7 @@ struct QuestEvent {
     /** Phase 13A: the weight (lbs) and the length (inches) of a fishing catch. */
     float fishWeightLbs{0.0F};
     float fishLengthIn{0.0F};
+    bool inHotspot{false};
     /** The item of the kill (KillEnemyWeaponID; empty: not known). */
     std::string weapon;
     /** The result id of the source (a kill: the creature and its death; 0: none): an event with a result id counts one time. */
@@ -536,6 +541,15 @@ public:
      */
     [[nodiscard]] bool conditional(const Entity& entity, const std::string& text) const;
     /**
+     * Phase 16: automatic blocked-step chain bridge (lower-case blocked-only achievement id -> RequiredAchievementId expressions
+     * of its blocked producing quests). Positive polarity bridges through to the nearest supported predecessor; negative polarity
+     * (!A) is never bridged.
+     */
+    void set_blocked_achievement_bridge(std::unordered_map<std::string, std::vector<std::string>> bridge);
+    [[nodiscard]] const std::unordered_map<std::string, std::vector<std::string>>& blocked_achievement_bridge() const {
+        return m_blockedBridge;
+    }
+    /**
      * Stage 2.5c: @return The state of the task `task` (TaskID, any case) of an active instance of `objective` (ObjectiveID, any case; empty:
      * any) of a character, or no value (no such instance or task, or no quest data). An empty `task`: the Active state when the character
      * has an active instance of the objective.
@@ -615,7 +629,7 @@ public:
      * other drops (PauseAndClearLootOnTaskComplete, AwardOnlyOnce, GuranteedDropAttempts, EnforceLocationRequirement). No change: the chest
      * system gives the items in its own transaction with the claim of the chest (write_drops in its batch, drops_done after the commit).
      */
-    [[nodiscard]] std::vector<QuestDrop> plan_chest_drops(Entity& entity, const state::WorldPosition& chest);
+    [[nodiscard]] std::vector<QuestDrop> plan_chest_drops(Entity& entity, const state::WorldPosition& chest, const std::vector<std::uint32_t>* chestTerritories = nullptr);
     /** Writes the award rows of the counted drops (in the batch of the caller). */
     [[nodiscard]] bool write_drops(const Entity& entity, const std::vector<QuestDrop>& drops);
     /** The drops are in the database: the award counts of the entity, the counters of the guaranteed drops, the log. */
@@ -655,12 +669,16 @@ public:
     [[nodiscard]] bool recipe_quest_active(const Entity& entity, std::string_view recipe, std::string_view output) const;
     /** Phase 9E: the character used one consumable item: its TaskUseItems tasks of that item progress. */
     void item_used(Entity& entity, const std::string& itemId);
+    /** Phase 14B: the character salvaged an item (Inventory::salvage): counts for active TaskSalvageItem tasks. */
+    void item_salvaged(Entity& entity, const std::string& itemId, std::uint32_t quantity = 1);
+    /** Phase 15: a mounted character completed a mount race / quick course (TaskQuickCourse). */
+    void quick_course_completed(Entity& entity, const std::string& courseId);
     /**
-     * Phase 13A: a fishing action of the character ("equip" the fishing stance, "cast", "hook", "reel", "catch"): its active fishing
-     * tasks progress. A catch names the fish and its weight (lbs) and length (inches).
+     * Phase 13A / 14B: a fishing action of the character ("equip", "cast", "hook", "reel", "catch"): its active fishing
+     * tasks progress. A catch names the fish, its weight (lbs), length (inches), and whether it came from a hotspot.
      */
     void fishing_action(Entity& entity, std::string_view action, const std::string& fishId = {}, float weightLbs = 0.0F,
-                        float lengthIn = 0.0F);
+                        float lengthIn = 0.0F, bool inHotspot = false);
     /** The items (bag or paperdoll) of a character changed (World::touch): its possession and equip tasks look again at the next tick. */
     void items_touched(const Entity& entity);
     /**
@@ -963,6 +981,8 @@ private:
     /** The result ids of the last events (a ring of kResultWindow ids): a repeated delivery counts one time, with a bound store. */
     std::unordered_set<std::uint64_t> m_results;
     std::deque<std::uint64_t> m_resultOrder;
+    /** Phase 16: automatic blocked-step chain bridge (lower-case achievement id -> bridged prerequisite expressions). */
+    std::unordered_map<std::string, std::vector<std::string>> m_blockedBridge;
 };
 
 } // namespace soulwarden::backend::world

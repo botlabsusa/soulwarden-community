@@ -8,13 +8,17 @@
 #include <cmath>
 #include <functional>
 #include <iterator>
+#include <tuple>
 
 #include "core/logging/log.h"
-#include "gamedata/mission_data.h"
+#include "gamedata/combat_tables.h"
 #include "gamedata/crafting_data.h"
+#include "gamedata/interaction_data.h"
 #include "gamedata/item_catalog.h"
+#include "gamedata/mission_data.h"
 #include "gamedata/progression_tables.h"
 #include "world/inventory.h"
+#include "world/mounts.h"
 #include "world/skills.h"
 #include "world/world.h"
 
@@ -126,7 +130,8 @@ bool is_counter(std::uint8_t type) {
            || type == task_type::kCraftRecipe || type == task_type::kCraftMultipleRecipes || type == task_type::kRefineRecipe
            || type == task_type::kOpenUiScreen || type == task_type::kInteract || type == task_type::kCutsceneComplete
            || type == task_type::kCinematicStart || type == task_type::kCinematicComplete || type == task_type::kConversationTopic
-           || type == task_type::kConversationState || type == task_type::kUseItems || gamedata::is_fishing(type);
+           || type == task_type::kConversationState || type == task_type::kUseItems || type == task_type::kSalvageItem
+           || type == task_type::kQuickCourse || gamedata::is_fishing(type);
 }
 
 /** Stage 1.8c: the tasks of a place; stage 1.8b: TaskTriggerArea (a volume of the trigger data and the accepted position). */
@@ -345,28 +350,28 @@ std::optional<bool> evaluate_conditional(const std::string& text, IdValue&& valu
             }
             return false;
         }
-        bool any() {
-            bool result = all();
+        bool any(bool negated) {
+            bool result = all(negated);
             while (take("||")) {
-                const bool right = all();
+                const bool right = all(negated);
                 result = result || right;
             }
             return result;
         }
-        bool all() {
-            bool result = unary();
+        bool all(bool negated) {
+            bool result = unary(negated);
             while (take("&&")) {
-                const bool right = unary();
+                const bool right = unary(negated);
                 result = result && right;
             }
             return result;
         }
-        bool unary() {
+        bool unary(bool negated) {
             if (take("!")) {
-                return !unary();
+                return !unary(!negated);
             }
             if (take("(")) {
-                const bool result = any();
+                const bool result = any(negated);
                 if (!take(")")) {
                     error = true;
                 }
@@ -382,7 +387,13 @@ std::optional<bool> evaluate_conditional(const std::string& text, IdValue&& valu
                 error = true; // A missing operand.
                 return false;
             }
-            const std::optional<bool> one = value(text.substr(start, position - start));
+            const std::string token = text.substr(start, position - start);
+            std::optional<bool> one;
+            if constexpr (std::is_invocable_v<IdValue&, const std::string&, bool>) {
+                one = value(token, negated);
+            } else {
+                one = value(token);
+            }
             if (!one) {
                 error = true;
                 return false;
@@ -391,7 +402,7 @@ std::optional<bool> evaluate_conditional(const std::string& text, IdValue&& valu
         }
     };
     Reader reader{text, 0, value};
-    const bool result = reader.any();
+    const bool result = reader.any(false);
     reader.blank();
     if (reader.error || reader.position != text.size()) {
         return std::nullopt;
@@ -403,14 +414,25 @@ std::optional<bool> evaluate_conditional(const std::string& text, IdValue&& valu
  * Stage QG2a: @return The ids of an achievement conditional, and of the non-persisted achievements that it names (their conditionals, to
  * the depth of the reader). The reader of evaluate_conditional visits each operand.
  */
-void conditional_ids(const gamedata::QuestData& data, const std::string& text, int depth, std::set<std::string>& ids) {
-    if (text.empty() || depth > kNpaDepth) {
+void conditional_ids(const gamedata::QuestData& data, const std::string& text, int depth, std::set<std::string>& ids,
+                     const std::unordered_map<std::string, std::vector<std::string>>* bridge = nullptr) {
+    if (text.empty() || depth > 16) {
         return;
     }
-    (void)evaluate_conditional(text, [&](const std::string& id) -> std::optional<bool> {
-        if (ids.insert(lower_text(id)).second) {
+    (void)evaluate_conditional(text, [&](const std::string& id, bool negated) -> std::optional<bool> {
+        const std::string key = lower_text(id);
+        if (ids.insert(key).second) {
+            if (!negated && bridge != nullptr) {
+                if (const auto it = bridge->find(key); it != bridge->end()) {
+                    for (const std::string& expr : it->second) {
+                        if (!expr.empty()) {
+                            conditional_ids(data, expr, depth + 1, ids, bridge);
+                        }
+                    }
+                }
+            }
             if (const gamedata::QuestNpa* npa = data.npa(id); npa != nullptr && !npa->conditional.empty()) {
-                conditional_ids(data, npa->conditional, depth + 1, ids);
+                conditional_ids(data, npa->conditional, depth + 1, ids, bridge);
             }
         }
         return false;
@@ -744,7 +766,7 @@ struct Quests::Plan {
         }
         // Phase 12 (stage 12B + B3): the CE POI fallback (a 55 m sphere around a real quest pin or fit point) for a task whose POITag has
         // no shape, and for the two blank go-to tasks of the main story. An authentic shape takes precedence (world/poi_fallback.h).
-        return ce_poi_fallback_inside(data, pois, task, entity.position.x, entity.position.y);
+        return ce_poi_fallback_inside(data, pois, task, entity.position.x, entity.position.y, owner.m_world.options().chestData);
     }
     /** @return False when the task has the location rule and the character is not in its place (0x825DAD0, 0x825E860). */
     /** @return True when the character is in an authentic point of interest of the tags of the task (no CE fallback). */
@@ -849,6 +871,21 @@ struct Quests::Plan {
             const std::uint8_t wanted = objective != nullptr ? owner.m_world.factions().recruitment_faction(objective->achievement) : 0;
             const std::uint8_t have = entity.faction.faction;
             return have != 0 && (wanted == 0 || wanted == have) ? node.target : 0U;
+        }
+        if (task.type == task_type::kHouseScore) {
+            // Phase 14B: TaskHouseScore (1225_0201_majorpurchase): satisfied when the character owns a house whose score (1 for ownership
+            // plus placed housing items) reaches the task target.
+            std::uint32_t best = 0;
+            for (const state::HouseRow& house : entity.houses) {
+                std::uint32_t score = 1;
+                for (const state::HouseItemRow& placed : entity.houseItems) {
+                    if (placed.houseId == house.houseId) {
+                        ++score;
+                    }
+                }
+                best = std::max(best, score);
+            }
+            return std::min(best, node.target);
         }
         if (task.type == task_type::kTriggerArea) {
             // Stage 1.8b: the accepted position of the character in a volume of the tag of the task (the client sends no message for these
@@ -1440,9 +1477,303 @@ struct Quests::Plan {
     }
 };
 
+namespace {
+    using gamedata::QuestObjective;
+    using gamedata::QuestTask;
+    using gamedata::lower_text;
+    namespace task_type = gamedata::task_type;
+// Phase 15: the extracted data has the race boards and quest locations, but not the original QuickCourseData checkpoint table.
+// A solo course therefore uses the race board, the task POI, or the pins of the quest, and nearby points of interest of the same territory.
+struct CoursePoint {
+    float x{0.0F};
+    float y{0.0F};
+};
+
+float course_distance(CoursePoint a, CoursePoint b) {
+    return std::hypot(a.x - b.x, a.y - b.y);
+}
+
+struct CourseRun {
+    std::vector<CoursePoint> points;
+    std::size_t next{0};
+    CoursePoint last;
+    bool sampled{false};
+};
+
+using CourseKey = std::tuple<EntityId, std::uint64_t, std::size_t>;
+std::map<const Quests*, std::map<CourseKey, CourseRun>>& course_runs() {
+    static std::map<const Quests*, std::map<CourseKey, CourseRun>> runs;
+    return runs;
+}
+
+void clear_courses(const Quests* owner, EntityId entity) {
+    const auto found = course_runs().find(owner);
+    if (found == course_runs().end()) {
+        return;
+    }
+    for (auto it = found->second.begin(); it != found->second.end();) {
+        if (std::get<0>(it->first) == entity) {
+            it = found->second.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+std::vector<CoursePoint> build_course(const World& world, const gamedata::QuestData& data, const gamedata::PoiData* pois,
+                                      const QuestObjective& objective, std::size_t index, std::uint32_t mission) {
+    const QuestTask& task = data.task(objective.nodes[index].task);
+    const std::string course = lower_text(task.itemName);
+    const std::string type = lower_text(objective.type);
+    const gamedata::InteractionData* interactions = world.options().interactionData;
+    const auto npc = [&](const std::string& name) -> std::optional<CoursePoint> {
+        if (name.empty() || interactions == nullptr || !interactions->loaded()) {
+            return std::nullopt;
+        }
+        const std::string wanted = lower_text(name);
+        for (const gamedata::InteractionObject& object : interactions->objects()) {
+            if (object.person && lower_text(object.person->npc) == wanted) {
+                return CoursePoint{object.position.x, object.position.y};
+            }
+        }
+        return std::nullopt;
+    };
+    const auto poi_of = [&](const gamedata::QuestTask& source) -> std::optional<CoursePoint> {
+        if (pois == nullptr || !pois->loaded() || source.poiTags.empty()) {
+            return std::nullopt;
+        }
+        for (const std::string& tag : source.poiTags) {
+            if (const std::vector<std::uint32_t>* list = pois->with_tag(lower_text(tag))) {
+                for (const std::uint32_t at : *list) {
+                    if (at < pois->pois().size()) {
+                        const gamedata::Poi& poi = pois->pois()[at];
+                        if (source.territory == 0 || poi.territory == source.territory) {
+                            return CoursePoint{poi.center[0], poi.center[1]};
+                        }
+                    }
+                }
+            }
+        }
+        if (const auto fallback = ce_poi_fallback(data, pois, source, world.options().chestData)) {
+            return CoursePoint{fallback->x, fallback->y};
+        }
+        return std::nullopt;
+    };
+
+    std::optional<CoursePoint> start;
+    std::optional<CoursePoint> finish;
+    bool loop = course.find("rally") != std::string::npos;
+    if (type == "mountrace") {
+        start = npc(objective.id);
+        if (!start) {
+            start = npc(task.itemName);
+        }
+    }
+    if (!start && type == "journey") {
+        std::optional<CoursePoint> before;
+        std::optional<CoursePoint> after;
+        for (std::size_t at = index; at > 0; --at) {
+            const gamedata::QuestNode& node = objective.nodes[at - 1];
+            if (node.task != gamedata::kNoTask && data.task(node.task).pinAt) {
+                before = CoursePoint{data.task(node.task).pinAt->x, data.task(node.task).pinAt->y};
+                break;
+            }
+        }
+        for (std::size_t at = index + 1; at < objective.nodes.size(); ++at) {
+            const gamedata::QuestNode& node = objective.nodes[at];
+            if (node.task != gamedata::kNoTask && data.task(node.task).pinAt) {
+                after = CoursePoint{data.task(node.task).pinAt->x, data.task(node.task).pinAt->y};
+                break;
+            }
+        }
+        if (task.pinAt) {
+            finish = CoursePoint{task.pinAt->x, task.pinAt->y};
+        } else if (!task.poiTags.empty()) {
+            finish = poi_of(task);
+        } else {
+            finish = after;
+        }
+        if (finish) {
+            if (before && course_distance(*before, *finish) >= 100.0F && course_distance(*before, *finish) <= 1800.0F) {
+                start = before;
+            } else if (const auto destination = npc(objective.destination);
+                       destination && course_distance(*destination, *finish) >= 100.0F && course_distance(*destination, *finish) <= 1800.0F) {
+                start = destination;
+            }
+            if (!start && pois != nullptr && pois->loaded()) {
+                // The nearest other point of interest becomes the start of a journey course that ends at its own POI.
+                float best = 1.0e9F;
+                const std::uint16_t territory = pois->territory_at(finish->x, finish->y);
+                for (const gamedata::Poi& poi : pois->pois()) {
+                    const CoursePoint point{poi.center[0], poi.center[1]};
+                    const float d = course_distance(point, *finish);
+                    if (!poi.area && poi.territory == territory && d >= 120.0F && d < best) {
+                        best = d;
+                        start = point;
+                    }
+                }
+            }
+        } else {
+            start = before;
+        }
+    }
+    if (!start) {
+        start = poi_of(task);
+    }
+    if (!start && mission != 0) {
+        if (const gamedata::MissionBinding* binding = data.mission(mission); binding != nullptr && binding->row != nullptr) {
+            gamedata::QuestTask copy = task;
+            copy.poiTags = binding->row->poiTags;
+            start = poi_of(copy);
+        }
+    }
+    if (!start) {
+        start = npc(objective.destination);
+    }
+    if (!start) {
+        return {};
+    }
+    if (finish && course_distance(*start, *finish) >= 100.0F) {
+        return {*start, *finish};
+    }
+
+    std::vector<std::pair<float, CoursePoint>> nearby;
+    if (pois != nullptr && pois->loaded()) {
+        const std::uint16_t territory = pois->territory_at(start->x, start->y);
+        for (const gamedata::Poi& poi : pois->pois()) {
+            if (poi.area || (territory != 0 && poi.territory != territory)) {
+                continue;
+            }
+            const CoursePoint point{poi.center[0], poi.center[1]};
+            const float d = course_distance(point, *start);
+            if (d >= 120.0F && d <= 1200.0F) {
+                nearby.emplace_back(d, point);
+            }
+        }
+    }
+    if (nearby.empty() && interactions != nullptr && interactions->loaded()) {
+        for (const gamedata::InteractionObject& object : interactions->objects()) {
+            if (!object.person) {
+                continue;
+            }
+            const CoursePoint point{object.position.x, object.position.y};
+            const float d = course_distance(point, *start);
+            if (d >= 120.0F && d <= 1200.0F) {
+                nearby.emplace_back(d, point);
+            }
+        }
+    }
+    std::stable_sort(nearby.begin(), nearby.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::vector<CoursePoint> points{*start};
+    for (const auto& [distance, point] : nearby) {
+        (void)distance;
+        bool separate = true;
+        for (const CoursePoint& existing : points) {
+            if (course_distance(existing, point) < 120.0F) {
+                separate = false;
+                break;
+            }
+        }
+        if (separate) {
+            points.push_back(point);
+        }
+        if (points.size() == 3) {
+            break;
+        }
+    }
+    if (points.size() < 2) {
+        return {};
+    }
+    if (task.enforceLocation && !task.poiTags.empty()) {
+        loop = true;
+    }
+    if (loop || points.size() == 2) {
+        points.push_back(*start);
+    }
+    return points;
+}
+
+void advance_courses(Quests& owner, World& world, const gamedata::QuestData& data, Entity& entity) {
+    auto& runs = course_runs()[&owner];
+    std::vector<std::string> finished;
+    const CoursePoint here{entity.position.x, entity.position.y};
+    std::set<CourseKey> active;
+    for (const QuestInstance& quest : entity.quests.active) {
+        const QuestObjective* objective = data.objective_by_crc(quest.objectiveCrc, quest.mission);
+        if (objective == nullptr) {
+            continue;
+        }
+        for (std::size_t index = 0; index < quest.tasks.size() && index < objective->nodes.size(); ++index) {
+            const std::uint32_t taskIndex = objective->nodes[index].task;
+            if (taskIndex == gamedata::kNoTask || data.task(taskIndex).type != task_type::kQuickCourse
+                || quest.tasks[index].state != quest_state::kActive) {
+                continue;
+            }
+            const QuestTask& task = data.task(taskIndex);
+            const CourseKey key{entity.id, quest.instance, index};
+            active.insert(key);
+            auto found = runs.find(key);
+            if (found == runs.end()) {
+                CourseRun run;
+                run.points = build_course(world, data, owner.pois(), *objective, index, quest.mission);
+                found = runs.emplace(key, std::move(run)).first;
+            }
+            CourseRun& run = found->second;
+            if (run.points.size() < 2) {
+                continue;
+            }
+            const float jump = run.sampled ? course_distance(run.last, here) : 0.0F;
+            run.last = here;
+            run.sampled = true;
+            if (entity.life.dead || entity.space != kMainSpace) {
+                run.next = 0;
+                continue;
+            }
+            if (jump > 400.0F) {
+                if (run.next != 0) {
+                    log::write("quests: character %s cancelled the course %s by a fast travel or a jump", entity.characterId.c_str(),
+                               task.itemName.c_str());
+                }
+                run.next = 0;
+                continue;
+            }
+            if (entity.positionEstimated || !world.mounts().is_mounted(entity.characterId)) {
+                continue;
+            }
+            if (run.next < run.points.size() && course_distance(here, run.points[run.next]) <= 50.0F) {
+                ++run.next;
+                if (run.next == run.points.size()) {
+                    finished.push_back(task.itemName);
+                    log::write("quests: character %s finished the course %s", entity.characterId.c_str(), task.itemName.c_str());
+                    run.next = 0;
+                } else {
+                    log::write("quests: character %s course %s: point %llu of %llu, next point %.1f %.1f", entity.characterId.c_str(),
+                               task.itemName.c_str(), static_cast<unsigned long long>(run.next),
+                               static_cast<unsigned long long>(run.points.size()), static_cast<double>(run.points[run.next].x),
+                               static_cast<double>(run.points[run.next].y));
+                }
+            }
+        }
+    }
+    for (auto it = runs.begin(); it != runs.end();) {
+        if (std::get<0>(it->first) == entity.id && active.count(it->first) == 0) {
+            it = runs.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (const std::string& course : finished) {
+        owner.quick_course_completed(entity, course);
+    }
+}
+
+} // namespace
+
 Quests::Quests(World& world, state::Store& store, const gamedata::QuestData* data) : m_world(world), m_store(store), m_data(data) {}
 
-Quests::~Quests() = default;
+Quests::~Quests() {
+    course_runs().erase(this);
+}
 
 const gamedata::PoiData* Quests::pois() const {
     return m_pois != nullptr && m_pois->loaded() ? m_pois : nullptr;
@@ -1630,7 +1961,8 @@ void Quests::index(const Entity& entity, const std::set<std::uint64_t>& instance
             }
             // Stage QG7: TaskHaveLevel of a categorical progression and TaskChooseFaction look again at a change of the categorical
             // progressions or of the faction of the character.
-            if ((task.type == task_type::kHaveLevel && !trimmed_text(task.itemName).empty()) || task.type == task_type::kChooseFaction) {
+            if ((task.type == task_type::kHaveLevel && !trimmed_text(task.itemName).empty()) || task.type == task_type::kChooseFaction
+                || task.type == task_type::kHouseScore) {
                 subscriptions.add("prog", entry);
             }
             // Stage QG9a: TaskGameMode looks again at a change of the membership of the character (the entry, the leave, a new session).
@@ -1657,8 +1989,12 @@ void Quests::index(const Entity& entity, const std::set<std::uint64_t>& instance
             }
             switch (task.type) {
             case task_type::kKillContribution:
-                for (const std::string& target : task.targets) {
-                    subscriptions.add("k:" + target, entry);
+                if (task.targets.empty()) {
+                    subscriptions.add("k:*", entry);
+                } else {
+                    for (const std::string& target : task.targets) {
+                        subscriptions.add("k:" + target, entry);
+                    }
                 }
                 break;
             case task_type::kGameEvent:
@@ -1672,6 +2008,15 @@ void Quests::index(const Entity& entity, const std::set<std::uint64_t>& instance
             case task_type::kUseItems:
                 subscriptions.add("u:" + lower_text(trimmed_text(task.itemName)), entry);
                 break;
+            case task_type::kSalvageItem:
+                subscriptions.add("sv:" + lower_text(trimmed_text(task.itemName)), entry);
+                break;
+            case task_type::kQuickCourse: {
+                const std::string course = lower_text(trimmed_text(task.itemName));
+                subscriptions.add(course.empty() ? std::string("qc:*") : "qc:" + course, entry);
+                subscriptions.add("place", entry);
+                break;
+            }
             // Phase 13A: the fishing tasks.
             case task_type::kFishingEquip:
                 subscriptions.add("f:equip", entry);
@@ -1687,6 +2032,9 @@ void Quests::index(const Entity& entity, const std::set<std::uint64_t>& instance
                 break;
             case task_type::kFishingCatchFish:
                 subscriptions.add("f:catch:" + lower_text(trimmed_text(task.itemName)), entry);
+                break;
+            case task_type::kFishingHotspotAny:
+                subscriptions.add("f:hotspot", entry);
                 break;
             case task_type::kFishingCatchAnyFish:
             case task_type::kFishingCatchWeight:
@@ -2365,6 +2713,7 @@ void Quests::entered(Entity& entity) {
 }
 
 void Quests::left(const Entity& entity) {
+    clear_courses(this, entity.id);
     m_subscriptions.erase(entity.id);
     // Stage QG6b: the dwell samples of the patrol tasks are values of the world entry (the progress of a task stays in its row).
     m_dwell.erase(m_dwell.lower_bound(std::make_tuple(entity.id, std::uint64_t{0}, std::uint8_t{0})),
@@ -2428,17 +2777,49 @@ void Quests::run_pending(Entity& entity) {
     }
 }
 
+void Quests::set_blocked_achievement_bridge(std::unordered_map<std::string, std::vector<std::string>> bridge) {
+    m_blockedBridge = std::move(bridge);
+    m_push.reset();
+}
+
 bool Quests::conditional(const Entity& entity, const std::string& text) const {
     if (text.empty()) {
         return false;
     }
     const Ownership& ownership = m_world.ownership();
-    std::function<std::optional<bool>(const std::string&, int)> value = [&](const std::string& id, int depth) -> std::optional<bool> {
+    constexpr int kBridgeDepth = 16;
+    std::unordered_set<std::string> visiting;
+    std::function<std::optional<bool>(const std::string&, int, bool)> value =
+        [&](const std::string& id, int depth, bool negated) -> std::optional<bool> {
         if (id.empty()) {
             return false;
         }
         if (const std::optional<std::uint32_t> bit = ownership.achievement_bit(id)) {
-            return std::binary_search(entity.achievements.begin(), entity.achievements.end(), *bit);
+            if (std::binary_search(entity.achievements.begin(), entity.achievements.end(), *bit)) {
+                return true;
+            }
+            // Phase 16: automatic blocked-step chain bridge (positive polarity only; !A is never bridged).
+            if (!negated && depth < kBridgeDepth && !m_blockedBridge.empty()) {
+                const std::string key = lower_text(id);
+                if (const auto it = m_blockedBridge.find(key); it != m_blockedBridge.end() && visiting.insert(key).second) {
+                    bool bridged = false;
+                    for (const std::string& expr : it->second) {
+                        if (expr.empty()) {
+                            bridged = true;
+                            break;
+                        }
+                        const std::optional<bool> gate = evaluate_conditional(
+                            expr, [&](const std::string& inner, bool innerNeg) { return value(inner, depth + 1, innerNeg); });
+                        if (gate && *gate) {
+                            bridged = true;
+                            break;
+                        }
+                    }
+                    visiting.erase(key);
+                    return bridged;
+                }
+            }
+            return false;
         }
         if (m_data != nullptr && m_data->loaded()) {
             if (const gamedata::QuestNpa* npa = m_data->npa(id)) {
@@ -2448,8 +2829,8 @@ bool Quests::conditional(const Entity& entity, const std::string& text) const {
                     return false;
                 }
                 if (!npa->conditional.empty()) {
-                    const std::optional<bool> gate =
-                        evaluate_conditional(npa->conditional, [&](const std::string& inner) { return value(inner, depth + 1); });
+                    const std::optional<bool> gate = evaluate_conditional(
+                        npa->conditional, [&](const std::string& inner, bool innerNeg) { return value(inner, depth + 1, negated != innerNeg); });
                     if (!gate || !*gate) {
                         return gate;
                     }
@@ -2468,7 +2849,7 @@ bool Quests::conditional(const Entity& entity, const std::string& text) const {
         return false;
     };
     // A malformed expression does not pass (finding PR5C-R7).
-    return evaluate_conditional(text, [&](const std::string& id) { return value(id, 0); }).value_or(false);
+    return evaluate_conditional(text, [&](const std::string& id, bool negated) { return value(id, 0, negated); }).value_or(false);
 }
 
 std::optional<std::uint8_t> Quests::task_state(const Entity& entity, std::string_view objective, std::string_view task) const {
@@ -2953,6 +3334,9 @@ std::vector<std::tuple<std::uint64_t, std::uint8_t, std::uint32_t>> Quests::matc
                                                                                          const Subscriptions& subscriptions) {
     // The keys of the event, and the amount of each one.
     std::vector<std::pair<std::string, std::uint32_t>> keys;
+    if (event.kind == QuestEventKind::kill) {
+        keys.emplace_back("k:*", 1U);
+    }
     for (std::size_t position = 0; position < event.keys.size(); ++position) {
         const std::string key = lower_text(event.keys[position]);
         const std::uint32_t amount = position < event.amounts.size() ? event.amounts[position] : 1U;
@@ -2969,10 +3353,23 @@ std::vector<std::tuple<std::uint64_t, std::uint8_t, std::uint32_t>> Quests::matc
         case QuestEventKind::itemUse:
             keys.emplace_back("u:" + key, amount);
             break;
+        case QuestEventKind::itemSalvage:
+            keys.emplace_back("sv:" + key, amount);
+            break;
+        case QuestEventKind::quickCourse:
+            if (!m_world.mounts().is_mounted(entity.characterId)) {
+                break;
+            }
+            keys.emplace_back("qc:" + key, amount);
+            keys.emplace_back("qc:*", amount);
+            break;
         case QuestEventKind::fishing:
-            // Phase 13A: the action; a catch also looks up the tasks of any catch.
+            // Phase 13A / 14B: the action; a catch also looks up the tasks of any catch (and hotspot catches when inHotspot).
             if (key == "catch") {
                 keys.emplace_back("f:catch:*", 1U);
+                if (event.inHotspot) {
+                    keys.emplace_back("f:hotspot", 1U);
+                }
                 if (event.keys.size() > 1) {
                     keys.emplace_back("f:catch:" + lower_text(event.keys[1]), 1U);
                 }
@@ -3080,7 +3477,7 @@ std::vector<std::tuple<std::uint64_t, std::uint8_t, std::uint32_t>> Quests::matc
                 const gamedata::PoiData* data = pois();
                 if (data == nullptr || entity.positionEstimated || entity.space != kMainSpace
                     || (!data->inside(task.poiTags, task.territory, entity.position.x, entity.position.y)
-                        && !ce_poi_fallback_inside(*m_data, data, task, entity.position.x, entity.position.y))) {
+                        && !ce_poi_fallback_inside(*m_data, data, task, entity.position.x, entity.position.y, m_world.options().chestData))) {
                     continue; // EnforceLocationRequirement (0x825DAD0): only in the place of the task.
                 }
             }
@@ -3181,6 +3578,25 @@ void Quests::killed(const Entity& creature, const std::vector<Entity*>& credited
         kill.kind = QuestEventKind::kill;
         kill.keys = categories;
         kill.result = result;
+        // Phase 14D-2: populate kill.weapon from the killer's active weapon mastery ability table (e.g. bowabilitytable).
+        const ItemInstance* held = nullptr;
+        if (character->combat.selectedWeapon != 0) {
+            held = character->equipment.item(character->combat.selectedWeapon);
+        }
+        if (held == nullptr) {
+            if (const auto activeSlot = character->equipment.active_weapon()) {
+                held = character->equipment.item(*activeSlot);
+            }
+        }
+        if (held != nullptr) {
+            const gamedata::CombatTables* combatTables = m_world.options().combatTables;
+            const gamedata::WeaponRow* weaponRow = combatTables != nullptr ? combatTables->weapon_of(held->itemId) : nullptr;
+            if (weaponRow != nullptr && !weaponRow->mastery.empty()) {
+                kill.weapon = lower_text(weaponRow->mastery);
+            } else {
+                kill.weapon = lower_text(held->itemId);
+            }
+        }
         event(*character, kill);
         if (!killEvent.empty()) {
             QuestEvent applied;
@@ -3236,7 +3652,7 @@ std::vector<QuestDrop> Quests::plan_drops(Entity& entity, bool gather, const std
     return drops;
 }
 
-std::vector<QuestDrop> Quests::plan_chest_drops(Entity& entity, const state::WorldPosition& chest) {
+std::vector<QuestDrop> Quests::plan_chest_drops(Entity& entity, const state::WorldPosition& chest, const std::vector<std::uint32_t>* chestTerritories) {
     std::vector<QuestDrop> drops;
     if (data() == nullptr || !entity.quests.loaded) {
         return drops;
@@ -3255,7 +3671,7 @@ std::vector<QuestDrop> Quests::plan_chest_drops(Entity& entity, const state::Wor
         // The place of the chest: a task with a POITag takes only the chests in a point of interest of its tags (and of its TerritoryID);
         // a task with no POITag takes each chest (docs/systems/quests.md, the quest chest drops).
         if (!task.poiTags.empty() && (pois() == nullptr || (!pois()->inside(task.poiTags, task.territory, chest.x, chest.y)
-                                                           && !ce_poi_fallback_inside(*m_data, pois(), task, chest.x, chest.y)))) {
+                                                           && !ce_poi_chest_matches(*m_data, pois(), m_world.options().chestData, task, chest.x, chest.y, chestTerritories)))) {
             continue;
         }
         if (std::optional<QuestDrop> drop = roll_drop(entity, entry.instance, entry.index, task.chestChance, true)) {
@@ -3285,7 +3701,7 @@ std::optional<QuestDrop> Quests::roll_drop(Entity& entity, std::uint64_t instanc
     if (task.enforceLocation && !task.poiTags.empty()
         && (pois() == nullptr || entity.positionEstimated || entity.space != kMainSpace
             || (!pois()->inside(task.poiTags, task.territory, entity.position.x, entity.position.y)
-                && !ce_poi_fallback_inside(*m_data, pois(), task, entity.position.x, entity.position.y)))) {
+                && !ce_poi_fallback_inside(*m_data, pois(), task, entity.position.x, entity.position.y, m_world.options().chestData)))) {
         return std::nullopt;
     }
     // The roll: the chance in percent; GuranteedDropAttempts: the drop after that many misses is sure (0x825F630). Stage QG5a: the chest
@@ -3433,7 +3849,8 @@ bool Quests::recipe_quest_active(const Entity& entity, std::string_view recipe, 
     return false;
 }
 
-void Quests::fishing_action(Entity& entity, std::string_view action, const std::string& fishId, float weightLbs, float lengthIn) {
+void Quests::fishing_action(Entity& entity, std::string_view action, const std::string& fishId, float weightLbs, float lengthIn,
+                            bool inHotspot) {
     const auto found = m_subscriptions.find(entity.id);
     if (found == m_subscriptions.end() || !found->second) {
         return;
@@ -3442,7 +3859,8 @@ void Quests::fishing_action(Entity& entity, std::string_view action, const std::
     const std::string act = lower_text(std::string(action));
     bool wanted = subscriptions.find("f:" + act) != nullptr;
     if (act == "catch") {
-        wanted = wanted || subscriptions.find("f:catch:*") != nullptr || subscriptions.find("f:catch:" + lower_text(fishId)) != nullptr;
+        wanted = wanted || subscriptions.find("f:catch:*") != nullptr || subscriptions.find("f:catch:" + lower_text(fishId)) != nullptr
+                 || (inHotspot && subscriptions.find("f:hotspot") != nullptr);
     }
     if (!wanted) {
         return;
@@ -3455,6 +3873,7 @@ void Quests::fishing_action(Entity& entity, std::string_view action, const std::
     }
     fishing.fishWeightLbs = weightLbs;
     fishing.fishLengthIn = lengthIn;
+    fishing.inHotspot = inHotspot;
     (void)event(entity, fishing);
 }
 
@@ -3467,6 +3886,38 @@ void Quests::item_used(Entity& entity, const std::string& itemId) {
     used.kind = QuestEventKind::itemUse;
     used.keys = {itemId};
     (void)event(entity, used);
+}
+
+void Quests::item_salvaged(Entity& entity, const std::string& itemId, std::uint32_t quantity) {
+    if (quantity == 0) {
+        return;
+    }
+    const auto found = m_subscriptions.find(entity.id);
+    if (found == m_subscriptions.end() || !found->second || found->second->find("sv:" + lower_text(itemId)) == nullptr) {
+        return;
+    }
+    QuestEvent salvaged;
+    salvaged.kind = QuestEventKind::itemSalvage;
+    salvaged.keys = {itemId};
+    salvaged.amounts = {quantity};
+    (void)event(entity, salvaged);
+}
+
+void Quests::quick_course_completed(Entity& entity, const std::string& courseId) {
+    if (courseId.empty() || !m_world.mounts().is_mounted(entity.characterId)) {
+        return;
+    }
+    const std::string key = lower_text(trimmed_text(courseId));
+    const auto found = m_subscriptions.find(entity.id);
+    if (found == m_subscriptions.end() || !found->second
+        || (found->second->find("qc:" + key) == nullptr && found->second->find("qc:*") == nullptr)) {
+        return;
+    }
+    QuestEvent finished;
+    finished.kind = QuestEventKind::quickCourse;
+    finished.keys = {key};
+    finished.amounts = {1U};
+    (void)event(entity, finished);
 }
 
 void Quests::items_touched(const Entity& entity) {
@@ -3706,7 +4157,7 @@ const Quests::PushIndex& Quests::push_index() {
         // The dependencies of the availability (Quests::available): the ids of RequiredAchievementId (with its non-persisted achievements)
         // and the completion achievement, and RequiredLevel.
         std::set<std::string> ids;
-        conditional_ids(*m_data, objective.required, 0, ids);
+        conditional_ids(*m_data, objective.required, 0, ids, &m_blockedBridge);
         if (!objective.achievement.empty()) {
             conditional_ids(*m_data, objective.achievement, 0, ids);
         }
@@ -3807,6 +4258,7 @@ void Quests::place_reported(Entity& entity, std::uint16_t territory, bool entere
 }
 
 void Quests::died(Entity& entity) {
+    clear_courses(this, entity.id);
     if (data() == nullptr || !entity.quests.loaded) {
         return;
     }
@@ -3967,6 +4419,25 @@ void Quests::tick() {
         const bool item = items.count(id) != 0;
         const bool place = places.count(id) != 0;
         const bool level = levels.count(id) != 0;
+        if (place && data() != nullptr) {
+            const auto subscribed = m_subscriptions.find(id);
+            if (subscribed != m_subscriptions.end() && subscribed->second) {
+                bool racing = false;
+                for (const QuestInstance& quest : entity->quests.active) {
+                    const QuestObjective* objective = m_data->objective_by_crc(quest.objectiveCrc, quest.mission);
+                    for (std::size_t index = 0; objective != nullptr && index < objective->nodes.size() && !racing; ++index) {
+                        const std::uint32_t taskIndex = objective->nodes[index].task;
+                        racing = taskIndex != gamedata::kNoTask && m_data->task(taskIndex).type == task_type::kQuickCourse;
+                    }
+                    if (racing) {
+                        break;
+                    }
+                }
+                if (racing) {
+                    advance_courses(*this, m_world, *m_data, *entity);
+                }
+            }
+        }
         m_counts.itemLooks += item ? 1 : 0;
         m_counts.placeLooks += place ? 1 : 0;
         m_counts.levelLooks += level ? 1 : 0;
@@ -4266,7 +4737,7 @@ QuestError Quests::reward_join(const Entity& entity, const QuestObjective& objec
         if (!binding->row->successEvent.empty()) {
             effective.successEvent = binding->row->successEvent;
         }
-        const std::uint16_t territory = binding->row->rewardsToOrigin ? originTerritory
+        const std::uint16_t territory = binding->row->rewardsToOrigin ? standing_territory(originTerritory, kStartTerritory)
                                                                        : standing_territory(m_world.territory_of(entity), originTerritory);
         return reward_join_of(entity.characterId, nullptr, effective, territory, join, detail, entity.faction.faction);
     }
@@ -4280,10 +4751,23 @@ QuestError Quests::reward_join(const Entity& entity, const QuestObjective& objec
 
 std::uint16_t Quests::standing_territory(std::uint16_t handIn, std::uint16_t originTerritory) const {
     // A territory with no standing row (Great Cleave 3, Shattered Mountain 7, First Light 9 of the data) is not a territory of a standing:
-    // then the origin territory of the instance [agent: the client grant would give nothing; a completed quest keeps its reward].
+    // fall back to the origin territory if it has a standing row, else kStartTerritory (Phase 14B: so outpost missions in unowned
+    // wilderness territories 3/7/9 pay their standing cleanly instead of refusing hand-in).
     const gamedata::ProgressionTables* tables = m_world.options().progressionTables;
-    const bool hasRow = handIn != 0 && tables != nullptr && tables->loaded() && tables->standing(handIn) != nullptr;
-    return hasRow ? handIn : originTerritory;
+    const auto has_row = [&](std::uint16_t id) {
+        return id != 0 && tables != nullptr && tables->loaded() && tables->standing(id) != nullptr;
+    };
+    if (has_row(handIn)) {
+        return handIn;
+    }
+    if (has_row(originTerritory)) {
+        return originTerritory;
+    }
+    // Outside each territory and with no origin territory the standing still has no owner (QG1E): do not invent a territory.
+    if (handIn == 0 && originTerritory == 0) {
+        return 0;
+    }
+    return has_row(kStartTerritory) ? kStartTerritory : originTerritory;
 }
 
 QuestError Quests::reward_join(const SkillSet& skills, const QuestObjective& objective, std::uint16_t originTerritory, RewardJoin& join,

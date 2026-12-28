@@ -809,6 +809,155 @@ MissionResult Missions::select(Entity& character, std::uint8_t index) {
     return result;
 }
 
+std::vector<std::uint32_t> Missions::dynamic_town_missions(const Entity& character, std::uint16_t territory) const {
+    std::vector<std::uint32_t> missionsOut;
+    const gamedata::QuestData* quests = m_world.quests().data();
+    if (data() == nullptr || quests == nullptr) {
+        return missionsOut;
+    }
+    (void)character;
+    for (const gamedata::MissionRow& row : quests->synthetic_missions()) {
+        if (row.table != gamedata::MissionTable::town || !row.enabled || row.pvp) {
+            continue;
+        }
+        if (!row.territories.empty()
+            && (std::find(row.territories.begin(), row.territories.end(), territory) != row.territories.end()) == row.excludeTerritories) {
+            continue;
+        }
+        missionsOut.push_back(row.crc);
+    }
+    return missionsOut;
+}
+
+MissionResult Missions::accept_town_dynamic(Entity& character, std::uint32_t mission) {
+    MissionResult result;
+    const auto refuse = [&](MissionError error, std::string detail) {
+        result.error = error;
+        result.detail = std::move(detail);
+        ++m_counts.acceptRefusals;
+        log::write("missions: the accept of the dynamic town mission %08x by character %s is refused: %s (%s)", mission,
+                   character.characterId.c_str(), mission_error_text(error), result.detail.c_str());
+        return result;
+    };
+    const gamedata::QuestData* quests = m_world.quests().data();
+    if (data() == nullptr || quests == nullptr || !character.missionBoard.loaded) {
+        return refuse(MissionError::noData, "no data");
+    }
+    const MissionBoardState& state = character.missionBoard;
+    if (!state.opened || state.faction || !character.serviceGrant || character.serviceGrant->kind != kBoardService) {
+        return refuse(MissionError::noProvider, "no open town board");
+    }
+    if (const ServiceError error = m_world.interactions().require_source(character.characterId, kBoardService); error != ServiceError::none) {
+        return refuse(MissionError::noProvider, service_error_text(error));
+    }
+    const gamedata::MissionBinding* binding = quests->mission(mission);
+    if (binding == nullptr || binding->row == nullptr || binding->objective == nullptr) {
+        return refuse(MissionError::notOffered, "no dynamic town mission binding");
+    }
+    if (!binding->refusals.empty() || binding->row->pvp || binding->row->table != gamedata::MissionTable::town || !binding->row->enabled) {
+        return refuse(MissionError::unsupported, binding->refusals.empty() ? "not a dynamic town mission" : binding->refusals.front());
+    }
+    if (!binding->row->territories.empty()
+        && (std::find(binding->row->territories.begin(), binding->row->territories.end(), state.territory) != binding->row->territories.end())
+               == binding->row->excludeTerritories) {
+        return refuse(MissionError::unavailable, "the dynamic town mission is not offered in this territory");
+    }
+    const Entity* board = board_of(state.providerKey);
+    MissionGrant grant;
+    grant.mission = mission;
+    grant.communityGoal = true;
+    grant.provider = state.providerKey;
+    grant.destination = board != nullptr ? board->object.providerIdentity : state.provider;
+    const QuestResult granted = m_world.quests().grant_mission(character, *binding, state.territory, grant);
+    if (granted.error == QuestError::alreadyActive) {
+        return refuse(MissionError::alreadyActive, "instance " + std::to_string(granted.instance));
+    }
+    if (!granted.ok()) {
+        return refuse(granted.error == QuestError::storeFailed ? MissionError::storeFailed : MissionError::questRefused,
+                      quest_error_text(granted.error));
+    }
+    m_byProvider[state.providerKey].insert(character.id);
+    ++m_counts.accepts;
+    result.instance = granted.instance;
+    log::write("missions: character %s accepted dynamic town mission %s at board %s (instance %016llx)", character.characterId.c_str(),
+               binding->row->id.c_str(), state.providerKey.c_str(), static_cast<unsigned long long>(granted.instance));
+    return result;
+}
+
+std::vector<std::uint32_t> Missions::custom_faction_missions(const Entity& character, std::uint16_t territory,
+                                                             std::uint8_t faction) const {
+    std::vector<std::uint32_t> missionsOut;
+    const gamedata::QuestData* quests = m_world.quests().data();
+    if (data() == nullptr || quests == nullptr || faction == 0) {
+        return missionsOut;
+    }
+    for (const gamedata::MissionRow& row : quests->synthetic_missions()) {
+        if (faction_candidate(row, character, territory, faction)) {
+            missionsOut.push_back(row.crc);
+        }
+    }
+    return missionsOut;
+}
+
+MissionResult Missions::accept_faction_custom(Entity& character, std::uint32_t mission) {
+    MissionResult result;
+    const auto refuse = [&](MissionError error, std::string detail) {
+        result.error = error;
+        result.detail = std::move(detail);
+        ++m_counts.acceptRefusals;
+        log::write("missions: the accept of the custom PvE faction mission %08x by character %s is refused: %s (%s)", mission,
+                   character.characterId.c_str(), mission_error_text(error), result.detail.c_str());
+        return result;
+    };
+    const gamedata::QuestData* quests = m_world.quests().data();
+    if (data() == nullptr || quests == nullptr || !character.missionBoard.loaded) {
+        return refuse(MissionError::noData, "no data");
+    }
+    MissionBoardState& state = character.missionBoard;
+    if (!state.opened || !state.faction || !character.serviceGrant || character.serviceGrant->kind != kFactionService) {
+        return refuse(MissionError::noProvider, "no open faction board");
+    }
+    if (character.faction.faction != state.providerFaction) {
+        return refuse(MissionError::wrongFaction, "the faction of the character is not the faction of the board");
+    }
+    if (const ServiceError error = m_world.interactions().require_source(character.characterId, kFactionService); error != ServiceError::none) {
+        return refuse(MissionError::noProvider, service_error_text(error));
+    }
+    const gamedata::MissionBinding* binding = quests->mission(mission);
+    if (binding == nullptr || binding->row == nullptr || binding->objective == nullptr) {
+        return refuse(MissionError::notOffered, "no custom PvE faction mission binding");
+    }
+    if (!binding->refusals.empty() || !binding->row->custom || binding->row->pvp || binding->row->table != gamedata::MissionTable::world) {
+        return refuse(MissionError::unsupported, binding->refusals.empty() ? "not a custom PvE faction mission" : binding->refusals.front());
+    }
+    if (!faction_candidate(*binding->row, character, state.territory, state.providerFaction)) {
+        return refuse(MissionError::unavailable, "the mission is not eligible at this faction board");
+    }
+    const auto entry = state.factionBoards.find(state.territory);
+    if (entry != state.factionBoards.end() && entry->second.window == state.offerWindow
+        && std::find(entry->second.unavailable.begin(), entry->second.unavailable.end(), mission) != entry->second.unavailable.end()) {
+        return refuse(MissionError::unavailable, "the mission was already handed in during this window");
+    }
+    MissionGrant grant;
+    grant.mission = mission;
+    grant.communityGoal = false;
+    grant.provider = state.providerKey;
+    grant.destination = state.provider;
+    const QuestResult granted = m_world.quests().grant_mission(character, *binding, state.territory, grant);
+    if (granted.error == QuestError::alreadyActive) {
+        return refuse(MissionError::alreadyActive, "instance " + std::to_string(granted.instance));
+    }
+    if (!granted.ok()) {
+        return refuse(granted.error == QuestError::storeFailed ? MissionError::storeFailed : MissionError::questRefused,
+                      quest_error_text(granted.error));
+    }
+    result.instance = granted.instance;
+    ++m_counts.accepts;
+    log::write("missions: character %s accepted the custom PvE faction mission %08x at %s (instance %016llx)",
+               character.characterId.c_str(), mission, state.providerKey.c_str(), static_cast<unsigned long long>(result.instance));
+    return result;
+}
+
 std::uint8_t Missions::daily_bonuses_left(const Entity& character) const {
     const gamedata::MissionData* missions = data();
     if (missions == nullptr || missions->modifier(faction_rule::kDailyModifier) == nullptr) {

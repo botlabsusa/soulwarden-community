@@ -228,6 +228,13 @@ bool ChestData::load(const std::string& path) {
             }
             chest.tags.push_back(tag.get<std::string>());
         }
+        if (entry.contains("territories") && entry["territories"].is_array()) {
+            for (const json& tid : entry["territories"]) {
+                if (tid.is_number_unsigned()) {
+                    chest.territories.push_back(tid.get<std::uint32_t>());
+                }
+            }
+        }
         if (!entry.contains("contentLevel")) {
             m_error = where + " has no member contentLevel";
             return false;
@@ -272,6 +279,7 @@ bool ChestData::set(ChestRules rules, std::vector<ChestGatherable> gatherables, 
     // each actor, or the map of the client hides a different chest.
     std::map<std::array<std::uint8_t, 16>, std::uint32_t> byActor;
     std::unordered_map<std::int64_t, std::vector<std::uint32_t>> cells;
+    std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> byTerritory;
     std::size_t ordinary = 0;
     for (std::uint32_t index = 0; index < chests.size(); ++index) {
         const ChestDefinition& chest = chests[index];
@@ -299,7 +307,12 @@ bool ChestData::set(ChestRules rules, std::vector<ChestGatherable> gatherables, 
         if (!chest.available && chest.reason.empty()) {
             return refuse(where + " is unavailable with no reason");
         }
-        ordinary += chest.available ? 1 : 0;
+        if (chest.available) {
+            ++ordinary;
+            for (const std::uint32_t tid : chest.territories) {
+                byTerritory[tid].push_back(index);
+            }
+        }
         cells[cell_of(chest.position.x, chest.position.y)].push_back(index);
     }
     m_rules = rules;
@@ -307,6 +320,7 @@ bool ChestData::set(ChestRules rules, std::vector<ChestGatherable> gatherables, 
     m_chests = std::move(chests);
     m_byKey = std::move(byKey);
     m_cells = std::move(cells);
+    m_byTerritory = std::move(byTerritory);
     m_ordinary = ordinary;
     m_error.clear();
     return true;

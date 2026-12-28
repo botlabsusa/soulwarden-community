@@ -18,9 +18,12 @@
 // The runtime quest evaluator (world/quests.cpp: the go-to arrival, the location rule of the counters, the drops, and the chests) and
 // the support manifest (world/quest_support.cpp) both use these functions, so the analyzer and the runtime do not drift.
 
+#include <cstdint>
 #include <optional>
 #include <string_view>
+#include <vector>
 
+#include "gamedata/chest_data.h"
 #include "gamedata/poi_data.h"
 #include "gamedata/quest_data.h"
 
@@ -28,6 +31,8 @@ namespace soulwarden::backend::world {
 
 /** The horizontal radius (meters) of the CE fallback sphere. */
 inline constexpr float kCePoiFallbackRadius = 55.0F;
+/** Phase 14D-1 / Phase 16: horizontal radius (meters) around a shaped POI center for quest chest drops when no chest sits inside its polygon (320 m covers Quest_18030 spider_cave_20330 at 300.8 m). */
+inline constexpr float kCeShapedPoiChestRadius = 320.0F;
 
 /** Where a CE fallback center comes from. */
 enum class CePoiFallbackSource {
@@ -35,6 +40,7 @@ enum class CePoiFallbackSource {
     ownPin,
     siblingPin,
     fitPoint,
+    chestCentroid,
 };
 
 struct CePoiFallback {
@@ -45,13 +51,27 @@ struct CePoiFallback {
 
 /**
  * @return The CE fallback place of a task, or no value when the task needs none (its tags have an authentic shape, or it is no place
- *         task) or when no real place of the data gives a center. `pois` null or not loaded: no value.
+ *         or chest-drop task) or when no real place of the data gives a center. pois null or not loaded: no value.
  */
 [[nodiscard]] std::optional<CePoiFallback> ce_poi_fallback(const gamedata::QuestData& quests, const gamedata::PoiData* pois,
-                                                         const gamedata::QuestTask& task);
+                                                         const gamedata::QuestTask& task,
+                                                         const gamedata::ChestData* chests = nullptr);
 
 /** @return True when the task has a CE fallback place and (x, y) is within kCePoiFallbackRadius of its center. */
 [[nodiscard]] bool ce_poi_fallback_inside(const gamedata::QuestData& quests, const gamedata::PoiData* pois, const gamedata::QuestTask& task,
-                                         float x, float y);
+                                         float x, float y, const gamedata::ChestData* chests = nullptr);
+
+/**
+ * Phase 14D-1: @return True when an open-world chest at (chestX, chestY) with optional region-metadata territory/POI IDs satisfies a
+ * chest-drop task via CE fallback (unshaped POI territory ID match, unshaped POI 55 m fallback sphere, or shaped POI 165 m center
+ * fallback). Shared by runtime Quests::plan_chest_drops and QuestSupport.
+ */
+[[nodiscard]] bool ce_poi_chest_matches(const gamedata::QuestData& quests, const gamedata::PoiData* pois,
+                                        const gamedata::ChestData* chests, const gamedata::QuestTask& task, float chestX, float chestY,
+                                        const std::vector<std::uint32_t>* chestTerritories = nullptr);
+
+/** Phase 14D-1: @return True when chests has at least one ordinary chest satisfying ce_poi_chest_matches for task. */
+[[nodiscard]] bool ce_poi_has_matching_chest(const gamedata::QuestData& quests, const gamedata::PoiData* pois,
+                                             const gamedata::ChestData* chests, const gamedata::QuestTask& task);
 
 } // namespace soulwarden::backend::world

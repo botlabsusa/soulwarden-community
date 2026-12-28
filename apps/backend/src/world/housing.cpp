@@ -7,6 +7,7 @@
 
 #include "core/logging/log.h"
 #include "world/inventory.h"
+#include "world/quests.h"
 #include "world/statuses.h"
 #include "world/skills.h"
 #include "world/world.h"
@@ -245,6 +246,7 @@ BuyHouseResult Housing::buy_house(Entity& character, const std::string& plotId, 
     result.house = row;
     result.coinSpent = cost;
     result.firstHouseDiscount = firstDiscount;
+    m_world.quests().progression_changed(character); // Phase 14B: TaskHouseScore.
     return result;
 }
 
@@ -603,6 +605,7 @@ PlaceHouseItemResult Housing::place_item(Entity& character, std::uint64_t houseI
 
     result.item = placedRow;
     result.activeTrophyBuffCount = recompute_trophy_buffs(character);
+    m_world.quests().progression_changed(character); // Phase 14B: TaskHouseScore.
     return result;
 }
 

@@ -50,6 +50,8 @@ struct FishingSessionState {
     std::string waterTypeId{"FreshWater_Shallow"};
     std::uint32_t waterTypeCrc{0};
     float castDistanceMeters{0.0F};
+    /** Phase 14B: true when the active cast targets a fishing hotspot (TaskFishingHotspotAny). */
+    bool inHotspot{false};
     std::string pendingCatchableId;
     std::uint32_t pendingCatchableCrc{0};
     std::string pendingBehaviorId{"Lazy"};

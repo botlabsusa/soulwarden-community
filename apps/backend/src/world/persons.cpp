@@ -8,6 +8,7 @@
 
 #include "core/logging/log.h"
 #include "gamedata/progression_tables.h"
+#include "world/levels.h"
 #include "world/world.h"
 
 namespace soulwarden::backend::world {
@@ -403,8 +404,13 @@ InteractionVerdict Persons::begin(Entity& character, const InteractionContext& c
 }
 
 void Persons::started(Entity& character, const InteractionContext& context) {
-    if (!context.object->person || !character.interaction || context.instance != 0) {
+    if (!context.object->person || !character.interaction || (context.instance != 0 && character.space == kMainSpace)) {
         return;
+    }
+    if (character.space != kMainSpace) {
+        m_instanceBindings[character.id] = *context.object->person;
+    } else {
+        m_instanceBindings.erase(character.id);
     }
     const gamedata::PersonBinding& person = *context.object->person;
     ++m_counts.uses;
@@ -451,7 +457,8 @@ void Persons::started(Entity& character, const InteractionContext& context) {
 }
 
 void Persons::end(Entity& character, const InteractionContext& context, InteractionEnd cause) {
-    if (!character.conversation || character.conversation->object != context.objectIndex || context.instance != 0) {
+    if (!character.conversation || character.conversation->object != context.objectIndex
+        || (context.instance != 0 && character.space == kMainSpace)) {
         return;
     }
     // Only a close of the client (2473, the end of its block) keeps the closed conversation: the message 5397 of the close comes after it.
@@ -512,7 +519,7 @@ void Persons::refresh_offer(Entity& character) {
     if (!character.conversation || selection_revision(character) == character.conversation->revision) {
         return;
     }
-    const gamedata::PersonBinding* person = binding_of(*character.conversation);
+    const gamedata::PersonBinding* person = binding_of(character, *character.conversation);
     if (person == nullptr || !present(character, *person)) {
         lost_presence(character, "the person is not there for the character any more");
         return;
@@ -520,7 +527,10 @@ void Persons::refresh_offer(Entity& character) {
     reselect(character, *person);
 }
 
-const gamedata::PersonBinding* Persons::binding_of(const PersonConversation& conversation) const {
+const gamedata::PersonBinding* Persons::binding_of(const Entity& character, const PersonConversation& conversation) const {
+    if (const auto found = m_instanceBindings.find(character.id); found != m_instanceBindings.end()) {
+        return character.space != kMainSpace ? &found->second : nullptr;
+    }
     const gamedata::InteractionData* catalog = m_world.interactions().data();
     if (catalog == nullptr || conversation.object >= catalog->objects().size()) {
         return nullptr;
@@ -537,6 +547,7 @@ void Persons::forget(Entity& character, const char* cause) {
                character.conversation->npc.c_str(), cause);
     character.conversation.reset();
     m_talking.erase(character.id);
+    m_instanceBindings.erase(character.id);
 }
 
 TopicResult Persons::topic(Entity& character, std::uint32_t topicCrc, bool closing) {
@@ -554,7 +565,7 @@ TopicResult Persons::topic(Entity& character, std::uint32_t topicCrc, bool closi
     if (!character.conversation || (!closing && !character.conversation->open)) {
         return count(TopicResult::noConversation);
     }
-    const gamedata::PersonBinding* person = binding_of(*character.conversation);
+    const gamedata::PersonBinding* person = binding_of(character, *character.conversation);
     if (person == nullptr || !present(character, *person)) {
         // Code review of stage 2.5c, finding PR5C-R2: the one end of a lost presence (the use and the grant end too).
         lost_presence(character, "the person is not there for the character");
@@ -605,25 +616,27 @@ std::vector<TopicResult> Persons::finish_topics(Entity& character, const std::ve
     if (!character.conversation) {
         return all(TopicResult::noConversation);
     }
-    const gamedata::PersonBinding* person = binding_of(*character.conversation);
+    const gamedata::PersonBinding* person = binding_of(character, *character.conversation);
     if (person == nullptr || !present(character, *person)) {
         lost_presence(character, "the person is not there for the character");
         return all(TopicResult::notPresent);
     }
     // The range of the bound of the person with the accepted position (finding QR8B-R6: the closed context after a walk out of the range).
-    const gamedata::InteractionData* interactions = m_world.interactions().data();
-    const PersonConversation& source = *character.conversation;
-    if (interactions == nullptr || source.object >= interactions->objects().size()
-        || source.bound >= interactions->objects()[source.object].bounds.size()) {
-        return all(TopicResult::noConversation);
-    }
-    const gamedata::InteractionBound& bound = interactions->objects()[source.object].bounds[source.bound];
-    const float dx = character.position.x - bound.position.x;
-    const float dy = character.position.y - bound.position.y;
-    const float dz = character.position.z - bound.position.z;
-    if (character.positionEstimated || dx * dx + dy * dy + dz * dz > bound.rangeSq) {
-        forget(character, "the character is out of the range of the person at the finish of its topics");
-        return all(TopicResult::tooFar);
+    if (m_instanceBindings.count(character.id) == 0) {
+        const gamedata::InteractionData* interactions = m_world.interactions().data();
+        const PersonConversation& source = *character.conversation;
+        if (interactions == nullptr || source.object >= interactions->objects().size()
+            || source.bound >= interactions->objects()[source.object].bounds.size()) {
+            return all(TopicResult::noConversation);
+        }
+        const gamedata::InteractionBound& bound = interactions->objects()[source.object].bounds[source.bound];
+        const float dx = character.position.x - bound.position.x;
+        const float dy = character.position.y - bound.position.y;
+        const float dz = character.position.z - bound.position.z;
+        if (character.positionEstimated || dx * dx + dy * dy + dz * dz > bound.rangeSq) {
+            forget(character, "the character is out of the range of the person at the finish of its topics");
+            return all(TopicResult::tooFar);
+        }
     }
     // Each topic against the selections of this conversation (finding QR8B-R3), before any effect (finding QR8B-R5: an effect of the first
     // topic can change the state of the person; the selections stay the authority of the close).
@@ -692,24 +705,28 @@ QuestRequestResult Persons::quest_source(Entity& character) {
     if (data() == nullptr || !character.conversation || !character.conversation->open) {
         return QuestRequestResult::noConversation;
     }
-    const gamedata::PersonBinding* person = binding_of(*character.conversation);
+    const gamedata::PersonBinding* person = binding_of(character, *character.conversation);
     if (person == nullptr || !present(character, *person)) {
         lost_presence(character, "the person is not there for the character");
         return QuestRequestResult::notPresent;
     }
-    // The range of the bound of the person (the rule of the interaction base and of require_service): an accepted position.
-    const gamedata::InteractionData* catalog = m_world.interactions().data();
     const PersonConversation& conversation = *character.conversation;
-    if (catalog == nullptr || conversation.object >= catalog->objects().size()
-        || conversation.bound >= catalog->objects()[conversation.object].bounds.size()) {
+    if (m_instanceBindings.count(character.id) == 0) {
+        // The range of the bound of the person (the rule of the interaction base and of require_service): an accepted position.
+        const gamedata::InteractionData* catalog = m_world.interactions().data();
+        if (catalog == nullptr || conversation.object >= catalog->objects().size()
+            || conversation.bound >= catalog->objects()[conversation.object].bounds.size()) {
+            return QuestRequestResult::noConversation;
+        }
+        const gamedata::InteractionBound& bound = catalog->objects()[conversation.object].bounds[conversation.bound];
+        const float dx = character.position.x - bound.position.x;
+        const float dy = character.position.y - bound.position.y;
+        const float dz = character.position.z - bound.position.z;
+        if (character.positionEstimated || dx * dx + dy * dy + dz * dz > bound.rangeSq) {
+            return QuestRequestResult::tooFar;
+        }
+    } else if (character.space == kMainSpace) {
         return QuestRequestResult::noConversation;
-    }
-    const gamedata::InteractionBound& bound = catalog->objects()[conversation.object].bounds[conversation.bound];
-    const float dx = character.position.x - bound.position.x;
-    const float dy = character.position.y - bound.position.y;
-    const float dz = character.position.z - bound.position.z;
-    if (character.positionEstimated || dx * dx + dy * dy + dz * dz > bound.rangeSq) {
-        return QuestRequestResult::tooFar;
     }
     if (selection_revision(character) != conversation.revision) {
         reselect(character, *person);
@@ -794,6 +811,56 @@ QuestRequest Persons::hand_in(Entity& character, std::uint32_t objectiveCrc) {
     return done(QuestRequestResult::accepted);
 }
 
+bool Persons::open_instance_npc(Entity& character, const std::string& npcId) {
+    const gamedata::ConversationData* catalog = data();
+    if (catalog == nullptr || character.space == kMainSpace) {
+        return false;
+    }
+    const Level* level = m_world.levels().level_of_space(character.space);
+    if (level == nullptr || level->data == nullptr || !level->data->accepted() || !level->data->interaction_part().loaded) {
+        return false;
+    }
+    const gamedata::ConversationNpc* npcRow = catalog->npc(npcId);
+    if (npcRow == nullptr) {
+        return false;
+    }
+    const gamedata::InteractionData& interactions = level->data->interactions();
+    const std::string want = gamedata::lower_text(npcRow->id);
+    std::optional<gamedata::PersonBinding> binding;
+    for (const gamedata::InteractionObject& object : interactions.objects()) {
+        if (object.person && object.person->unresolved.empty() && gamedata::lower_text(object.person->npc) == want) {
+            binding = *object.person;
+            break;
+        }
+    }
+    // personsApart are not client interaction objects: do not synthesize a conversation for them.
+    if (!binding || !present(character, *binding)) {
+        return false;
+    }
+    m_instanceBindings[character.id] = *binding;
+    ++m_counts.uses;
+    const PersonSelection selection = select(character, *binding);
+    PersonConversation conversation;
+    conversation.npc = binding->npc;
+    conversation.npcCrc = binding->npcCrc;
+    conversation.state = selection.state;
+    conversation.topics = selection.topics;
+    conversation.services = selection.services;
+    conversation.revision = selection_revision(character);
+    conversation.open = true;
+    conversation.serial = ++m_serial;
+    character.conversation = conversation;
+    m_talking.insert(character.id);
+    if (selection.state >= 0) {
+        m_world.quests().state_selected(character, conversation.npc, catalog->state(static_cast<std::uint32_t>(selection.state)).id);
+    }
+    log::write("person: instance NPC %s in %s for character %s: state %s, topics %zu", binding->npc.c_str(), level->name.c_str(),
+               character.characterId.c_str(),
+               selection.state >= 0 ? catalog->state(static_cast<std::uint32_t>(selection.state)).id.c_str() : "(none passes)",
+               selection.topics.size());
+    return true;
+}
+
 void Persons::achievements_touched(const Entity& character) {
     if (m_talking.count(character.id) != 0) {
         m_recheck.insert(character.id);
@@ -812,7 +879,7 @@ void Persons::tick() {
             continue;
         }
         ++m_counts.presenceChecks;
-        const gamedata::PersonBinding* person = binding_of(*character->conversation);
+        const gamedata::PersonBinding* person = binding_of(*character, *character->conversation);
         if (person != nullptr && present(*character, *person)) {
             continue;
         }

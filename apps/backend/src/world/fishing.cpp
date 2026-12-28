@@ -196,11 +196,17 @@ FishingCastResult Fishing::cast(Entity& character,
     st.castDistanceMeters = std::clamp(castDistanceMeters, 1.0F, 30.0F);
     st.bobberPosition = bobberPosition;
 
-    // Resolve water type: explicit override > depth inferred from cast distance + equipped bait water tag.
+    // Resolve water type & hotspot status: explicit hotspot id or deep-water hotspot cast (Phase 14B).
     const gamedata::FishingWaterRow* water = nullptr;
+    bool inHotspot = false;
     if (!waterTypeOverride.empty()) {
         water = m_data->find_water(waterTypeOverride);
+        inHotspot = (m_data->find_hotspot(waterTypeOverride) != nullptr);
     }
+    if (!inHotspot && !m_data->hotspots().empty() && st.castDistanceMeters >= 8.0F) {
+        inHotspot = true;
+    }
+    st.inHotspot = inHotspot;
     if (water == nullptr) {
         bool preferSalt = false;
         if (!st.equippedBaitId.empty()) {
@@ -451,8 +457,8 @@ FishingCatchResult Fishing::complete_catch(Entity& character, std::uint16_t terr
         }
     }
     (void)m_world.inventory().finish(itemPlan, "fishing catch");
-    // Phase 13A: the fishing catch tasks (the fish id, its weight in lbs, its length in inches).
-    m_world.quests().fishing_action(character, "catch", st.pendingCatchableId, st.pendingWeightLbs, st.pendingLengthIn);
+    // Phase 13A / 14B: the fishing catch tasks (the fish id, weight in lbs, length in inches, hotspot flag).
+    m_world.quests().fishing_action(character, "catch", st.pendingCatchableId, st.pendingWeightLbs, st.pendingLengthIn, st.inHotspot);
 
     // If equipped bait ran out, clear equipped bait slot.
     if (willConsumeBait && Inventory::count(character, baitToConsume) == 0) {

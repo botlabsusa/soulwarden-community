@@ -109,8 +109,8 @@ void gap_manifest(const Options&) {
           "a trigger task with no tag, a never-true tag, and a game event task with no event have their own reasons");
     check(has("Gm_TemplateItem", "the mission instance of a template gives it") && has("Gm_ObjectiveItem", "no ItemName (a blank cell"),
           "a blank item of a template and of an objective: not an item that the catalog does not have");
-    check(has("Gm_Weapon", "is a weapon filter") && has("Gm_Turkey", "names no item and no ability table"),
-          "KillEnemyWeaponID: an ability table is a weapon filter; Turkey names neither");
+    check(row("Gm_Weapon")["tasks"][0]["supported"] == true && has("Gm_Turkey", "names no item and no ability table"),
+          "KillEnemyWeaponID: an ability table weapon filter is supported (Phase 14D-2); Turkey names neither");
     check(has("Gm_LevelFaction", "TaskHaveLevel of the categorical progression Covenant (points 3000)"),
           "TaskHaveLevel of a faction progression: the faction has no owner");
     check(row("Gm_KillParent")["tasks"][0]["supplier"] == "the kills of the category test_wolfpack",
@@ -137,7 +137,7 @@ void gap_manifest(const Options&) {
               && row("Gm_PushHigh")["primary"]["cause"].get<std::string>().find("of the history is below 999") != std::string::npos,
           "the new character (level 6) gets the push rows and completes TaskHaveLevel 3; TaskHaveLevel 999 waits with its cause");
     const json& reasons = manifest["counts"]["firstReasonOfTheOthers"];
-    check(reasons.contains("task: a weapon filter of a kill (KillEnemyWeaponID: an ability table)")
+    check(reasons.contains("task: KillEnemyWeaponID names no item and no ability table")
               && reasons.contains("task: a pin or a puzzle task with no trigger tag (never completes)")
               && reasons.contains("task: TaskHaveLevel of a faction progression (no owner)"),
           "the counts of the first reasons have the new kinds");

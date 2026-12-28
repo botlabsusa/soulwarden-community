@@ -146,6 +146,46 @@ public static class SelfTest
             {
                 Check(false, "p9 window controls: " + ex.GetType().Name + " " + ex.Message);
             }
+            // 8. Phases 11-13 card: lore, quest support and world clock readers, phase targets, controls.
+            using (var lore = System.Text.Json.JsonDocument.Parse("""{"character":"c","readCount":2,"totalLoreAchievements":1119,"totalLorePages":1157,"unlocked":["Lore_A","Lore_B"]}"""))
+            {
+                var (read, total, pages, ids) = Phase11Rules.ReadLore(lore.RootElement);
+                Check(read == 2 && total == 1119 && pages == 1157 && ids.Count == 2 && ids[1] == "Lore_B", "p11 reads lore progress");
+            }
+            using (var qs = System.Text.Json.JsonDocument.Parse("""{"counts":{"rows":2147,"supported":770,"supportedByKind":{"objective":738,"missionTemplate":30},"primaryProfile":"new:Archetype_Soldier","primaryCompletable":146},"objectives":[{"id":"a","type":"MainStoryQuest","supported":true},{"id":"b","type":"MainStoryQuest","supported":false},{"id":"c","type":"Journey","supported":true}],"missionTemplates":[{"id":"d","type":"MainStoryQuest","supported":true}]}"""))
+            {
+                var q = Phase11Rules.ReadQuestSupport(qs.RootElement);
+                Check(q.Rows == 2147 && q.Supported == 770 && q.MsqTypeRows == 3 && q.MsqTypeSupported == 2 && q.PrimaryCompletable == 146, "p11 reads quest support counts and MainStoryQuest type rows");
+            }
+            using (var bad = System.Text.Json.JsonDocument.Parse("""{}"""))
+            {
+                var q = Phase11Rules.ReadQuestSupport(bad.RootElement);
+                Check(q.Rows == 0 && q.MsqTypeRows == 0 && Phase11Rules.ReadLore(bad.RootElement).unlocked.Count == 0, "p11 readers tolerate missing fields");
+            }
+            {
+                var c = new P11Cycle();
+                Check(Phase11Rules.PhaseTarget(c, "dawn") == "06:13:00" && Phase11Rules.PhaseTarget(c, "day") == "12:21:00"
+                      && Phase11Rules.PhaseTarget(c, "dusk") == "18:38:00" && Phase11Rules.PhaseTarget(c, "night") == "03:30:00",
+                      "p11 phase targets use the default cycle (dawn " + Phase11Rules.PhaseTarget(c, "dawn") + ", day " + Phase11Rules.PhaseTarget(c, "day")
+                      + ", dusk " + Phase11Rules.PhaseTarget(c, "dusk") + ", night " + Phase11Rules.PhaseTarget(c, "night") + ")");
+                Check(Phase11Rules.PhaseTarget(c, "noon") == null, "p11 unknown phase has no target");
+            }
+            try
+            {
+                var w = new MainWindow();
+                string[] names = { "P11RefreshButton", "P11LoreRead", "P11LorePages", "P11LoreList", "P11LoreEmpty", "P11LoreStatus",
+                                   "P11QuestOverall", "P11QuestMsq", "P11QuestDetail", "P11QuestPrimary", "P11QuestStatus",
+                                   "P11ClockPhase", "P11ClockTime", "P11ClockNext", "P11ClockCycle", "P11SetDawnButton", "P11SetDayButton",
+                                   "P11SetDuskButton", "P11SetNightButton", "P11ClockRefreshButton", "P11ClockStatus" };
+                var missing = names.Where(n => w.FindName(n) == null).ToList();
+                Check(missing.Count == 0, "p11-13 controls present" + (missing.Count > 0 ? ": missing " + string.Join(",", missing) : ""));
+                Check(w.WindowState == System.Windows.WindowState.Maximized, "admin launcher still starts maximized");
+                w.Close();
+            }
+            catch (Exception ex)
+            {
+                Check(false, "p11 window controls: " + ex.GetType().Name + " " + ex.Message);
+            }
         _log.AppendLine(_fail == 0 ? "ALL PASSED" : $"{_fail} FAILED");
         File.WriteAllText(report, _log.ToString());
         return _fail == 0 ? 0 : 1;

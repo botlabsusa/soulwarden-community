@@ -10,6 +10,7 @@
 
 #include "gamedata/game_event.h"
 #include "gamedata/loot_tables.h"
+#include "gamedata/mission_data.h"
 
 // The quest data (stage 1.8a, docs/systems/quests.md): the objectives with their compiled task trees, the task rows, the achievement
 // table (the bit of each achievement id), the non-persisted achievements (expressions of other bits), the start objectives of the
@@ -65,6 +66,8 @@ inline constexpr std::uint8_t kUseItems = 35;
 inline constexpr std::uint8_t kRemoveItem = 36;
 inline constexpr std::uint8_t kCraftRecipe = 38;
 inline constexpr std::uint8_t kRefineRecipe = 42;
+/** Phase 14B: TaskSalvageItem (code 44; salvaging a named item such as a caught snail or clam). */
+inline constexpr std::uint8_t kSalvageItem = 44;
 inline constexpr std::uint8_t kEquipItem = 45;
 /** Stage QG2a: TaskHaveLevel (factory 0x4461150, case 48; research quest-gaps.md section 8). */
 inline constexpr std::uint8_t kHaveLevel = 48;
@@ -73,7 +76,11 @@ inline constexpr std::uint8_t kChooseFaction = 81;
 inline constexpr std::uint8_t kCutsceneComplete = 49;
 inline constexpr std::uint8_t kCinematicStart = 50;
 inline constexpr std::uint8_t kCinematicComplete = 51;
+/** Phase 15: TaskQuickCourse (code 56; mounted race / time-trial course completion). */
+inline constexpr std::uint8_t kQuickCourse = 56;
 inline constexpr std::uint8_t kObjective = 52;
+/** Phase 14B: TaskHouseScore (code 61; owning a house / reaching house score). */
+inline constexpr std::uint8_t kHouseScore = 61;
 inline constexpr std::uint8_t kOpenUiScreen = 62;
 inline constexpr std::uint8_t kTimer = 64;
 inline constexpr std::uint8_t kDie = 65;
@@ -92,17 +99,19 @@ inline constexpr std::uint8_t kFishingEquip = 69;
 inline constexpr std::uint8_t kFishingCast = 70;
 inline constexpr std::uint8_t kFishingReel = 71;
 inline constexpr std::uint8_t kFishingHook = 72;
+/** Phase 14B: TaskFishingHotspotAny (code 73; catching a fish in any fishing hotspot). */
+inline constexpr std::uint8_t kFishingHotspotAny = 73;
 inline constexpr std::uint8_t kFishingCatchAnyFish = 75;
 inline constexpr std::uint8_t kFishingCatchFish = 76;
 inline constexpr std::uint8_t kFishingCatchWeight = 77;
 inline constexpr std::uint8_t kFishingCatchLength = 78;
 } // namespace task_type
 
-/** Phase 13A: @return True for the fishing tasks that the backend counts from the fishing runtime. */
+/** Phase 13A / 14B: @return True for the fishing tasks that the backend counts from the fishing runtime. */
 [[nodiscard]] inline bool is_fishing(std::uint8_t type) {
     return type == task_type::kFishingEquip || type == task_type::kFishingCast || type == task_type::kFishingReel
-           || type == task_type::kFishingHook || type == task_type::kFishingCatchAnyFish || type == task_type::kFishingCatchFish
-           || type == task_type::kFishingCatchWeight || type == task_type::kFishingCatchLength;
+           || type == task_type::kFishingHook || type == task_type::kFishingHotspotAny || type == task_type::kFishingCatchAnyFish
+           || type == task_type::kFishingCatchFish || type == task_type::kFishingCatchWeight || type == task_type::kFishingCatchLength;
 }
 
 /** @return True for the possession tasks: the count of an item in the bag (stage 1.8c). */
@@ -482,6 +491,10 @@ public:
      * row), the refusals of the overrides with no rule, and the game events of the missions that the quest data does not have.
      */
     void bind_missions(const MissionData& missions);
+    /** Stage 14C: synthesized custom PvE faction mission rows (unreferenced FM_*_objective rows with ExclusiveTerritory). */
+    [[nodiscard]] const std::deque<MissionRow>& synthetic_missions() const {
+        return m_syntheticMissions;
+    }
     /** Stage QG6a: @return The binding of a missionId, or null (no mission data, or no such mission). */
     [[nodiscard]] const MissionBinding* mission(std::uint32_t missionCrc) const;
     /** Stage QG6b: @return The target of a patrol leaf (TaskGoToDuration 0x3B00DB1): the whole seconds of its duration; 0 seconds: 1. */
@@ -547,6 +560,7 @@ private:
      *  of the task rows of the file (the copies of the variants come after them). */
     std::unordered_map<std::uint32_t, MissionBinding> m_missions;
     std::deque<QuestObjective> m_variants;
+    std::deque<MissionRow> m_syntheticMissions;
     std::size_t m_fileTasks{0};
     std::vector<std::string> m_missionEvents;
 };

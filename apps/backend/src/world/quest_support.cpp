@@ -27,11 +27,14 @@
 #include "gamedata/progression_tables.h"
 #include "gamedata/quest_data.h"
 #include "gamedata/fishing_data.h"
+#include "gamedata/game_modes.h"
+#include "gamedata/level_data.h"
 #include "gamedata/trigger_data.h"
 #include "world/crafting.h"
 #include "world/ownership.h"
 #include "world/data_rules.h"
 #include "world/inventory.h"
+#include "world/instances.h"
 #include "world/persons.h"
 #include "world/progress.h"
 #include "world/quest_objects.h"
@@ -133,6 +136,7 @@ bool enforces_location(std::uint8_t type) {
     case task_type::kCinematicComplete:
     case task_type::kConversationState:
     case task_type::kUseItems:
+    case task_type::kSalvageItem:
     case task_type::kGatherCyclicState:
         return true;
     default:
@@ -366,6 +370,8 @@ struct QuestSupport::Index {
     std::vector<std::string> tables;
     /** The person slots of each NPC id (lower case): the binding and the object. */
     std::unordered_map<std::string, std::vector<const gamedata::InteractionObject*>> persons;
+    /** Phase 14E: interior NPCs of running expedition/instance levels (lower-case NPC id -> level name; Persons::open_instance_npc). */
+    std::unordered_map<std::string, std::string> instancePersons;
     /** The offers of each objective id (lower case): the NPC row and the index of its state. */
     std::unordered_map<std::string, std::vector<std::pair<const gamedata::ConversationNpc*, std::uint32_t>>> offers;
     /** The objectives whose ObjectiveReward is the objective, and whose TaskObjective names it (lower case id to objective indexes). */
@@ -656,6 +662,22 @@ void QuestSupport::build() {
                     index.boardMissions[binding->templateObjective->crc].push_back(BoardMission{binding, child.key, territory});
                 }
             }
+            // Phase 15: dynamic Town Board / Community Goal templates with runtime-bound slots for this settlement board.
+            for (const gamedata::MissionRow& row : data.synthetic_missions()) {
+                if (row.table != gamedata::MissionTable::town || !row.enabled || row.pvp || seen.count(row.crc) != 0) {
+                    continue;
+                }
+                if (!row.territories.empty()
+                    && (std::find(row.territories.begin(), row.territories.end(), territory) != row.territories.end()) == row.excludeTerritories) {
+                    continue;
+                }
+                const gamedata::MissionBinding* binding = data.mission(row.crc);
+                if (binding == nullptr || binding->templateObjective == nullptr) {
+                    continue;
+                }
+                seen.insert(row.crc);
+                index.boardMissions[binding->templateObjective->crc].push_back(BoardMission{binding, child.key, territory});
+            }
         }
         // Stage QG6b: the faction boards of the data (the persons with an ObjectiveProvider of a faction: the representatives). A board gives
         // each world row of its faction that is enabled, not PvP, not an outpost destination, and whose territory rule passes its territory
@@ -679,6 +701,23 @@ void QuestSupport::build() {
                                                 ? options.poiData->territory_at(person.position.x, person.position.y)
                                                 : 0;
             for (const gamedata::MissionRow& row : missions->missions()) {
+                if (row.table != gamedata::MissionTable::world || !row.enabled || row.pvp || row.outpostDestination || seen.count(row.crc) != 0
+                    || (gamedata::faction_mask(row.requiredFaction) & (1U << faction)) == 0) {
+                    continue;
+                }
+                if (!row.territories.empty()
+                    && (std::find(row.territories.begin(), row.territories.end(), territory) != row.territories.end()) == row.excludeTerritories) {
+                    continue;
+                }
+                const gamedata::MissionBinding* binding = data.mission(row.crc);
+                if (binding == nullptr || binding->templateObjective == nullptr) {
+                    continue;
+                }
+                seen.insert(row.crc);
+                index.boardMissions[binding->templateObjective->crc].push_back(BoardMission{binding, person.key, territory});
+            }
+            // Stage 14C: custom PvE open-world faction missions (FM_*_objective) bound to this territory/faction representative.
+            for (const gamedata::MissionRow& row : data.synthetic_missions()) {
                 if (row.table != gamedata::MissionTable::world || !row.enabled || row.pvp || row.outpostDestination || seen.count(row.crc) != 0
                     || (gamedata::faction_mask(row.requiredFaction) & (1U << faction)) == 0) {
                     continue;
@@ -904,6 +943,77 @@ void QuestSupport::build() {
         for (const auto& [source, kind, mode] : levelKinds) {
             take_kind(*source, *kind, mode);
         }
+        // Phase 14A: the spawn points of the own levels (the expeditions, the raids, the Catacombs, the story instances): the creature
+        // system of a level space spawns them (Levels::space_started, Creatures::level_space_started), the bosses of boss-encounters.json
+        // among them (their spawnId is a spawn point of the level). A kill there gives the quest kill credit of Rewards::killed with the
+        // categories of LootTables::kill_categories. They are kill sources of the tasks of their mode only (GameModeID), and only for a mode
+        // that the backend runs. The sets are read here, because the world reads a level set only at its first space.
+        if (const gamedata::LevelSource* source = options.levelSource; source != nullptr && m_world.instances().data() != nullptr) {
+            std::set<std::string> opened;
+            for (const gamedata::GameMap& map : m_world.instances().data()->maps()) {
+                const std::string mode = lower_text(map.mode);
+                const std::string level = lower_text(map.level);
+                if (map.level.empty() || index.modes.count(mode) == 0 || !opened.insert(level + "|" + mode).second) {
+                    continue;
+                }
+                const std::unique_ptr<gamedata::LevelData> set = source->open(map.level);
+                if (set == nullptr || !set->accepted()) {
+                    continue;
+                }
+                // Phase 14E: interior NPCs of running expedition/instance levels (level objects + levelScript personsApart; Persons::open_instance_npc).
+                if (set->interaction_part().loaded) {
+                    const gamedata::InteractionData& levelInteractions = set->interactions();
+                    for (const gamedata::InteractionObject& object : levelInteractions.objects()) {
+                        if (object.person && object.person->unresolved.empty()) {
+                            index.instancePersons.emplace(lower_text(object.person->npc), map.level);
+                        }
+                    }
+                    // Phase 14E: personsApart (levelScript) are not interaction objects, so the client cannot open them.
+                }
+                if (!set->creature_part().loaded || !set->creatures().loaded()) {
+                    continue;
+                }
+                const gamedata::CreatureData& data = set->creatures();
+                std::vector<bool> spawned(data.kinds().size(), false);
+                for (const gamedata::SpawnPoint& point : data.spawn_points()) {
+                    if (point.kind < spawned.size()) {
+                        spawned[point.kind] = true;
+                    }
+                }
+                for (std::size_t at = 0; at < spawned.size(); ++at) {
+                    if (!spawned[at]) {
+                        continue;
+                    }
+                    const gamedata::CreatureKind& kind = data.kinds()[at];
+                    const gamedata::LootVitals* vitals = options.lootTables != nullptr ? options.lootTables->vitals_of(kind.vitals) : nullptr;
+                    const std::vector<std::string> categories =
+                        options.lootTables != nullptr ? options.lootTables->kill_categories(vitals, kind.vitals, kind.category, true)
+                                                      : std::vector<std::string>{lower_text(kind.vitals), lower_text(kind.category)};
+                    index.modeKillCategories[mode].insert(categories.begin(), categories.end());
+                    // Phase 14B / Phase 14E: a kill inside a running game mode also credits open-world kill tasks (task.gameMode.empty(),
+                    // e.g. Artifact perk unlocks), drops quest items via Rewards::killed, and rolls its creature loot table.
+                    index.killCategories.insert(categories.begin(), categories.end());
+                    const std::vector<std::string> drops =
+                        options.lootTables != nullptr ? options.lootTables->kill_categories(vitals, kind.vitals, kind.category, false)
+                                                      : std::vector<std::string>{lower_text(kind.vitals), lower_text(kind.category)};
+                    index.dropCategories.insert(drops.begin(), drops.end());
+                    if (vitals != nullptr && vitals->canDropLoot && vitals->table
+                        && *vitals->table < options.lootTables->data().tables.size()) {
+                        roots.emplace_back(options.lootTables->data().tables[*vitals->table].id,
+                                           "the loot of the instance creature " + kind.vitals);
+                    }
+                }
+            }
+            // Phase 14B: running expedition/trial/raid/Catacombs bosses roll the vanilla PvE artifact reward tables (Rewards::killed).
+            if (!index.modeKillCategories.empty() && options.lootTables != nullptr) {
+                for (const char* tableId :
+                     {"Loot_MutDiff1T1_FLXpac", "DailySoloTrials", "AwardSwampBeastEvent", "DarknessMajor2EventLoot65", "S8Grant_Artifacts"}) {
+                    if (options.lootTables->table(tableId) != nullptr) {
+                        roots.emplace_back(tableId, std::string("the solo artifact boss loot (") + tableId + ")");
+                    }
+                }
+            }
+        }
     }
     // The gatherable rows with a node in the world: the records of the regions (natural nodes), the capital nodes and quest objects, the
     // skinning of the creature slices; their game events and their loot items.
@@ -1127,7 +1237,7 @@ void QuestSupport::build() {
             if (!gamedata::is_possession(task.type) || task.minGearScore != 0 || task.itemName.empty()) {
                 continue;
             }
-            if (task.chestChance > 0.0 && chest_drop(index.anyChest, index.chestTags, index.chestTagTerritories, task)) {
+            if (task.chestChance > 0.0 && (chest_drop(index.anyChest, index.chestTags, index.chestTagTerritories, task) || ce_poi_has_matching_chest(data, options.poiData, options.chestData, task))) {
                 index.gives[at].push_back(lower_text(task.itemName));
                 index.questItems.emplace(lower_text(task.itemName), "the quest drop of a chest");
             }
@@ -1490,11 +1600,15 @@ QuestSupport::Row QuestSupport::evaluate(std::uint32_t at, const BoardMission* m
             std::string group;
             bool supported = false;
             if (persons == index.persons.end()) {
-                // Stage QG4: the cause of the missing slot (a person of an instance, of the old introduction world, of an event spawn, no
-                // placement in the data).
-                const auto [apartGroup, detail] = apart_cause(options.interactionData, npc->id);
-                reason = "the NPC " + npc->id + " has no person slot in the interaction data; " + detail;
-                group = apartGroup;
+                if (const auto inst = index.instancePersons.find(lower_text(npc->id)); inst != index.instancePersons.end()) {
+                    supported = true;
+                } else {
+                    // Stage QG4: the cause of the missing slot (a person of an instance, of the old introduction world, of an event spawn, no
+                    // placement in the data).
+                    const auto [apartGroup, detail] = apart_cause(options.interactionData, npc->id);
+                    reason = "the NPC " + npc->id + " has no person slot in the interaction data; " + detail;
+                    group = apartGroup;
+                }
             } else {
                 for (const gamedata::InteractionObject* object : persons->second) {
                     if (object->person->unresolved.empty()) {
@@ -1741,7 +1855,7 @@ QuestSupport::Row QuestSupport::evaluate(std::uint32_t at, const BoardMission* m
                 tags += (tags.empty() ? "" : ",") + tag;
             }
             // Stage QG3: a task with no tag, an empty task of a template, and a tag with no shape (with the cause of the data) stay apart.
-            if (task.poiTags.empty() && ce_poi_fallback(data, options.poiData, task)) {
+            if (task.poiTags.empty() && ce_poi_fallback(data, options.poiData, task, options.chestData)) {
                 // Phase 12 (stage B3): a blank POITag go-to task of 99C_MSQ_03_AncientBridge or 99E_MSQ_10_ToCaerDun with a real pin next
                 // to it: the CE POI fallback of the runtime (world/poi_fallback.h).
                 fact.supplier = "the CE POI fallback (55 m around the real pin of the adjacent task) of the blank POITag";
@@ -1751,10 +1865,17 @@ QuestSupport::Row QuestSupport::evaluate(std::uint32_t at, const BoardMission* m
                             "goals: roadmap 4.5, 5.4)"
                           : (task.pin ? "the task has no POITag: a pin task (OverrideLocation) with no place of the data (it never completes)"
                                       : "the task has no POITag: a blank cell of the data, no place (it never completes)"));
-            } else if (ce_poi_fallback(data, options.poiData, task)) {
+            } else if (ce_poi_fallback(data, options.poiData, task, options.chestData)) {
                 // Phase 12 (stage 12B + B3): the CE POI fallback of the runtime (world/poi_fallback.h): a CE approximation, not QG3 geometry.
                 fact.supplier = "the CE POI fallback (55 m around a real quest pin or fit point) of " + (tags.empty() ? std::string("the blank POITag") : tags);
-            } else if (options.poiData == nullptr || !options.poiData->knows(task.poiTags)) {
+            } else if (options.poiData == nullptr
+                       || !(task.type != task_type::kExitPoi
+                                ? std::any_of(task.poiTags.begin(), task.poiTags.end(),
+                                              [&](const std::string& tag) { return options.poiData->knows(std::vector<std::string>{tag}); })
+                                : options.poiData->knows(task.poiTags))) {
+                // Phase 14A: a go-to or patrol task completes in a point of interest of any of its tags (PoiData::inside: the runtime
+                // Plan::in_place), so one shaped tag of the task is enough (95A_S02_VoicesoftheDesert: CrowsNest_50426 and CrowsNest_30334
+                // have a shape, CrowsNest_40431 has none). An exit task needs a shape of each tag (finding QR8C-R7).
                 block("no point of interest shape of the tags " + tags + " in the POI data" + poi_causes(options.poiData, task.poiTags));
             } else {
                 fact.supplier = "the point of interest " + tags;
@@ -1768,17 +1889,26 @@ QuestSupport::Row QuestSupport::evaluate(std::uint32_t at, const BoardMission* m
             const std::unordered_set<std::string>* categories =
                 task.gameMode.empty() ? &index.killCategories
                                       : (modeCategories != index.modeKillCategories.end() ? &modeCategories->second : nullptr);
-            for (const std::string& target : task.targets) {
-                creatures.push_back(target);
-                if (found.empty() && categories != nullptr && categories->count(target) != 0) {
-                    found = target;
+            if (task.targets.empty()) {
+                if (categories != nullptr && !categories->empty()) {
+                    found = "any creature";
+                }
+            } else {
+                for (const std::string& target : task.targets) {
+                    creatures.push_back(target);
+                    if (found.empty() && categories != nullptr && categories->count(target) != 0) {
+                        found = target;
+                    }
                 }
             }
-            // Stage QG2a (research quest-gaps.md section 8): KillEnemyWeaponID names an ability table of a weapon (a filter: the kill with
-            // that weapon), or an item; one row names neither (Turkey).
+            // Stage QG2a / Phase 14D-2: KillEnemyWeaponID names an ability table of a weapon (a filter: Quests::killed resolves the
+            // killer's active weapon mastery ability table), or an item; one row names neither (Turkey).
             if (!task.weapon.empty() && weapon_filter(task.weapon)) {
-                block("KillEnemyWeaponID " + task.weapon + " is a weapon filter (an ability table of a weapon, not an item): the backend has no "
-                      "weapon of a kill");
+                if (found.empty()) {
+                    block("no creature of a spawn point has a vitals category of the task");
+                } else {
+                    fact.supplier = "the kills of " + found + " with " + task.weapon;
+                }
             } else if (!task.weapon.empty() && (options.itemCatalog == nullptr || options.itemCatalog->find(task.weapon) == nullptr)) {
                 block("KillEnemyWeaponID " + task.weapon + " names no item and no ability table of the data");
             } else if (!task.weapon.empty()) {
@@ -1918,6 +2048,8 @@ QuestSupport::Row QuestSupport::evaluate(std::uint32_t at, const BoardMission* m
                 for (const gamedata::InteractionObject* object : persons->second) {
                     resolved = resolved || object->person->unresolved.empty();
                 }
+            } else if (index.instancePersons.count(lower_text(task.itemName)) != 0) {
+                resolved = true;
             }
             const gamedata::ConversationData* conversations = m_world.persons().data();
             const bool known = conversations != nullptr
@@ -1966,7 +2098,7 @@ QuestSupport::Row QuestSupport::evaluate(std::uint32_t at, const BoardMission* m
                 }
             }
             // Stage QG5a: the quest drop of a chest (ChestDropProbability): an ordinary chest in a point of interest of its tags.
-            const bool chestDrop = task.type != task_type::kEquipItem && task.minGearScore == 0 && task.chestChance > 0.0 && chest_drop(index.anyChest, index.chestTags, index.chestTagTerritories, task);
+            const bool chestDrop = task.type != task_type::kEquipItem && task.minGearScore == 0 && task.chestChance > 0.0 && (chest_drop(index.anyChest, index.chestTags, index.chestTagTerritories, task) || ce_poi_has_matching_chest(data, options.poiData, options.chestData, task));
             const std::string item = lower_text(task.itemName);
             if (trimmed_blank(task.itemName)) {
                 block(blank_item(row.kind));
@@ -2104,6 +2236,57 @@ QuestSupport::Row QuestSupport::evaluate(std::uint32_t at, const BoardMission* m
         case task_type::kFishingReel:
             fact.supplier = "a reel of the fishing runtime";
             break;
+        case task_type::kSalvageItem: {
+            const std::string name = trimmed_copy(task.itemName);
+            const std::string item = lower_text(name);
+            const gamedata::FishingData* fish = m_world.options().fishingData;
+            if (name.empty()) {
+                block(blank_item(row.kind));
+            } else if (options.itemCatalog == nullptr || options.itemCatalog->find(name) == nullptr) {
+                block("the item catalog has no " + name);
+            } else if (!m_world.inventory().salvageable_gear(name)) {
+                block("the item " + name + " is not salvageable in the inventory runtime");
+            } else if (const auto world = index.items.find(item); world != index.items.end()) {
+                fact.supplier = "the salvage of " + name + " (" + world->second + ")";
+            } else if (fish != nullptr && fish->loaded() && fish->find_catchable(name) != nullptr) {
+                fact.supplier = "the salvage of " + name + " (caught in the fishing runtime)";
+            } else if (const auto quest = index.questItems.find(item); quest != index.questItems.end()) {
+                fact.supplier = "the salvage of " + name + " (" + quest->second + "; the history decides)";
+                fact.questItem = item;
+            } else {
+                const auto [source, causes] = item_causes(task, false);
+                fact.itemSource = source;
+                block("no supported source gives the item " + name + " (" + causes + ")");
+            }
+            break;
+        }
+        case task_type::kHouseScore: {
+            const gamedata::HousingData* housing = m_world.options().housingData;
+            if (housing == nullptr || !housing->loaded()) {
+                block("taskhousescore: the backend has no loaded housing data");
+            } else {
+                fact.supplier = "owning a house in the housing runtime";
+            }
+            break;
+        }
+        case task_type::kQuickCourse: {
+            const std::string course = trimmed_copy(task.itemName);
+            if (course.empty()) {
+                block("taskquickcourse with no ItemName: the task names no course");
+            } else {
+                fact.supplier = "completing the mount race course " + course + " while mounted";
+            }
+            break;
+        }
+        case task_type::kFishingHotspotAny: {
+            const gamedata::FishingData* fish = m_world.options().fishingData;
+            if (fish == nullptr || !fish->loaded() || fish->hotspots().empty()) {
+                block("taskfishinghotspotany: the backend has no loaded fishing hotspots");
+            } else {
+                fact.supplier = "a hotspot catch of the fishing runtime";
+            }
+            break;
+        }
         case task_type::kFishingCatchAnyFish:
             fact.supplier = "each catch of the fishing runtime";
             break;
@@ -2162,7 +2345,7 @@ QuestSupport::Row QuestSupport::evaluate(std::uint32_t at, const BoardMission* m
             const bool shaped = (options.poiData != nullptr && options.poiData->loaded()
                                  && std::any_of(task.poiTags.begin(), task.poiTags.end(),
                                                 [&](const std::string& tag) { return options.poiData->knows(std::vector<std::string>{tag}); }))
-                                || ce_poi_fallback(data, options.poiData, task).has_value();
+                                || ce_poi_fallback(data, options.poiData, task, options.chestData).has_value();
             if (!shaped) {
                 std::string tags;
                 for (const std::string& tag : task.poiTags) {
@@ -2225,9 +2408,10 @@ QuestSupport::Row QuestSupport::evaluate(std::uint32_t at, const BoardMission* m
         }
         destination = mission->territory;
     }
-    // Stage QG6b: the standing of a board mission goes to the territory of its board (the hand-in at the board, and the origin of the
-    // instance for GrantRewardsToOriginTerritory: Quests::reward_join), with no fallback (a territory with no standing row refuses).
-    const std::uint16_t standingAt = mission != nullptr ? mission->territory
+    // Stage QG6b / Phase 14B: the standing of a board mission goes to the territory of its board, falling back via
+    // Quests::standing_territory to kNewStartTerritory for unowned wilderness territories (Great Cleave 3, Shattered Mountain 7,
+    // First Light 9) whose ProgressionTables have no standing row.
+    const std::uint16_t standingAt = mission != nullptr ? m_world.quests().standing_territory(mission->territory, kNewStartTerritory)
                                                         : m_world.quests().standing_territory(destination,
                                                                                               objective.exclusiveTerritory.value_or(kNewStartTerritory));
     const QuestError reward = m_world.quests().reward_join(SkillSet{}, payer, standingAt, join, detail);
@@ -2412,6 +2596,9 @@ void QuestSupport::play(const SupportProfile& profile, const std::vector<Row>& f
         }
         const auto slots = index.persons.find(lower_text(objective.destination));
         if (slots == index.persons.end()) {
+            if (index.instancePersons.count(lower_text(objective.destination)) != 0) {
+                return std::string{};
+            }
             return "the hand-in: the NPC " + objective.destination + " has no person slot in the interaction data";
         }
         history.scratch.achievements.assign(bits.begin(), bits.end());
@@ -2832,12 +3019,14 @@ void QuestSupport::play(const SupportProfile& profile, const std::vector<Row>& f
                     sync();
                     for (const auto& [npc, state] : found->second) {
                         const auto slots = index.persons.find(lower_text(npc->id));
-                        if (slots == index.persons.end()) {
+                        const bool isInstancePerson = index.instancePersons.count(lower_text(npc->id)) != 0;
+                        if (slots == index.persons.end() && !isInstancePerson) {
                             continue;
                         }
-                        const bool present = std::any_of(slots->second.begin(), slots->second.end(), [&](const gamedata::InteractionObject* object) {
-                            return object->person->unresolved.empty() && persons.present(history.scratch, *object->person);
-                        });
+                        const bool present = isInstancePerson
+                            || std::any_of(slots->second.begin(), slots->second.end(), [&](const gamedata::InteractionObject* object) {
+                                   return object->person->unresolved.empty() && persons.present(history.scratch, *object->person);
+                               });
                         if (present && persons.selected_state(history.scratch, *npc) == static_cast<std::int32_t>(state)) {
                             origin = objective.exclusiveTerritory.value_or(0);
                             break;
@@ -3079,9 +3268,75 @@ json QuestSupport::manifest(const std::vector<SupportProfile>& profiles) {
                               {"boardMissionsRunnable", boardMissionsRun},
                               {"levelCap", m_index->levelCap},
                               {"groups", groupCounts},
+                              {"bridgedAchievements", m_world.quests().blocked_achievement_bridge().size()},
                               {"primaryProfile", profiles.empty() ? std::string{} : profiles.front().id},
                               {"primaryCompletable", primary == nullptr ? 0 : std::count(primary->played.begin(), primary->played.end(), true)}};
     return document;
+}
+
+std::unordered_map<std::string, std::vector<std::string>> QuestSupport::blocked_achievement_bridge() {
+    std::unordered_map<std::string, std::vector<std::string>> bridge;
+    const gamedata::QuestData* data = m_world.options().questData;
+    if (data == nullptr || !data->loaded()) {
+        return bridge;
+    }
+    build();
+    const auto& objectives = data->objectives();
+    std::vector<bool> supported(objectives.size(), false);
+    for (std::uint32_t at = 0; at < objectives.size(); ++at) {
+        if (const auto found = m_index->boardMissions.find(objectives[at].crc);
+            found != m_index->boardMissions.end() && !found->second.empty()) {
+            for (const BoardMission& candidate : found->second) {
+                if (evaluate(at, &candidate).supported) {
+                    supported[at] = true;
+                    break;
+                }
+            }
+        } else {
+            supported[at] = evaluate(at).supported;
+        }
+    }
+    struct Producer {
+        bool anySupported{false};
+        std::vector<std::string> blockedReqs;
+    };
+    std::unordered_map<std::string, Producer> producers;
+    auto record = [&](const std::string& rawAch, std::uint32_t at) {
+        const std::string key = lower_text(trimmed_copy(rawAch));
+        if (key.empty()) {
+            return;
+        }
+        Producer& entry = producers[key];
+        if (supported[at]) {
+            entry.anySupported = true;
+            return;
+        }
+        const std::string req = trimmed_copy(objectives[at].required);
+        if (std::find(entry.blockedReqs.begin(), entry.blockedReqs.end(), req) == entry.blockedReqs.end()) {
+            entry.blockedReqs.push_back(req);
+        }
+    };
+    for (std::uint32_t at = 0; at < objectives.size(); ++at) {
+        const QuestObjective& objective = objectives[at];
+        if (!objective.achievement.empty()) {
+            record(objective.achievement, at);
+        }
+        for (const QuestNode& node : objective.nodes) {
+            if (node.task == gamedata::kNoTask) {
+                continue;
+            }
+            const QuestTask& task = data->task(node.task);
+            if (task.type == task_type::kUnlockAchievement || task.type == task_type::kTemporaryUnlockAchievement) {
+                record(task.itemName, at);
+            }
+        }
+    }
+    for (auto& [key, entry] : producers) {
+        if (!entry.anySupported && !entry.blockedReqs.empty()) {
+            bridge.emplace(key, std::move(entry.blockedReqs));
+        }
+    }
+    return bridge;
 }
 
 } // namespace soulwarden::backend::world

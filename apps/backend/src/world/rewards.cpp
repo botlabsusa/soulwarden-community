@@ -543,6 +543,24 @@ std::vector<KillReward> Rewards::killed(Entity& creature) {
             const std::uint64_t gates = m_counts.lootGates;
             reward.items = roll(*vitals, context, forced, share.loot);
             reward.lootGate = m_counts.lootGates != gates;
+            // Phase 14B: solo offline artifact drops on boss kills inside running expeditions, trials, raids, and Catacombs,
+            // rolling from the vanilla PvE artifact reward tables (Mutations, Solo Trials, Trials, Darkness, S8 Artifacts).
+            static constexpr std::array<const char*, 5> kSoloArtifactBossTables{
+                "Loot_MutDiff1T1_FLXpac", "DailySoloTrials", "AwardSwampBeastEvent", "DarknessMajor2EventLoot65", "S8Grant_Artifacts"};
+            const bool isInstanceBoss = creature.space != kMainSpace
+                                        && (creatureType == "DungeonBoss" || creatureType == "Boss" || creatureType == "Named"
+                                            || creatureType == "Solo_Trial_Boss" || creatureType == "CatacombsBoss"
+                                            || creatureType == "CatacombsMiniBoss" || creatureType == "RaidBoss");
+            if (isInstanceBoss && (forced || m_world.random_unit() < 0.15F)) {
+                const std::size_t pick = static_cast<std::size_t>(m_world.random_unit() * static_cast<float>(kSoloArtifactBossTables.size()))
+                                         % kSoloArtifactBossTables.size();
+                if (const gamedata::LootTable* artTable = m_tables->table(kSoloArtifactBossTables[pick]); artTable != nullptr) {
+                    const std::size_t tableIndex = static_cast<std::size_t>(artTable - m_tables->data().tables.data());
+                    for (LootDrop& artDrop : roll_root(static_cast<std::uint32_t>(tableIndex), context)) {
+                        reward.items.push_back(std::move(artDrop));
+                    }
+                }
+            }
         }
         // The quest drops of the character (stage 1.8c, world/quests.h): an item of a possession task whose ItemDropVC names a vitals
         // category of the victim. They go with the loot (its part of the loot bag), in the transaction of the reward.

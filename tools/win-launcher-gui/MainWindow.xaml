@@ -800,7 +800,7 @@
                 <RadioButton x:Name="TabWorld" Style="{StaticResource Pill}" GroupName="adminTab" Content="World &amp; Systems" Checked="AdminTab_Checked"/>
                 <RadioButton x:Name="TabGuests" Style="{StaticResource Pill}" GroupName="adminTab" Content="Guest Accounts" Checked="AdminTab_Checked"/>
                 <RadioButton x:Name="TabEndgame" Style="{StaticResource Pill}" GroupName="adminTab" Content="Phase 5 &amp; 6" Checked="AdminTab_Checked" Margin="0"
-                             ToolTip="Mounts &amp; Riding · Salvage &amp; Repair · Shrine &amp; Travel Network · Mutated Expeditions · Phase 9 Endgame Gear &amp; Respec"/>
+                             ToolTip="Mounts &amp; Riding · Salvage &amp; Repair · Shrine &amp; Travel Network · Mutated Expeditions · Phase 9 Endgame Gear &amp; Respec · Phases 11–13 Lore, Quest Support &amp; World Clock"/>
               </WrapPanel>
             </DockPanel>
             <Border x:Name="GuestBanner" Visibility="Collapsed" Background="#232B38" BorderBrush="#3A4758" BorderThickness="1" CornerRadius="8" Padding="12,8" Margin="0,0,0,12">
@@ -1941,6 +1941,137 @@
                     <Ellipse x:Name="P9ServerDot" Width="8" Height="8" Fill="#5F6B7A" Margin="0,0,8,0" VerticalAlignment="Center"/>
                     <TextBlock x:Name="P9ServerStatus" Text="Not loaded yet." Foreground="#8D98A8" FontSize="12" TextWrapping="Wrap" VerticalAlignment="Center"/>
                   </DockPanel>
+                </StackPanel>
+              </Border>
+              <!-- Phases 11-13: lore progress, live quest support, day/night world clock -->
+              <Border Background="#11171F" BorderBrush="#2E3A4A" BorderThickness="1" CornerRadius="8" Padding="14,12" Margin="0,0,0,10">
+                <StackPanel>
+                  <DockPanel Margin="0,0,0,8">
+                    <Button x:Name="P11RefreshButton" DockPanel.Dock="Right" Style="{StaticResource GhostButton}" Content="Refresh" FontSize="12" Height="30" Click="P11Refresh_Click"/>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                      <TextBlock Text="PHASES 11–13 · WORLD &amp; QUEST POLISH" Foreground="#D4A44C" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                      <TextBlock Text="Lore progress · Quest support · Day/Night clock" Foreground="#5F6B7A" FontSize="12" Margin="12,0,0,0" VerticalAlignment="Center"/>
+                    </StackPanel>
+                  </DockPanel>
+                  <Grid>
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="*"/>
+                      <ColumnDefinition Width="12"/>
+                      <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Border Grid.Column="0" Background="#171E28" BorderBrush="#263140" BorderThickness="1" CornerRadius="6" Padding="10,8">
+                      <StackPanel>
+                        <DockPanel Margin="0,0,0,6">
+                          <Border DockPanel.Dock="Right" CornerRadius="9" Background="#232B38" Padding="8,2" VerticalAlignment="Center">
+                            <TextBlock Text="/characters/{id}/lore" Foreground="#8D98A8" FontSize="10" FontFamily="Consolas"/>
+                          </Border>
+                          <TextBlock Text="LORE PROGRESS · selected character" Foreground="#8D98A8" FontSize="10" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        </DockPanel>
+                        <UniformGrid Columns="2" Margin="0,0,0,8">
+                          <Border Background="#11171F" BorderBrush="#263140" BorderThickness="1" CornerRadius="6" Padding="10,6" Margin="0,0,6,0">
+                            <StackPanel>
+                              <TextBlock Text="LORE ACHIEVEMENTS READ" Foreground="#6F7B8B" FontSize="10" FontWeight="SemiBold"/>
+                              <TextBlock x:Name="P11LoreRead" Text="—" Foreground="#F1D38E" FontSize="14" FontWeight="SemiBold" Margin="0,2,0,0" ToolTip="readCount / totalLoreAchievements"/>
+                            </StackPanel>
+                          </Border>
+                          <Border Background="#11171F" BorderBrush="#263140" BorderThickness="1" CornerRadius="6" Padding="10,6">
+                            <StackPanel>
+                              <TextBlock Text="LORE PAGES IN WORLD" Foreground="#6F7B8B" FontSize="10" FontWeight="SemiBold"/>
+                              <TextBlock x:Name="P11LorePages" Text="—" Foreground="#F1D38E" FontSize="14" FontWeight="SemiBold" Margin="0,2,0,0" ToolTip="totalLorePages: lore page objects in the interaction data"/>
+                            </StackPanel>
+                          </Border>
+                        </UniformGrid>
+                        <Grid Height="118">
+                          <ListBox x:Name="P11LoreList" Style="{StaticResource GuestListBox}" FontFamily="Consolas" FontSize="11"/>
+                          <TextBlock x:Name="P11LoreEmpty" Text="No lore pages read yet." Foreground="#6F7B8B" FontSize="12" Margin="6,4" IsHitTestVisible="False"/>
+                        </Grid>
+                        <DockPanel Margin="0,8,0,0">
+                          <Ellipse x:Name="P11LoreDot" Width="8" Height="8" Fill="#5F6B7A" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                          <TextBlock x:Name="P11LoreStatus" Text="Not loaded yet." Foreground="#8D98A8" FontSize="12" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                        </DockPanel>
+                      </StackPanel>
+                    </Border>
+                    <Border Grid.Column="2" Background="#171E28" BorderBrush="#263140" BorderThickness="1" CornerRadius="6" Padding="10,8">
+                      <StackPanel>
+                        <DockPanel Margin="0,0,0,6">
+                          <Border DockPanel.Dock="Right" CornerRadius="9" Background="#232B38" Padding="8,2" VerticalAlignment="Center">
+                            <TextBlock Text="/catalog/quest-support" Foreground="#8D98A8" FontSize="10" FontFamily="Consolas"/>
+                          </Border>
+                          <TextBlock Text="LIVE QUEST SUPPORT" Foreground="#8D98A8" FontSize="10" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        </DockPanel>
+                        <UniformGrid Columns="2" Margin="0,0,0,8">
+                          <Border Background="#11171F" BorderBrush="#263140" BorderThickness="1" CornerRadius="6" Padding="10,6" Margin="0,0,6,0">
+                            <StackPanel>
+                              <TextBlock Text="PLAYABLE QUESTS" Foreground="#6F7B8B" FontSize="10" FontWeight="SemiBold"/>
+                              <TextBlock x:Name="P11QuestOverall" Text="—" Foreground="#F1D38E" FontSize="14" FontWeight="SemiBold" Margin="0,2,0,0" ToolTip="counts.supported / counts.rows of the live support manifest"/>
+                            </StackPanel>
+                          </Border>
+                          <Border Background="#11171F" BorderBrush="#263140" BorderThickness="1" CornerRadius="6" Padding="10,6">
+                            <StackPanel>
+                              <TextBlock Text="MAIN STORY QUEST TYPE" Foreground="#6F7B8B" FontSize="10" FontWeight="SemiBold"/>
+                              <TextBlock x:Name="P11QuestMsq" Text="—" Foreground="#F1D38E" FontSize="14" FontWeight="SemiBold" Margin="0,2,0,0"
+                                         ToolTip="Objectives whose type is MainStoryQuest, supported / total. The manifest has no separate MSQ-chain field; the tracked 255-quest MSQ chain is a subset of these rows."/>
+                            </StackPanel>
+                          </Border>
+                        </UniformGrid>
+                        <TextBlock x:Name="P11QuestDetail" Text="Supported by kind: —" Foreground="#C9D0DA" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,2"/>
+                        <TextBlock x:Name="P11QuestPrimary" Text="" Foreground="#8D98A8" FontSize="12" TextWrapping="Wrap"/>
+                        <DockPanel Margin="0,8,0,0">
+                          <Ellipse x:Name="P11QuestDot" Width="8" Height="8" Fill="#5F6B7A" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                          <TextBlock x:Name="P11QuestStatus" Text="Not loaded yet." Foreground="#8D98A8" FontSize="12" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                        </DockPanel>
+                      </StackPanel>
+                    </Border>
+                  </Grid>
+                  <Border Background="#171E28" BorderBrush="#263140" BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="0,10,0,0">
+                    <StackPanel>
+                      <DockPanel Margin="0,0,0,6">
+                        <Border DockPanel.Dock="Right" CornerRadius="9" Background="#232B38" Padding="8,2" VerticalAlignment="Center">
+                          <TextBlock Text="GET /state · POST /commands set_world_time" Foreground="#8D98A8" FontSize="10" FontFamily="Consolas"/>
+                        </Border>
+                        <TextBlock Text="DAY/NIGHT WORLD CLOCK · whole world" Foreground="#8D98A8" FontSize="10" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                      </DockPanel>
+                      <UniformGrid Columns="4" Margin="0,0,0,8">
+                        <Border Background="#11171F" BorderBrush="#263140" BorderThickness="1" CornerRadius="6" Padding="10,6" Margin="0,0,6,0">
+                          <StackPanel>
+                            <TextBlock Text="PHASE" Foreground="#6F7B8B" FontSize="10" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="P11ClockPhase" Text="—" Foreground="#F1D38E" FontSize="14" FontWeight="SemiBold" Margin="0,2,0,0"/>
+                          </StackPanel>
+                        </Border>
+                        <Border Background="#11171F" BorderBrush="#263140" BorderThickness="1" CornerRadius="6" Padding="10,6" Margin="0,0,6,0">
+                          <StackPanel>
+                            <TextBlock Text="WORLD TIME" Foreground="#6F7B8B" FontSize="10" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="P11ClockTime" Text="—" Foreground="#F1D38E" FontSize="14" FontWeight="SemiBold" Margin="0,2,0,0"/>
+                          </StackPanel>
+                        </Border>
+                        <Border Background="#11171F" BorderBrush="#263140" BorderThickness="1" CornerRadius="6" Padding="10,6" Margin="0,0,6,0">
+                          <StackPanel>
+                            <TextBlock Text="NEXT PHASE" Foreground="#6F7B8B" FontSize="10" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="P11ClockNext" Text="—" Foreground="#F1D38E" FontSize="14" FontWeight="SemiBold" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                          </StackPanel>
+                        </Border>
+                        <Border Background="#11171F" BorderBrush="#263140" BorderThickness="1" CornerRadius="6" Padding="10,6">
+                          <StackPanel>
+                            <TextBlock Text="CYCLE" Foreground="#6F7B8B" FontSize="10" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="P11ClockCycle" Text="—" Foreground="#F1D38E" FontSize="14" FontWeight="SemiBold" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                          </StackPanel>
+                        </Border>
+                      </UniformGrid>
+                      <WrapPanel>
+                        <TextBlock Text="SET PHASE" Foreground="#8D98A8" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,10,6"/>
+                        <Button x:Name="P11SetDawnButton" Style="{StaticResource GhostButton}" Content="Dawn" FontSize="12" Height="32" Margin="0,0,6,6" Click="P11SetPhase_Click" Tag="dawn"/>
+                        <Button x:Name="P11SetDayButton" Style="{StaticResource GhostButton}" Content="Day" FontSize="12" Height="32" Margin="0,0,6,6" Click="P11SetPhase_Click" Tag="day"/>
+                        <Button x:Name="P11SetDuskButton" Style="{StaticResource GhostButton}" Content="Dusk" FontSize="12" Height="32" Margin="0,0,6,6" Click="P11SetPhase_Click" Tag="dusk"/>
+                        <Button x:Name="P11SetNightButton" Style="{StaticResource GhostButton}" Content="Night" FontSize="12" Height="32" Margin="0,0,6,6" Click="P11SetPhase_Click" Tag="night"/>
+                        <Button x:Name="P11ClockRefreshButton" Style="{StaticResource GhostButton}" Content="Refresh Clock" FontSize="12" Height="32" Margin="6,0,6,6" Click="P11ClockRefresh_Click"/>
+                        <TextBlock x:Name="P11PauseNote" Text="Pause/resume: not offered by the backend (the world clock always runs)." Foreground="#6F7B8B" FontSize="11" VerticalAlignment="Center" Margin="4,0,0,6"/>
+                      </WrapPanel>
+                      <DockPanel Margin="0,4,0,0">
+                        <Ellipse x:Name="P11ClockDot" Width="8" Height="8" Fill="#5F6B7A" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="P11ClockStatus" Text="Not loaded yet." Foreground="#8D98A8" FontSize="12" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                      </DockPanel>
+                    </StackPanel>
+                  </Border>
                 </StackPanel>
               </Border>
             </StackPanel>

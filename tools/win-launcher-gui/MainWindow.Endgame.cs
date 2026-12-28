@@ -140,10 +140,11 @@ public partial class MainWindow
             foreach (var card in new[] { "mount", "salvage", "travel", "mut" })
                 EndgameLine(card, "AdminToken not configured (Guest mode)", LogLevel.Warn);
             SetPhase9Enabled(false);
+            SetPhase11Enabled(false);
         }
     }
 
-    private UIElement[] EndgameControls() => _endgameControlsCache ??= EndgameControlsCore().Concat(Phase9Controls()).ToArray();
+    private UIElement[] EndgameControls() => _endgameControlsCache ??= EndgameControlsCore().Concat(Phase9Controls()).Concat(Phase11Controls()).ToArray();
     private UIElement[]? _endgameControlsCache;
     private UIElement[] EndgameControlsCore() => new UIElement[]
     {
@@ -180,6 +181,7 @@ public partial class MainWindow
         await LoadTravelAsync();
         await LoadMutatorsAsync();
         await LoadPhase9Async();
+        await LoadPhase11Async();
         _endgameLoadedOnce = true;
     }
 
@@ -234,6 +236,7 @@ public partial class MainWindow
         await LoadSalvageAsync();
         await LoadTravelAsync();
         await LoadPhase9CharacterAsync();
+        await LoadPhase11LoreAsync();
     }
 
     private async Task LoadPlacesAsync(string host, string port, string token)

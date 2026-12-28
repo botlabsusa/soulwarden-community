@@ -1,4 +1,5 @@
 #include "world/world.h"
+#include "world/quest_support.h"
 
 #include <algorithm>
 #include <cctype>
@@ -127,6 +128,13 @@ World::World(const WorldClock& clock,
     m_random = options.randomSeed;
     m_quests.set_pois(options.poiData);
     m_quests.set_triggers(options.triggerData);
+    // Phase 16: automatic blocked-step chain bridge for full-catalog worlds.
+    if (options.questData != nullptr && options.questData->loaded() && options.conversationData != nullptr
+        && options.conversationData->loaded() && options.itemCatalog != nullptr && options.itemCatalog->loaded()
+        && options.poiData != nullptr && options.poiData->loaded()) {
+        QuestSupport support(*this);
+        m_quests.set_blocked_achievement_bridge(support.blocked_achievement_bridge());
+    }
 }
 
 World::~World() {

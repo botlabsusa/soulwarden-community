@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <optional>
 #include <set>
+#include <unordered_map>
 #include <string>
 #include <vector>
 
@@ -219,6 +220,11 @@ public:
     /** Stage 1.8b: the client hands in a quest (794, the CRC-32 of the ObjectiveID). */
     QuestRequest hand_in(Entity& character, std::uint32_t objectiveCrc);
     /**
+     * Phase 14E: opens a conversation with an expedition/instance interior NPC belonging to the current running level space of the
+     * character (either a level interaction object such as NPC_Heretic or a levelScript person apart such as Barkimedes/MaraRosa/Druid).
+     */
+    bool open_instance_npc(Entity& character, const std::string& npcId);
+    /**
      * Code review of stage 2.5c, finding PR5C-R1: the interaction system accepted a new use of any source for the character. Its conversation
      * (also a closed one) is not a source any more.
      */
@@ -258,7 +264,7 @@ private:
     /** The presence rule of the binding itself (present() adds the stand-in of stage 12A). */
     [[nodiscard]] bool own_present(const Entity& character, const gamedata::PersonBinding& person) const;
     /** @return The person binding of the object of a conversation, or null (the data changed: no such object). */
-    [[nodiscard]] const gamedata::PersonBinding* binding_of(const PersonConversation& conversation) const;
+    [[nodiscard]] const gamedata::PersonBinding* binding_of(const Entity& character, const PersonConversation& conversation) const;
     /** Ends the conversation of a character (its value); `cause` for the log. */
     void forget(Entity& character, const char* cause);
     /**
@@ -276,6 +282,8 @@ private:
     PersonCounts m_counts;
     /** The characters with a person conversation (MP-8). */
     std::set<EntityId> m_talking;
+    /** Phase 14E: active instance-NPC person bindings for characters conversing inside a running expedition/instance space. */
+    std::unordered_map<EntityId, gamedata::PersonBinding> m_instanceBindings;
     /** The characters whose bits changed since the last tick, with a person conversation or a grant of a person. */
     std::set<EntityId> m_recheck;
     std::uint64_t m_serial{0};

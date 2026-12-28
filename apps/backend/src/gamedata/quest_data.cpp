@@ -1,6 +1,7 @@
 #include "gamedata/quest_data.h"
 
 #include <algorithm>
+#include <unordered_set>
 #include <cmath>
 #include <fstream>
 #include <sstream>
@@ -707,6 +708,7 @@ void QuestData::bind_missions(const MissionData& missions) {
     m_fileTasks = m_tasks.size();
     m_missions.clear();
     m_variants.clear();
+    m_syntheticMissions.clear();
     m_missionEvents.clear();
     if (!m_loaded || !missions.loaded()) {
         return;
@@ -748,6 +750,200 @@ void QuestData::bind_missions(const MissionData& missions) {
             binding.objective = &base;
         }
         m_missions.emplace(row.crc, std::move(binding));
+    }
+    // Stage 14C: bind unreferenced PvE open-world faction mission templates (FM_*_objective with ExclusiveTerritory,
+    // excluding PvP missions) so Faction Representative NPCs can grant and complete them with M_ReturnToGiver.
+    std::unordered_set<std::uint32_t> boundObjectives;
+    std::unordered_map<std::uint16_t, std::string> territoryRewardEvent;
+    for (const MissionRow& row : missions.missions()) {
+        if (row.objectiveCrc != 0) {
+            boundObjectives.insert(row.objectiveCrc);
+        }
+        if (row.table == MissionTable::world && row.enabled && !row.pvp && !row.outpostDestination
+            && !row.excludeTerritories && row.territories.size() == 1 && !row.successEvent.empty()
+            && m_events.count(lower_text(row.successEvent)) != 0) {
+            territoryRewardEvent.emplace(row.territories.front(), row.successEvent);
+        }
+    }
+    // Phase 15: index real mission-data rows for FM_TimeTrial_* (to harvest their POITagOverride & reward) and
+    // for Dynamic Town Board / Community Goal runtime slot generation (ItemName / POITag / TerritoryID / KillCategory).
+    std::unordered_map<std::uint32_t, const MissionRow*> timeTrialSource;
+    const MissionRow* sampleExplorer = nullptr;
+    const MissionRow* sampleBounty = nullptr;
+    const MissionRow* sampleProcurer = nullptr;
+    for (const MissionRow& row : missions.missions()) {
+        const std::string objLower = lower_text(row.objective);
+        if (objLower.rfind("fm_timetrial_", 0) == 0 && !row.pvp && timeTrialSource.count(row.objectiveCrc) == 0) {
+            timeTrialSource.emplace(row.objectiveCrc, &row);
+        }
+        if (row.table == MissionTable::town && row.enabled && !row.pvp) {
+            if (sampleExplorer == nullptr && objLower == "cm_explorer_acquire_x_items_poitag"
+                && !row.excludeTerritories && row.territories.size() == 1 && row.territories.front() == 16
+                && !row.poiTags.empty() && !row.item.empty() && row.chestDropChance.value_or(0.0) > 0.0
+                && !row.successEvent.empty() && m_events.count(lower_text(row.successEvent)) != 0) {
+                sampleExplorer = &row;
+            }
+            if (sampleBounty == nullptr && objLower == "cm_bounty_kill_x_enemies"
+                && !row.excludeTerritories && row.territories.size() == 1 && row.territories.front() == 16
+                && !row.killCategory.empty() && row.killQuantity.value_or(0) > 0
+                && !row.successEvent.empty() && m_events.count(lower_text(row.successEvent)) != 0) {
+                sampleBounty = &row;
+            }
+            if (sampleProcurer == nullptr && objLower == "cm_procurer_acquire_x_items"
+                && !row.item.empty() && row.itemQuantity.value_or(0) > 0
+                && !row.successEvent.empty() && m_events.count(lower_text(row.successEvent)) != 0) {
+                sampleProcurer = &row;
+            }
+        }
+    }
+    for (const QuestObjective& objective : m_objectives) {
+        const std::string idLower = lower_text(objective.id);
+        const std::string typeLower = lower_text(objective.type);
+        const bool isTimeTrial = idLower.rfind("fm_timetrial_", 0) == 0 && timeTrialSource.count(objective.crc) != 0;
+        if (typeLower == "mission" && m_missions.count(objective.crc) == 0
+            && (isTimeTrial || boundObjectives.count(objective.crc) == 0)) {
+            if (idLower.rfind("fm_", 0) == 0 && idLower.find("pvp") == std::string::npos) {
+                const bool isWeaponMission = idLower.rfind("fm_killx_with_weapon_", 0) == 0;
+                const bool hasTerritory = objective.exclusiveTerritory && *objective.exclusiveTerritory != 0;
+                if (hasTerritory || isWeaponMission || isTimeTrial) {
+                    std::string successEvent = objective.successEvent;
+                    if (isTimeTrial) {
+                        const MissionRow* src = timeTrialSource[objective.crc];
+                        if (successEvent.empty() && !src->successEvent.empty() && m_events.count(lower_text(src->successEvent)) != 0) {
+                            successEvent = src->successEvent;
+                        }
+                    }
+                    if (successEvent.empty() && hasTerritory) {
+                        if (const auto rewardIt = territoryRewardEvent.find(*objective.exclusiveTerritory); rewardIt != territoryRewardEvent.end()) {
+                            successEvent = rewardIt->second;
+                        }
+                    }
+                    if (!successEvent.empty()) {
+                        MissionRow synth;
+                        synth.id = objective.id;
+                        synth.crc = objective.crc;
+                        synth.table = MissionTable::world;
+                        synth.objective = objective.id;
+                        synth.objectiveCrc = objective.crc;
+                        if (hasTerritory) {
+                            synth.territories = {*objective.exclusiveTerritory};
+                        } else if (isTimeTrial) {
+                            synth.territories = timeTrialSource[objective.crc]->territories;
+                        }
+                        if (isTimeTrial) {
+                            synth.poiTags = timeTrialSource[objective.crc]->poiTags;
+                        }
+                        synth.excludeTerritories = false;
+                        synth.goalType = "CustomPvE";
+                        synth.enabled = true;
+                        synth.custom = false;
+                        synth.pvp = false;
+                        synth.outpostDestination = false;
+                        synth.settlementDestination = true;
+                        synth.returnToGiver = true;
+                        synth.rewardsToOrigin = true;
+                        synth.successEvent = std::move(successEvent);
+                        if (idLower.rfind("fm_c_", 0) == 0) {
+                            synth.requiredFaction = "Covenant";
+                        } else if (idLower.rfind("fm_s_", 0) == 0) {
+                            synth.requiredFaction = "Syndicate";
+                        } else if (idLower.rfind("fm_m_", 0) == 0) {
+                            synth.requiredFaction = "Marauder";
+                        } else {
+                            synth.requiredFaction = "Any";
+                        }
+                        const MissionOverrides applied = isTimeTrial ? apply_overrides(synth, objective) : MissionOverrides{};
+                        if (!applied.refusals.empty()) {
+                            continue;
+                        }
+                        synth.custom = true;
+                        m_syntheticMissions.push_back(std::move(synth));
+                        const MissionRow& stored = m_syntheticMissions.back();
+                        MissionBinding binding;
+                        binding.row = &stored;
+                        binding.templateObjective = &objective;
+                        if (applied.variant) {
+                            m_variants.push_back(std::move(*applied.variant));
+                            binding.objective = &m_variants.back();
+                        } else {
+                            binding.objective = &objective;
+                        }
+                        m_missions.emplace(stored.crc, std::move(binding));
+                        continue;
+                    }
+                }
+            }
+        }
+        // Phase 15: Dynamic Town Board / Community Goal runtime slot generation (ItemName / POITag / TerritoryID /
+        // KillCategory / GiveItem / Timer) for CM_* and M_* town board templates (excluding M_community_goal_prototype
+        // and any PvP template).
+        const bool isDynamicTown =
+            (typeLower == "communitygoal" && idLower.rfind("cm_", 0) == 0
+             && idLower != "cm_bounty_kill_x_enemies" && idLower != "cm_procurer_acquire_x_items")
+            || (typeLower == "mission" && idLower.rfind("m_", 0) == 0
+                && idLower != "m_community_goal_prototype" && idLower.find("pvp") == std::string::npos);
+        if (!isDynamicTown || m_missions.count(objective.crc) != 0 || sampleExplorer == nullptr || sampleBounty == nullptr) {
+            continue;
+        }
+        const std::uint16_t slotTerritory = sampleExplorer->territories.front();
+        MissionRow synth;
+        synth.id = "TownDynamic_" + objective.id;
+        synth.crc = objective.crc;
+        synth.table = MissionTable::town;
+        synth.objective = objective.id;
+        synth.objectiveCrc = objective.crc;
+        synth.project = sampleBounty->project;
+        synth.projectCrc = sampleBounty->projectCrc;
+        synth.territories = {slotTerritory};
+        synth.excludeTerritories = false;
+        synth.goalType = "Explore";
+        synth.enabled = true;
+        synth.custom = false;
+        synth.pvp = false;
+        synth.outpostDestination = false;
+        synth.settlementDestination = true;
+        synth.returnToGiver = true;
+        synth.rewardsToOrigin = true;
+        synth.territoryOverride = slotTerritory;
+        synth.poiTags = sampleExplorer->poiTags;
+        synth.killCategory = sampleBounty->killCategory;
+        synth.killQuantity = sampleBounty->killQuantity.value_or(3U);
+        synth.timerSeconds = 3600.0;
+        synth.successEvent = (!objective.successEvent.empty() && m_events.count(lower_text(objective.successEvent)) != 0)
+                                 ? objective.successEvent
+                                 : sampleExplorer->successEvent;
+        if (idLower.find("merchant_transport") != std::string::npos || idLower == "m_delivery") {
+            synth.giveItem = "OreT1";
+            synth.item = "OreT1";
+            synth.itemQuantity = 1U;
+        } else if (idLower.find("craft_workorder") != std::string::npos) {
+            synth.giveItem = "OreT1";
+            synth.item = "IngotT2";
+            synth.itemQuantity = 1U;
+        } else if (idLower == "m_procurer_acquire_x_items") {
+            synth.item = sampleProcurer != nullptr ? sampleProcurer->item : std::string("OreT1");
+            synth.itemQuantity = sampleProcurer != nullptr ? sampleProcurer->itemQuantity.value_or(5U) : 5U;
+        } else {
+            synth.item = sampleExplorer->item;
+            synth.itemQuantity = sampleExplorer->itemQuantity.value_or(1U);
+            synth.chestDropChance = sampleExplorer->chestDropChance.value_or(100.0);
+        }
+        const MissionOverrides applied = apply_overrides(synth, objective);
+        if (!applied.refusals.empty()) {
+            continue;
+        }
+        m_syntheticMissions.push_back(std::move(synth));
+        const MissionRow& stored = m_syntheticMissions.back();
+        MissionBinding binding;
+        binding.row = &stored;
+        binding.templateObjective = &objective;
+        if (applied.variant) {
+            m_variants.push_back(std::move(*applied.variant));
+            binding.objective = &m_variants.back();
+        } else {
+            binding.objective = &objective;
+        }
+        m_missions.emplace(stored.crc, std::move(binding));
     }
 }
 

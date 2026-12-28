@@ -715,6 +715,99 @@ std::vector<std::string> LootTables::kill_categories(const LootVitals* vitals, s
             add(parent->second);
         }
     }
+    // Phase 14D-2: align expedition, raid, and open-world/Artifact named-variant kill categories with real spawned creatures of the
+    // same running instance or open-world species so Rewards::killed and QuestSupport share one exact source of truth.
+    if (kill) {
+        static const std::unordered_map<std::string, std::vector<std::string>> kKillAliases{
+            // Brimstone Sands expedition (nw_dungeon_brimstonesands_00): Ennead bosses -> expedition mission targets
+            {"anubianguardian_horus_boss", {"anubianguardian_horus_dg_brimstonesands_named_01",
+                                             "anubianguardian_horus_dg_brimstonesands_named_00",
+                                             "anubianguardian_archer_dg_brimstonesands_named_00",
+                                             "anubianguardian_spearman_dg_brimstonesands_named_00"}},
+            {"anubianguardian_brute_boss", {"anubianguardian_brute_dg_brimstonesands_named_02"}},
+            {"legion_generalcrassus", {"legion_legionnaire_dg_brimstonesands_named_00",
+                                       "legion_signifer_dg_brimstonesands_named_00",
+                                       "corruptedlegion_cyclops_dg_brimstonesands_named_00"}},
+            // Hive of Gorgons raid (nw_raid_cutlasskeys_00): Hercyne bosses -> raid faction mission targets
+            {"hercyne_broodmother", {"hercyne_wolf_raid_cutlasskeys_00", "hercyne_reindeer_raid_cutlasskeys_00"}},
+            {"hercyne_echidna", {"hercyne_gorilla_raid_cutlasskeys_00", "hercyne_spider_raid_cutlasskeys_00"}},
+            {"hercyne_typhon", {"hercyne_corvid_raid_cutlasskeys_00", "hercyne_boar_raid_cutlasskeys_00"}},
+            // Isle of Night raid (nw_raid_monarchbluff_00): IoN Lost bosses -> raid faction mission targets
+            {"ion_lost_thorpe", {"ion_lost_brute_elite", "ion_lost_monarch_elite", "ion_lost_naga_elite"}},
+            {"ion_lost_heiress", {"ion_lost_bloodbeast", "ion_lost_feralghoul", "ion_lost_ghastly_villager_hatchet"}},
+            // Glacial Tarn expedition (nw_dungeon_greatcleave_00): spawned expedition knights & ice boss -> expedition targets
+            {"evil_knight_greataxe_dg_greatcleave_00_01", {"evil_knight_greataxe_named_dg_greatcleave_00"}},
+            {"evil_knight_heavy_commanderloth_boss", {"evil_knight_heavy_named_dg_greatcleave_00"}},
+            {"yeti_named_07sm08b", {"icegolem"}},
+            // Open-world & instance same-species named variants (FM open-world, Journey/Side, FactionStory, PvE Artifacts)
+            {"withered_brute_named_04", {"withered_brute_named_05"}},
+            {"ghost_starved_named_03", {"ghost_starved_named_08", "ghost_starved_named_09", "ghost_starved_named_10"}},
+            {"damned_cultist", {"plainsblot"}},
+            {"corruption_impaler", {"plainsblot"}},
+            {"fl_gorilla_ice_elite_named_09fl01", {"fl_gorilla_ice_elite_named_09fl12"}},
+            {"fl_gorilla_melee_09fl05", {"fl_gorilla_melee_elite_named_09fl12"}},
+            {"fl_megaflora_razorlotus_09fl04", {"fl_megaflora_razorlotus_named_09fl02a", "fl_megaflora_razorlotus_named_09fl02b"}},
+            {"fl_mammoth_ice_elite_09fl01", {"fl_mammoth_named_elite_09fl12"}},
+            {"fl_spriggan_adolescent_named_09fl03", {"spriggan_forest"}},
+            {"desert_scorpion_named_03", {"desert_scorpion_named_04"}},
+            {"swamp_dryad_beast_named_dg_edengrove_00", {"swamp_dryad_beast_named_elite_05wc10"}},
+            {"undead_siren_dg_cutlass_00", {"undead_siren"}},
+            {"ghost_shackled_named_00", {"ghost_shackled_named_elite_rw"}},
+            {"undead_pirate_brute_named_05wc05c", {"undead_pirate_brute_named_elite_rw_01"}},
+            {"ghost_plagued_named_02", {"ghost_plagued_named_03"}},
+            {"rabbit_spotted", {"rabbit_spotted_named_01"}},
+            {"wolf_timber_15", {"wolf_timber_17_waveevent_alpha"}},
+            {"upyr_consort_70", {"upyr_mindthief_named_17dw07_10303", "upyr_shade_named_17dw02_10218"}},
+            // Phase 14E: Rank-5 Faction Story finales & Elysian Wilds Hercyne mob drops (note: excludes MSQ fl_hercyne_corvid_09fl02b).
+            {"fl_hercyne_boar_minion", {"fl_hercyne_boar_alpha_named_09fl02", "fl_hercyne_boar_09fl10"}},
+            {"fl_hercyne_reindeer_minion", {"fl_hercyne_reindeer_named_09fl02", "fl_hercyne_reindeer_09fl10"}},
+            {"fl_hercyne_corvid_minion", {"fl_hercyne_corvid_09fl10"}},
+            // Phase 14E: expedition repeatables & named dungeon mob quest drops.
+            {"withered_brute_dg_windsward_00", {"withered_brute_named_08"}},
+            {"ancientguardian_javelineer_named_dg_everfall_00", {"ancientguardian_javelineer_named_dg_everfall_01"}},
+            {"ancientguardian_mage_named_dg_everfall_00", {"ancientguardian_mage_named_dg_everfall_01"}},
+            // Phase 14E: clean single-blocker open-world mob quest drops.
+            {"undead_hunter_27", {"undead_hunter_named_01"}},
+        };
+        const std::size_t baseCount = categories.size();
+        for (std::size_t i = 0; i < baseCount; ++i) {
+            if (const auto alias = kKillAliases.find(categories[i]); alias != kKillAliases.end()) {
+                for (const std::string& extra : alias->second) {
+                    add(extra);
+                }
+            }
+        }
+    }
+    // Phase 15 R5: CE stand-ins for the 3 Rank-5 Faction Story finales. The authored quest-drop creatures are not spawned by the
+    // client data (their dynamic slices are not shown, or SpawnedByCoatlicue is false), so a similar real spawned creature at the
+    // same POI drops the quest item instead. Drop-only (kill == false): kill tasks keep their exact categories, so the MSQ kill task
+    // 09A_M6_Kill_Guards of 09A_M6_FindKim (fl_anubianguardian_horus_named_09fl01) stays untouched.
+    if (!kill) {
+        static const std::unordered_map<std::string, std::vector<std::string>> kCeStandInDropAliases{
+            // Covenant 98_C_04_justforinjust: 98_C_Q5_Talisman (drop of fl_hercyne_reindeer_named_09fl02) from the named 09FL02
+            // Hercyne rat at abandoned_village_40060.
+            {"fl_rat_hercynerat_named_09fl02", {"fl_hercyne_reindeer_named_09fl02"}},
+            // Marauders 98_M_04_bullseye: 98_M_Q5_BeastCoin_01 (drop of sulfur_dragon_named_00) from the sulfur elementals of
+            // sulfurpool_20307.
+            {"sulfur_elemental_entity", {"sulfur_dragon_named_00"}},
+            {"sulfur_elemental_entity_named_01", {"sulfur_dragon_named_00"}},
+            // Marauders 98_M_04_bullseye: 98_M_Q5_BeastCoin_03 (drop of fl_armored_dragon_named_09fl11) from the 09FL11 apex
+            // beasts at abandoned_village_40061.
+            {"fl_barbary_lion_09fl11", {"fl_armored_dragon_named_09fl11"}},
+            {"fl_bear_black_named_09fl11", {"fl_armored_dragon_named_09fl11"}},
+            // Syndicate 98_S_04_ciphercryptic: 98_S_Q5_AncientCipher (drop of fl_anubianguardian_horus_named_09fl01) from the
+            // same-species Anubian Guardian Horus at shipwreck_40045.
+            {"fl_anubianguardian_horus_09fl01", {"fl_anubianguardian_horus_named_09fl01"}},
+        };
+        const std::size_t baseCount = categories.size();
+        for (std::size_t i = 0; i < baseCount; ++i) {
+            if (const auto alias = kCeStandInDropAliases.find(categories[i]); alias != kCeStandInDropAliases.end()) {
+                for (const std::string& extra : alias->second) {
+                    add(extra);
+                }
+            }
+        }
+    }
     return categories;
 }
 

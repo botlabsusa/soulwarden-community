@@ -496,7 +496,7 @@ bool Chests::complete(Entity& entity, const InteractionContext& context) {
     // Stage QG5a: the quest drops of the open (ChestDropProbability of the tasks of the character, client 0x825F500). They are a part of
     // the result: one transaction with the items and the claim, whole or not at all; a full bag gives none of them, and they are not a part
     // of the kept roll (the next open rolls them again). A Looted claim refuses a second open: no second award.
-    const std::vector<QuestDrop> drops = m_world.quests().plan_chest_drops(*character, chest.position);
+    const std::vector<QuestDrop> drops = m_world.quests().plan_chest_drops(*character, chest.position, &chest.territories);
     std::vector<GrantItem> result = items;
     for (const QuestDrop& drop : drops) {
         result.push_back(GrantItem{drop.itemId, drop.quantity, std::nullopt, {}});
