@@ -26,6 +26,7 @@
 #include "gamedata/poi_data.h"
 #include "gamedata/progression_tables.h"
 #include "gamedata/quest_data.h"
+#include "gamedata/fishing_data.h"
 #include "gamedata/trigger_data.h"
 #include "world/crafting.h"
 #include "world/ownership.h"
@@ -1087,6 +1088,12 @@ void QuestSupport::build() {
             if (!object.tag.empty()) {
                 index.objectTags.insert(object.tag);
             }
+            // Phase 13B: the variant of a proximity placement (the corruption trails 17_IQ_CorruptionTrail_01..12, which share the row of
+            // the first trail): QuestObjects::destroy gives it as a game event.
+            if (object.proximity && !object.variant.empty() && lower_text(object.variant) != lower_text(row.event)) {
+                index.gatherSources[lower_text(object.variant)].push_back(
+                    Index::GatherSource{"a proximity quest object (its variant)", "", 0, ""});
+            }
             index.gatherRows.insert(lower_text(row.id));
             index.questObjectRows.insert(lower_text(row.id));
         }
@@ -2084,6 +2091,53 @@ QuestSupport::Row QuestSupport::evaluate(std::uint32_t at, const BoardMission* m
                 fact.supplier = "the child objective " + task.itemName;
             }
             break;
+        // Phase 13A: the fishing tasks, counted from the fishing runtime (stance, cast, hook, reel, catch).
+        case task_type::kFishingEquip:
+            fact.supplier = "entering the fishing stance (the fishing pole)";
+            break;
+        case task_type::kFishingCast:
+            fact.supplier = "a cast of the fishing runtime";
+            break;
+        case task_type::kFishingHook:
+            fact.supplier = "a hook of the fishing runtime";
+            break;
+        case task_type::kFishingReel:
+            fact.supplier = "a reel of the fishing runtime";
+            break;
+        case task_type::kFishingCatchAnyFish:
+            fact.supplier = "each catch of the fishing runtime";
+            break;
+        case task_type::kFishingCatchFish: {
+            const std::string name = trimmed_copy(task.itemName);
+            const gamedata::FishingData* fish = m_world.options().fishingData;
+            if (name.empty()) {
+                block("taskfishingcatchfish with no ItemName: the task names no fish");
+            } else if (fish != nullptr && fish->loaded() && fish->find_catchable(name) == nullptr) {
+                block("taskfishingcatchfish of " + name + ", which is not a catchable of the fishing data");
+            } else {
+                fact.supplier = "a catch of " + name + " in the fishing runtime";
+            }
+            break;
+        }
+        case task_type::kFishingCatchWeight:
+        case task_type::kFishingCatchLength: {
+            const bool byWeight = task.type == task_type::kFishingCatchWeight;
+            const gamedata::FishingData* fish = m_world.options().fishingData;
+            const bool reachable = fish == nullptr || !fish->loaded()
+                                   || std::any_of(fish->catchables().begin(), fish->catchables().end(), [&](const gamedata::FishingCatchableRow& c) {
+                                          return static_cast<double>(byWeight ? c.weightMaxLbs : c.lengthMaxIn) >= task.targetThreshold;
+                                      });
+            if (task.targetThreshold <= 0.0) {
+                block(std::string(byWeight ? "taskfishingcatchweight" : "taskfishingcatchlength") + " with no TargetThreshold");
+            } else if (!reachable) {
+                block(std::string(byWeight ? "taskfishingcatchweight" : "taskfishingcatchlength") + " with the TargetThreshold "
+                      + std::to_string(task.targetThreshold) + ": no catchable of the fishing data reaches it");
+            } else {
+                fact.supplier = std::string("a catch of the fishing runtime with a ") + (byWeight ? "weight" : "length") + " of "
+                                + std::to_string(task.targetThreshold) + " or more";
+            }
+            break;
+        }
         default:
             block("the engine has no evaluator for the task type " + (task.typeName.empty() ? std::to_string(task.type) : task.typeName)
                   + " (a later stage)");

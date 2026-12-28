@@ -13,7 +13,7 @@ This is an independent community project with no affiliation with Amazon Games. 
 
 ---
 
-## What's Included (Through Phase 12 · Schema v34)
+## What's Included (Through Phase 13 · Schema v34)
 
 ### Combat, Builds & Progression
 - **Caps & Core Progression:** Level 70, Gear Score 800, Trade Skill 250, Rested XP, and Trade Skill Aptitude rollover across all 17 eligible skills (1/3, 2/3, 3/3 reward crates + Emerald Gypsum daily cap).
@@ -32,10 +32,11 @@ This is an independent community project with no affiliation with Amazon Games. 
 - **Mutated Expeditions:** M1–M3 affixes, Bronze/Silver/Gold scoring, Dark Matter payouts, and Solo/Co-op scaling presets (`solo`, `duo`, `trio`, `full_group`).
 - **Soul Trials & Daily Rotation:** MSQ own-level Soul Trials (Motherwell, Liang, Nihilo, Adiana, Isabella, Dracula), 5 seasonal solo trials, and deterministic **Daily Soul Trial rotation** (3 of 19 per UTC day with `DailySoloTrials` rewards).
 - **Solo-Scaled Raids & 10-Player Trials:** **Hive of Gorgons** (`nw_raid_cutlasskeys_00`, Lv 65), **Isle of Night** (`nw_raid_monarchbluff_00`, Lv 70), **The Hatchery** (`TrialSeason01`), and **The Winter Rune Forge** (`TrialSeason04`) with mode-keyed solo latches.
-- **MSQ & Quests:** Temporary quest recipe unlocks, territory/cyclic-puzzle/item-use tasks, slayer-script puzzle tasks, camp bind options, entitlement-only salvage boxes, the Phase 11 `lowermine` POI extraction, and the Phase 12 Ghazi `p4` slot alias and Community-Edition POI fallback (**229 / 255** MSQ quests and **763 / 2,147** overall quests completable); and Mounts & Riding.
+- **MSQ & Quests:** Temporary quest recipe unlocks, territory/cyclic-puzzle/item-use tasks, slayer-script puzzle tasks, camp bind options, entitlement-only salvage boxes, the Phase 11 `lowermine` POI extraction, the Phase 12 Ghazi `p4` slot alias and Community-Edition POI fallback, and the Phase 13 fishing quest tasks and corruption trail proximity events (**230 / 255** MSQ quests and **770 / 2,147** overall quests completable); and Mounts & Riding.
 - **World & Character Polish (Phase 10A):** TauntAI forces and holds a normal creature's target for 4 seconds (elites and bosses ignore it); Titles unlock from the 14 Title achievements and the equipped title persists (`list_titles` / `equip_title`); camp binds are saved per character. SQLite schema v34 adds `character_titles` and `character_camp_binds`.
 - **World Polish (Phase 11):** Day/Night fishing bait loot follows the world clock: the `Day` / `Dusk` / `Night` / `Dawn` phase tags of the `DayNightFishBait` and `DayNightFishRareBait` loot buckets match the current `WorldTime` phase, and with `MatchOne` a numeric tag (`MinContLevel`) stays a required gate. The `lowermine` POI (40419, from its sibling row 40438) is extracted by `tools/gamedata/pois.py`. A read-only admin lore view, `GET /admin/v1/characters/{character}/lore`, lists the lore pages a character read. Schema stays v34.
 - **MSQ Push (Phase 12):** `1625_Ghazi_p4` offers and hands in `1625_0202_pastprologue` and `1624_0301_wateringtheseed` on the real Brimstone cave slot of `1625_Ghazi_p6`. The **Community-Edition POI fallback** is a CE approximation for quest tasks whose POI has no shape in `poi-data.json` (and for the two blank-`POITag` main story tasks): arrival counts within 55 m of a real quest pin (`OverrideLocation`) or a verified fit point of the game data. Authentic `poi-data.json` shapes always take precedence, and the fallback applies only when no tag of the task has a shape. Schema stays v34.
+- **Quest Completion (Phase 13):** The fishing quest tasks run from the fishing actions: equip, cast, hook, and reel, and catches of any fish, of a named fish, and by weight or length (`TargetThreshold`), covering the task types 69–72 and 75–78 (+6 quests). The corruption trail proximity placements `17_IQ_CorruptionTrail_01..12` give the game event of their own variant, so the trail tasks of `Quest_28002` are supported (+1 MSQ). End-to-end quest chain tests (`P13C1`–`P13C3`) cover the fishing questline (accept, catches, hand-in and reward), the Ghazi `p4` chain at the slot of `p6` (offer, scroll, hand-in, next offer), and the CE POI fallback of `12A_MSQ_13_StormBeach`. Schema stays v34.
 
 ### Launchers
 - **Windows Admin Launcher (`SoulwardenLauncher.exe`):** Maximized 4K-DPI WPF control panel for Solo Tuning, scaling presets, Phase 5 & 6 systems, Phase 9 Endgame Gear & Respec, Daily Soul Trial status, backups, and Guest Accounts.
@@ -54,7 +55,7 @@ Requirements: Linux x86_64, `clang++` (C++20), `cmake` 3.25+, `ninja`, `python3`
 # Build the backend binary (outputs apps/backend/dist/soulwarden-backend)
 ./tools/build-soulwarden-backend.sh
 
-# Run the backend test suite (1,363 cases, in-memory SQLite)
+# Run the backend test suite (1,371 cases, in-memory SQLite)
 ./tools/test-soulwarden-backend.sh
 ```
 

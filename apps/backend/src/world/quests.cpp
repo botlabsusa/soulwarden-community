@@ -126,7 +126,7 @@ bool is_counter(std::uint8_t type) {
            || type == task_type::kCraftRecipe || type == task_type::kCraftMultipleRecipes || type == task_type::kRefineRecipe
            || type == task_type::kOpenUiScreen || type == task_type::kInteract || type == task_type::kCutsceneComplete
            || type == task_type::kCinematicStart || type == task_type::kCinematicComplete || type == task_type::kConversationTopic
-           || type == task_type::kConversationState || type == task_type::kUseItems;
+           || type == task_type::kConversationState || type == task_type::kUseItems || gamedata::is_fishing(type);
 }
 
 /** Stage 1.8c: the tasks of a place; stage 1.8b: TaskTriggerArea (a volume of the trigger data and the accepted position). */
@@ -1672,6 +1672,27 @@ void Quests::index(const Entity& entity, const std::set<std::uint64_t>& instance
             case task_type::kUseItems:
                 subscriptions.add("u:" + lower_text(trimmed_text(task.itemName)), entry);
                 break;
+            // Phase 13A: the fishing tasks.
+            case task_type::kFishingEquip:
+                subscriptions.add("f:equip", entry);
+                break;
+            case task_type::kFishingCast:
+                subscriptions.add("f:cast", entry);
+                break;
+            case task_type::kFishingHook:
+                subscriptions.add("f:hook", entry);
+                break;
+            case task_type::kFishingReel:
+                subscriptions.add("f:reel", entry);
+                break;
+            case task_type::kFishingCatchFish:
+                subscriptions.add("f:catch:" + lower_text(trimmed_text(task.itemName)), entry);
+                break;
+            case task_type::kFishingCatchAnyFish:
+            case task_type::kFishingCatchWeight:
+            case task_type::kFishingCatchLength:
+                subscriptions.add("f:catch:*", entry);
+                break;
             case task_type::kCraftRecipe:
                 subscriptions.add(task.anyRecipe ? std::string("c:*") : "c:" + task.recipe, entry);
                 break;
@@ -2948,6 +2969,17 @@ std::vector<std::tuple<std::uint64_t, std::uint8_t, std::uint32_t>> Quests::matc
         case QuestEventKind::itemUse:
             keys.emplace_back("u:" + key, amount);
             break;
+        case QuestEventKind::fishing:
+            // Phase 13A: the action; a catch also looks up the tasks of any catch.
+            if (key == "catch") {
+                keys.emplace_back("f:catch:*", 1U);
+                if (event.keys.size() > 1) {
+                    keys.emplace_back("f:catch:" + lower_text(event.keys[1]), 1U);
+                }
+            } else {
+                keys.emplace_back("f:" + key, 1U);
+            }
+            break;
         case QuestEventKind::craft:
             keys.emplace_back("c:" + key, amount);
             keys.emplace_back("c:*", amount);
@@ -3033,6 +3065,12 @@ std::vector<std::tuple<std::uint64_t, std::uint8_t, std::uint32_t>> Quests::matc
             // task (the rule of stage 1.8d above) has the same check.
             if ((event.kind == QuestEventKind::craft || (event.kind == QuestEventKind::refine && task.type != task_type::kRefineRecipe))
                 && task.minGearScore != 0 && event.gearScore < task.minGearScore) {
+                continue;
+            }
+            // Phase 13A: TaskFishingCatchWeight and TaskFishingCatchLength count only a catch at or above TargetThreshold.
+            if (event.kind == QuestEventKind::fishing
+                && ((task.type == task_type::kFishingCatchWeight && static_cast<double>(event.fishWeightLbs) < task.targetThreshold)
+                    || (task.type == task_type::kFishingCatchLength && static_cast<double>(event.fishLengthIn) < task.targetThreshold))) {
                 continue;
             }
             if (task.type == task_type::kInteract && task.onInteractStart != event.started) {
@@ -3393,6 +3431,31 @@ bool Quests::recipe_quest_active(const Entity& entity, std::string_view recipe, 
         }
     }
     return false;
+}
+
+void Quests::fishing_action(Entity& entity, std::string_view action, const std::string& fishId, float weightLbs, float lengthIn) {
+    const auto found = m_subscriptions.find(entity.id);
+    if (found == m_subscriptions.end() || !found->second) {
+        return;
+    }
+    const Subscriptions& subscriptions = *found->second;
+    const std::string act = lower_text(std::string(action));
+    bool wanted = subscriptions.find("f:" + act) != nullptr;
+    if (act == "catch") {
+        wanted = wanted || subscriptions.find("f:catch:*") != nullptr || subscriptions.find("f:catch:" + lower_text(fishId)) != nullptr;
+    }
+    if (!wanted) {
+        return;
+    }
+    QuestEvent fishing;
+    fishing.kind = QuestEventKind::fishing;
+    fishing.keys = {act};
+    if (act == "catch") {
+        fishing.keys.push_back(fishId);
+    }
+    fishing.fishWeightLbs = weightLbs;
+    fishing.fishLengthIn = lengthIn;
+    (void)event(entity, fishing);
 }
 
 void Quests::item_used(Entity& entity, const std::string& itemId) {

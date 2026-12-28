@@ -89,8 +89,12 @@ FishingError Fishing::enter_stance(Entity& character) {
         return FishingError::noData;
     }
     auto& st = ensure_session(character.characterId);
+    const bool wasOut = st.phase != FishingPhase::none;
     st.phase = FishingPhase::equipped;
     st.baitBoxOpen = false;
+    if (!wasOut) {
+        m_world.quests().fishing_action(character, "equip"); // Phase 13A: TaskFishingEquip.
+    }
     return FishingError::none;
 }
 
@@ -241,6 +245,7 @@ FishingCastResult Fishing::cast(Entity& character,
     st.phase = FishingPhase::waitingForBite;
     st.pendingCatchableId.clear();
     st.pendingCatchableCrc = 0;
+    m_world.quests().fishing_action(character, "cast"); // Phase 13A: TaskFishingCast.
     return res;
 }
 
@@ -353,6 +358,7 @@ FishingHookResult Fishing::hook(Entity& character) {
     st.pendingWeightLbs = weight;
     st.pendingLengthIn = length;
     st.phase = FishingPhase::hooked;
+    m_world.quests().fishing_action(character, "hook"); // Phase 13A: TaskFishingHook.
 
     // Immediate hook XP popup (+20 Fishing XP at 1.0x, scaled by SoloTuning::tradeSkillXpMultiplier).
     const auto& rw = m_data->rewards();
@@ -387,6 +393,7 @@ FishingError Fishing::start_reeling(Entity& character) {
         return FishingError::invalidState;
     }
     st.phase = FishingPhase::reeling;
+    m_world.quests().fishing_action(character, "reel"); // Phase 13A: TaskFishingReel.
     return FishingError::none;
 }
 
@@ -444,6 +451,8 @@ FishingCatchResult Fishing::complete_catch(Entity& character, std::uint16_t terr
         }
     }
     (void)m_world.inventory().finish(itemPlan, "fishing catch");
+    // Phase 13A: the fishing catch tasks (the fish id, its weight in lbs, its length in inches).
+    m_world.quests().fishing_action(character, "catch", st.pendingCatchableId, st.pendingWeightLbs, st.pendingLengthIn);
 
     // If equipped bait ran out, clear equipped bait slot.
     if (willConsumeBait && Inventory::count(character, baitToConsume) == 0) {

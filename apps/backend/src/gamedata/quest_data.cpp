@@ -287,6 +287,7 @@ bool QuestData::load_text(const std::string& text) {
         // GameModeMustBeMutated (the task object +0x1F0 and +0x2FB of the client predicate 0x3AD5CC0; research story-instances.md 2).
         task.gameMode = trimmed(cell(cells, "GameModeID"));
         task.modeMutated = flag(cell(cells, "GameModeMustBeMutated"));
+        task.targetThreshold = std::max(0.0, number(cell(cells, "TargetThreshold")).value_or(0.0)); // Phase 13A.
         taskByKey.emplace(key, static_cast<std::uint32_t>(m_tasks.size()));
         m_tasks.push_back(std::move(task));
     }

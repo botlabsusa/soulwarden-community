@@ -394,6 +394,9 @@ enum class QuestEventKind : std::uint8_t {
     state,
     /** Phase 9E: the character used a consumable item (TaskUseItems): `keys` has the item id. */
     itemUse,
+    /** Phase 13A: a fishing action: `keys` has the action ("equip", "cast", "hook", "reel", "catch"); a catch adds the fish id, and
+     * `fishWeightLbs` and `fishLengthIn` are the size of the catch. */
+    fishing,
 };
 
 /** One event of a different system for one character (stage 1.8c; research quest-progress.md 8: the values that a task needs). */
@@ -405,6 +408,9 @@ struct QuestEvent {
     std::uint32_t gearScore{0};
     std::uint32_t screenCrc{0};
     bool started{false};
+    /** Phase 13A: the weight (lbs) and the length (inches) of a fishing catch. */
+    float fishWeightLbs{0.0F};
+    float fishLengthIn{0.0F};
     /** The item of the kill (KillEnemyWeaponID; empty: not known). */
     std::string weapon;
     /** The result id of the source (a kill: the creature and its death; 0: none): an event with a result id counts one time. */
@@ -649,6 +655,12 @@ public:
     [[nodiscard]] bool recipe_quest_active(const Entity& entity, std::string_view recipe, std::string_view output) const;
     /** Phase 9E: the character used one consumable item: its TaskUseItems tasks of that item progress. */
     void item_used(Entity& entity, const std::string& itemId);
+    /**
+     * Phase 13A: a fishing action of the character ("equip" the fishing stance, "cast", "hook", "reel", "catch"): its active fishing
+     * tasks progress. A catch names the fish and its weight (lbs) and length (inches).
+     */
+    void fishing_action(Entity& entity, std::string_view action, const std::string& fishId = {}, float weightLbs = 0.0F,
+                        float lengthIn = 0.0F);
     /** The items (bag or paperdoll) of a character changed (World::touch): its possession and equip tasks look again at the next tick. */
     void items_touched(const Entity& entity);
     /**

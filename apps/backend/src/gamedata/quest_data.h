@@ -86,7 +86,24 @@ inline constexpr std::uint8_t kPatrol = 66;
 inline constexpr std::uint8_t kCraftMultipleRecipes = 86;
 /** Stage QG9a: TaskGameMode (the enum value 54; the base-task mode predicate 0x3AD5CC0; research story-instances.md 2). */
 inline constexpr std::uint8_t kGameMode = 54;
+/** Phase 13A: the fishing tasks (TaskFishingEquip 69, TaskFishingCast 70, TaskFishingReel 71, TaskFishingHook 72,
+ * TaskFishingCatchAnyFish 75, TaskFishingCatchFish 76, TaskFishingCatchWeight 77, TaskFishingCatchLength 78). */
+inline constexpr std::uint8_t kFishingEquip = 69;
+inline constexpr std::uint8_t kFishingCast = 70;
+inline constexpr std::uint8_t kFishingReel = 71;
+inline constexpr std::uint8_t kFishingHook = 72;
+inline constexpr std::uint8_t kFishingCatchAnyFish = 75;
+inline constexpr std::uint8_t kFishingCatchFish = 76;
+inline constexpr std::uint8_t kFishingCatchWeight = 77;
+inline constexpr std::uint8_t kFishingCatchLength = 78;
 } // namespace task_type
+
+/** Phase 13A: @return True for the fishing tasks that the backend counts from the fishing runtime. */
+[[nodiscard]] inline bool is_fishing(std::uint8_t type) {
+    return type == task_type::kFishingEquip || type == task_type::kFishingCast || type == task_type::kFishingReel
+           || type == task_type::kFishingHook || type == task_type::kFishingCatchAnyFish || type == task_type::kFishingCatchFish
+           || type == task_type::kFishingCatchWeight || type == task_type::kFishingCatchLength;
+}
 
 /** @return True for the possession tasks: the count of an item in the bag (stage 1.8c). */
 [[nodiscard]] constexpr bool is_possession(std::uint8_t type) {
@@ -220,6 +237,8 @@ struct QuestTask {
     std::string gameMode;
     /** Stage QG9a: GameModeMustBeMutated (+0x2FB): the mode must have a mutation context (no row of the data is true). */
     bool modeMutated{false};
+    /** Phase 13A: TargetThreshold of TaskFishingCatchWeight (lbs) and TaskFishingCatchLength (inches). 0: a blank cell. */
+    double targetThreshold{0.0};
 };
 
 /** The faction mask of a blank RequiredFaction (and of None): bit 0 bypasses the test (client parser 0x445CA30, eligibility 0x3A4C166). */

@@ -231,6 +231,16 @@ void QuestObjects::destroy(Entity& character, std::uint32_t index) {
         interacted.keys = {object.tag};
         events.push_back(std::move(interacted));
     }
+    // Phase 13B: the 12 proximity placements 17_IQ_CorruptionTrail_01..12 share the row of the first trail (its event
+    // IO_17_IQ_CorruptionTrail_01, which no task names), and each task TaskGameEvent of Quest_28002 and Quest_28005 names the variant of
+    // its own placement (KillEnemyType 17_IQ_CorruptionTrail_NN). A proximity placement gives its own variant as a game event too (a
+    // variant that no task names changes nothing).
+    if (object.proximity && !object.variant.empty() && gamedata::lower_text(object.variant) != gamedata::lower_text(row.event)) {
+        QuestEvent variant;
+        variant.kind = QuestEventKind::gameEvent;
+        variant.keys = {object.variant};
+        events.push_back(std::move(variant));
+    }
     if (const QuestError error = m_world.quests().object_destroyed(character, drops, events); error != QuestError::none) {
         hits.hits = work_of(row) - 1;
         ++m_counts.storeFailures;
