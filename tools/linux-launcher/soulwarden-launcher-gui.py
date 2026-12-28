@@ -190,6 +190,169 @@ class Engine:
         self.log(f"Game process exited with status {proc.returncode}.")
 
 
+# ------------------------------------------------------- automatic client updates
+LINUX_UPDATE_FILES = (
+    "soulwarden-launcher-gui.py",
+    "play-soulwarden-linux.sh",
+    "Soulwarden-Linux-Launcher.sh",
+    "install-linux-prereqs.sh",
+)
+GUI_FILE = "soulwarden-launcher-gui.py"
+_update_lock = threading.Lock()
+
+
+def server_base_from(mode: str, custom: str) -> str:
+    """HTTP base URL for the selected connection mode (same rules as play-soulwarden-linux.sh)."""
+    mode = (mode or "lan").strip()
+    if mode == "tailscale":
+        raw = "http://" + TAILSCALE
+    elif mode == "custom":
+        raw = (custom or "").strip()
+        if not raw:
+            return ""
+    else:
+        raw = "http://" + LAN
+    raw = raw.rstrip("/")
+    if not raw.startswith(("http://", "https://")):
+        raw = "http://" + raw
+    scheme, rest = raw.split("://", 1)
+    rest = rest.split("/", 1)[0]
+    if ":" in rest:
+        host, port = rest.rsplit(":", 1)
+    else:
+        host, port = rest, ("443" if scheme == "https" else "32200")
+    if not host or not port.isdigit():
+        return ""
+    return f"{scheme}://{host}:{port}"
+
+
+def configured_server_base(cfg: dict | None = None) -> str:
+    cfg = read_config() if cfg is None else cfg
+    return server_base_from(cfg.get("MODE", "lan"), cfg.get("SERVER", ""))
+
+
+def _sha256_file(path: Path) -> str:
+    import hashlib
+    h = hashlib.sha256()
+    try:
+        with open(path, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                h.update(chunk)
+    except OSError:
+        return ""
+    return h.hexdigest().upper()
+
+
+def _linux_manifest_entries(doc: dict) -> list[dict]:
+    """Entries a Linux guest may install: linuxFiles (platform linux/common), never Windows-only files.
+    Older servers without linuxFiles only offer the shared steam_api64.dll from patchFiles."""
+    entries: list[dict] = []
+    linux = doc.get("linuxFiles")
+    if isinstance(linux, list):
+        for item in linux:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "")
+            platform = str(item.get("platform") or ("common" if name == "steam_api64.dll" else "linux"))
+            if platform not in ("linux", "common"):
+                continue
+            if name == "steam_api64.dll" or name in LINUX_UPDATE_FILES:
+                entries.append(item)
+        return entries
+    for item in doc.get("patchFiles") or []:
+        if isinstance(item, dict) and item.get("name") == "steam_api64.dll":
+            entries.append(item)
+    return entries
+
+
+def sync_client_updates(server_base: str, game_dir: str = "", log=print, timeout: float = 6.0) -> dict:
+    """Compare local Linux launcher files (and Bin64/steam_api64.dll) with /v1/client/manifest.json
+    and atomically replace mismatched files after SHA-256 verification.
+    Returns {"reachable": bool, "updated": [names], "gui_updated": bool, "errors": [messages]}."""
+    import json
+    import tempfile
+    import urllib.request
+
+    result = {"reachable": False, "updated": [], "gui_updated": False, "errors": []}
+    if not server_base:
+        return result
+    if not _update_lock.acquire(blocking=False):
+        return result
+    try:
+        try:
+            with urllib.request.urlopen(server_base + "/v1/client/manifest.json", timeout=timeout) as resp:
+                if resp.status != 200:
+                    return result
+                doc = json.loads(resp.read().decode("utf-8"))
+        except Exception:  # noqa: BLE001 - offline or unreachable: silently skip
+            return result
+        if not isinstance(doc, dict):
+            return result
+        result["reachable"] = True
+        for item in _linux_manifest_entries(doc):
+            name = str(item.get("name") or "")
+            expected = str(item.get("sha256") or "").strip().upper()
+            url = str(item.get("url") or f"/v1/client/files/{name}")
+            if len(expected) != 64:
+                continue
+            if name == "steam_api64.dll":
+                if not game_dir or not (Path(game_dir) / "Bin64").is_dir():
+                    continue
+                target = Path(game_dir) / "Bin64" / "steam_api64.dll"
+            elif name in LINUX_UPDATE_FILES:
+                target = HERE / name
+            else:
+                continue  # never SoulwardenGuestLauncher.exe or anything else
+            if target.is_file() and _sha256_file(target) == expected:
+                continue
+            if url.startswith(("http://", "https://")):
+                full_url = url
+            else:
+                full_url = server_base + (url if url.startswith("/") else "/" + url)
+            tmp_path = None
+            try:
+                fd, tmp_name = tempfile.mkstemp(prefix=f".{name}.", suffix=".update", dir=str(target.parent))
+                tmp_path = Path(tmp_name)
+                with os.fdopen(fd, "wb") as out, urllib.request.urlopen(full_url, timeout=60) as resp:
+                    if resp.status != 200:
+                        raise OSError(f"HTTP {resp.status}")
+                    shutil.copyfileobj(resp, out, 1 << 16)
+                actual = _sha256_file(tmp_path)
+                if actual != expected:
+                    raise ValueError("SHA-256 mismatch; download discarded")
+                if name.endswith((".sh", ".py")):
+                    os.chmod(tmp_path, 0o755)
+                elif target.exists():
+                    os.chmod(tmp_path, target.stat().st_mode & 0o777)
+                if name == "steam_api64.dll" and target.is_file():
+                    backup = target.with_name("steam_api64.dll.orig")
+                    if not backup.exists():
+                        shutil.copy2(target, backup)
+                os.replace(tmp_path, target)
+                tmp_path = None
+                result["updated"].append(name)
+                log(f"Updated {name} from the server (SHA-256 {expected[:12]}... verified).")
+                if name == GUI_FILE:
+                    result["gui_updated"] = True
+            except Exception as ex:  # noqa: BLE001
+                result["errors"].append(f"{name}: {ex}")
+                log(f"Could not update {name}: {ex}")
+            finally:
+                if tmp_path is not None:
+                    try:
+                        tmp_path.unlink()
+                    except OSError:
+                        pass
+        if result["gui_updated"]:
+            log("The launcher window (soulwarden-launcher-gui.py) was updated. Restart the launcher to use the new version.")
+        elif not result["updated"] and not result["errors"]:
+            log("Launcher files are up to date with the server.")
+        return result
+    finally:
+        _update_lock.release()
+
+
+
 # ------------------------------------------------------- prerequisites
 TERMINALS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("konsole", ("-e",)),
@@ -593,6 +756,8 @@ def run_tk() -> None:
                 signin_status.configure(text=line, foreground=BAD)
             else:
                 signin_status.configure(text="Sign-in did not complete.", foreground=WARN)
+            if "Signed in as" in out:
+                auto_update("after sign-in")
         signin_status.configure(text="Signing in…", foreground=MUTED)
         run_async(args, pw, done)
 
@@ -740,9 +905,28 @@ def run_tk() -> None:
     root.after(80, layout)
     root.after(400, layout)
 
+    def current_server_base() -> str:
+        return server_base_from(mode_var.get(), custom_var.get())
+
+    def offer_restart_tk():
+        from tkinter import messagebox
+        log("The launcher window was updated from the server. Restart to use the new version.")
+        if messagebox.askyesno(APP_TITLE, "The launcher was updated from the server.\n\nRestart the launcher now to use the new version?"):
+            restart_launcher()
+
+    def auto_update(reason: str):
+        base = current_server_base()
+        game = game_var.get().strip()
+        def work():
+            res = sync_client_updates(base, game, log=lambda m: log_q.put(f"Update check ({reason}): {m}"))
+            if res["gui_updated"]:
+                root.after(0, offer_restart_tk)
+        threading.Thread(target=work, daemon=True).start()
+
     log(APP_TITLE + " (Linux, Steam-free) ready. Settings: " + str(CONFIG_FILE))
     drain()
     root.after(300, check_server)
+    root.after(900, lambda: auto_update("startup"))
     root.mainloop()
 
 
@@ -1091,6 +1275,8 @@ def run_gtk() -> None:
             else:
                 line = next((l for l in out.splitlines() if "sign-in" in l.lower() or l.startswith("ERROR")), "Sign-in failed.")
                 signin_status.set_markup(f'<span foreground="{BAD}">{GLib.markup_escape_text(line)}</span>')
+            if "Signed in as" in out:
+                auto_update("after sign-in")
         signin_status.set_text("Signing in…")
         run_async(["--dry-run", "--no-save", *args], pw, done)
     btn_signin.connect("clicked", sign_in)
@@ -1145,16 +1331,65 @@ def run_gtk() -> None:
         threading.Thread(target=work, daemon=True).start()
     btn_prereq.connect("clicked", prereqs)
 
+    def auto_update(reason: str):
+        base = server_base_from(mode_value(), custom_entry.get_text())
+        game = game_entry.get_text().strip()
+        def offer_restart():
+            log("The launcher window was updated from the server. Restart to use the new version.")
+            dlg = Gtk.MessageDialog(transient_for=win, modal=True, message_type=Gtk.MessageType.QUESTION,
+                                    buttons=Gtk.ButtonsType.YES_NO,
+                                    text="The launcher was updated from the server.")
+            dlg.format_secondary_text("Restart the launcher now to use the new version?")
+            answer = dlg.run()
+            dlg.destroy()
+            if answer == Gtk.ResponseType.YES:
+                restart_launcher()
+            return False
+        def work():
+            res = sync_client_updates(base, game, log=lambda m: log_q.put(f"Update check ({reason}): {m}"))
+            if res["gui_updated"]:
+                GLib.idle_add(offer_restart)
+        threading.Thread(target=work, daemon=True).start()
+
     log("Soulwarden Linux launcher ready. Settings: " + str(CONFIG_FILE))
     win.show_all()
     GLib.idle_add(lambda: (check_server(), False)[1])
+    GLib.timeout_add(900, lambda: (auto_update("startup"), False)[1])
     Gtk.main()
+
+
+def restart_launcher() -> None:
+    """Re-exec this GUI so the freshly downloaded soulwarden-launcher-gui.py is loaded."""
+    script = str(Path(__file__).resolve())
+    args = [a for a in sys.argv[1:] if a != "--sync-updates"]
+    try:
+        sys.stdout.flush()
+    except Exception:  # noqa: BLE001
+        pass
+    os.execv(sys.executable, [sys.executable, script, *args])
 
 
 def main() -> int:
     if not ENGINE.is_file():
         print(f"Missing launch engine: {ENGINE}", file=sys.stderr)
         return 1
+    if "--sync-updates" in sys.argv:
+        # Used by play-soulwarden-linux.sh (startup and after guest sign-in).
+        args = sys.argv[1:]
+        base = ""
+        game = ""
+        if "--server-base" in args and args.index("--server-base") + 1 < len(args):
+            base = args[args.index("--server-base") + 1].rstrip("/")
+        if "--game-dir" in args and args.index("--game-dir") + 1 < len(args):
+            game = args[args.index("--game-dir") + 1]
+        if not base:
+            base = configured_server_base()
+        if not game:
+            game = default_game_dir(read_config())
+        res = sync_client_updates(base, game, log=lambda m: print(m, flush=True))
+        if res["gui_updated"]:
+            print("GUI_UPDATED=1")
+        return 0
     if "--selftest" in sys.argv:
         rts = detect_runtimes()
         print(f"engine={ENGINE}")
@@ -1173,6 +1408,7 @@ def main() -> int:
             print("gtk3=yes")
         except Exception:
             print("gtk3=no")
+        print("auto_update_files=" + ",".join(("steam_api64.dll",) + LINUX_UPDATE_FILES))
         print("selftest=ok")
         return 0
     try:

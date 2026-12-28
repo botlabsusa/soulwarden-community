@@ -1,3 +1,4 @@
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -441,6 +442,146 @@ void test_ga3_manifest_and_whitelisted_files(const Options& options) {
     std::filesystem::remove_all(dir, ec);
 }
 
+
+void test_ga4_platform_scoped_linux_files(const Options& options) {
+    std::error_code ec;
+    const std::filesystem::path dir = options.workDirectory / "ga4";
+    std::filesystem::remove_all(dir, ec);
+    std::filesystem::create_directories(dir / "patch" / "guest-launcher", ec);
+    std::filesystem::create_directories(dir / "patch" / "linux-launcher", ec);
+
+    const std::string fakeDll = "FAKE-STEAM-API64-BYTES-LINUX-COMMON";
+    const std::string fakeExe = "FAKE-GUEST-LAUNCHER-EXE-WINDOWS-ONLY";
+    const std::string gui = "#!/usr/bin/env python3\n# fake linux gui\n";
+    const std::string engine = "#!/usr/bin/env bash\n# fake linux engine\n";
+    const std::string wrapper = "#!/usr/bin/env bash\n# fake linux wrapper\n";
+    const std::string prereqs = "#!/usr/bin/env bash\n# fake prereqs installer\n";
+    {
+        std::ofstream(dir / "patch" / "steam_api64.dll", std::ios::binary) << fakeDll;
+        std::ofstream(dir / "patch" / "guest-launcher" / "SoulwardenGuestLauncher.exe", std::ios::binary) << fakeExe;
+        std::ofstream(dir / "patch" / "linux-launcher" / "soulwarden-launcher-gui.py", std::ios::binary) << gui;
+        std::ofstream(dir / "patch" / "linux-launcher" / "play-soulwarden-linux.sh", std::ios::binary) << engine;
+        std::ofstream(dir / "patch" / "linux-launcher" / "Soulwarden-Linux-Launcher.sh", std::ios::binary) << wrapper;
+        std::ofstream(dir / "patch" / "linux-launcher" / "install-linux-prereqs.sh", std::ios::binary) << prereqs;
+        std::ofstream(dir / "patch" / "linux-launcher" / "README-CACHYOS.txt", std::ios::binary) << "not served";
+    }
+
+    state::Store store;
+    check(store.open((dir / "ga4.sqlite3").string()), "GA4: open store");
+    gamedata::AppearanceTables tables;
+    gamedata::ItemCatalog catalog;
+    gamedata::ProgressionTables progression;
+    GaClock clock;
+    world::World world(clock, store, tables);
+    service::GuestAuth guestAuth;
+    service::PatchManifest manifest((dir / "patch").string(), "testrev-schema34");
+
+    const server::http::Services services{
+        store,
+        "198.51.100.30:32210",
+        "test-version",
+        "",
+        tables,
+        world,
+        {},
+        &guestAuth,
+        nullptr,
+        "",
+        &manifest,
+    };
+
+    server::http::Router router;
+    server::http::register_guest_routes(router, services);
+
+    const auto shaOf = [](const std::filesystem::path& path) {
+        std::string hex;
+        std::uint64_t size = 0;
+        check(service::PatchManifest::compute_file_sha256(path, hex, size), "GA4: hash fixture " + path.filename().string());
+        return hex;
+    };
+
+    const auto res = server::http::handle_request(router, make_req("GET", "/v1/client/manifest.json"));
+    check(res.status == 200, "GA4: GET /v1/client/manifest.json returns 200");
+    const json doc = json::parse(res.body);
+
+    // Windows list is unchanged: exactly the hook and the Windows guest launcher, no Linux scripts.
+    check(doc["patchFiles"].is_array() && doc["patchFiles"].size() == 2
+              && doc["patchFiles"][0]["name"] == "steam_api64.dll"
+              && doc["patchFiles"][1]["name"] == "SoulwardenGuestLauncher.exe",
+          "GA4: patchFiles still lists only the Windows hook and guest launcher");
+    for (const auto& f : doc["patchFiles"]) {
+        const std::string name = f["name"].get<std::string>();
+        check(name.find(".sh") == std::string::npos && name.find(".py") == std::string::npos,
+              "GA4: patchFiles contains no Linux script (" + name + ")");
+    }
+
+    check(doc.contains("linuxFiles") && doc["linuxFiles"].is_array() && doc["linuxFiles"].size() == 5,
+          "GA4: linuxFiles lists the shared hook plus the four Linux launcher files");
+    if (doc.contains("linuxFiles") && doc["linuxFiles"].is_array() && doc["linuxFiles"].size() == 5) {
+        const auto& lf = doc["linuxFiles"];
+        check(lf[0]["name"] == "steam_api64.dll" && lf[0]["platform"] == "common"
+                  && lf[0]["installPath"] == "Bin64/steam_api64.dll"
+                  && lf[0]["sha256"] == shaOf(dir / "patch" / "steam_api64.dll")
+                  && lf[0]["sha256"] == doc["patchFiles"][0]["sha256"],
+              "GA4: linuxFiles[0] is the shared steam_api64.dll with the same SHA-256 as patchFiles");
+        const std::vector<std::string> expected = {
+            "soulwarden-launcher-gui.py", "play-soulwarden-linux.sh",
+            "Soulwarden-Linux-Launcher.sh", "install-linux-prereqs.sh"};
+        for (std::size_t i = 0; i < expected.size(); ++i) {
+            const auto& f = lf[i + 1];
+            check(f["name"] == expected[i] && f["platform"] == "linux" && f["installPath"] == expected[i]
+                      && f["url"] == "/v1/client/files/" + expected[i]
+                      && f["sha256"] == shaOf(dir / "patch" / "linux-launcher" / expected[i])
+                      && f["sizeBytes"] == std::filesystem::file_size(dir / "patch" / "linux-launcher" / expected[i]),
+                  "GA4: linuxFiles entry " + expected[i] + " has platform linux, url, size and matching SHA-256");
+        }
+        for (const auto& f : lf) {
+            check(f["name"] != "SoulwardenGuestLauncher.exe", "GA4: linuxFiles never lists SoulwardenGuestLauncher.exe");
+        }
+    }
+
+    // Serving Linux files.
+    const std::vector<std::pair<std::string, std::string>> served = {
+        {"soulwarden-launcher-gui.py", gui}, {"play-soulwarden-linux.sh", engine},
+        {"Soulwarden-Linux-Launcher.sh", wrapper}, {"install-linux-prereqs.sh", prereqs}};
+    for (const auto& [name, bytes] : served) {
+        const auto file = server::http::handle_request(router, make_req("GET", "/v1/client/files/" + name));
+        bool shaHeader = false;
+        for (const auto& [k, v] : file.headers) {
+            if (k == "X-Soulwarden-Sha256" && v == shaOf(dir / "patch" / "linux-launcher" / name)) shaHeader = true;
+        }
+        check(file.status == 200 && file.body == bytes && shaHeader,
+              "GA4: GET /v1/client/files/" + name + " serves exact bytes with matching SHA-256 header");
+    }
+    {
+        const auto file = server::http::handle_request(router, make_req("GET", "/v1/client/files/steam_api64.dll"));
+        check(file.status == 200 && file.body == fakeDll, "GA4: steam_api64.dll still served for both platforms");
+        const auto exe = server::http::handle_request(router, make_req("GET", "/v1/client/files/SoulwardenGuestLauncher.exe"));
+        check(exe.status == 200 && exe.body == fakeExe, "GA4: SoulwardenGuestLauncher.exe still served for Windows");
+    }
+    for (const char* forbidden : {
+             "/v1/client/files/README-CACHYOS.txt",
+             "/v1/client/files/linux-launcher",
+             "/v1/client/files/..%2Flinux-launcher%2Fsoulwarden-launcher-gui.py",
+         }) {
+        const auto file = server::http::handle_request(router, make_req("GET", forbidden));
+        check(file.status == 404, std::string("GA4: blocked non-whitelisted path ") + forbidden);
+    }
+
+    // Fallback: files placed directly in the patch dir (no linux-launcher subfolder).
+    std::filesystem::remove_all(dir / "patch" / "linux-launcher", ec);
+    std::ofstream(dir / "patch" / "play-soulwarden-linux.sh", std::ios::binary) << engine;
+    {
+        const auto again = server::http::handle_request(router, make_req("GET", "/v1/client/manifest.json"));
+        const json doc2 = json::parse(again.body);
+        check(doc2["linuxFiles"].size() == 2 && doc2["linuxFiles"][1]["name"] == "play-soulwarden-linux.sh",
+              "GA4: linuxFiles falls back to files placed directly in the patch dir");
+        check(doc2["patchFiles"].size() == 2, "GA4: patchFiles unchanged when Linux files are present");
+    }
+
+    std::filesystem::remove_all(dir, ec);
+}
+
 } // namespace
 
 std::vector<Case> guest_auth_manifest_cases() {
@@ -448,6 +589,7 @@ std::vector<Case> guest_auth_manifest_cases() {
         {"GA1", "Schema v28 guest_accounts, PBKDF2-SHA256 password hashing & session revocation", test_ga1_schema_hash_and_sessions},
         {"GA2", "Public /v1/auth/*, admin /admin/v1/guests & gateway requireGuestAuth enforcement", test_ga2_auth_admin_and_gateway_enforcement},
         {"GA3", "Public /v1/client/manifest.json & strictly whitelisted /v1/client/files/{name}", test_ga3_manifest_and_whitelisted_files},
+        {"GA4", "Platform-scoped linuxFiles manifest entries & Linux launcher file serving", test_ga4_platform_scoped_linux_files},
     };
 }
 

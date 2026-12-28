@@ -722,6 +722,24 @@ launch_game() {
     exec "${LAUNCH_CMD[@]}"
 }
 
+# Automatic guest client updates: compare the Linux launcher files and Bin64/steam_api64.dll
+# with the server manifest (/v1/client/manifest.json -> linuxFiles) and replace mismatches.
+# Never fatal: an unreachable server or a failed download just leaves the local files as they are.
+sync_client_updates() {
+    [[ "${SERVER_ONLINE}" == 1 ]] || return 0
+    [[ "${SOULWARDEN_SKIP_AUTO_UPDATE:-0}" == 1 ]] && return 0
+    command -v python3 >/dev/null 2>&1 || return 0
+    [[ -f "${LAUNCHER_DIR}/soulwarden-launcher-gui.py" ]] || return 0
+    local game="${GAME_DIR:-}"
+    if [[ -z "${game}" ]]; then game="$(conf_get GAME_DIR)"; fi
+    local -a upd=(python3 "${LAUNCHER_DIR}/soulwarden-launcher-gui.py" --sync-updates --server-base "${SERVER_BASE}")
+    if [[ -n "${game}" && -d "${game}/Bin64" ]]; then upd+=(--game-dir "${game}"); fi
+    "${upd[@]}" 2>&1 | while IFS= read -r line; do
+        [[ "${line}" == "GUI_UPDATED=1" ]] || log "Update check: ${line}"
+    done || true
+    return 0
+}
+
 cleanup() { [[ -n "${CA_FILE_TMP}" ]] && rm -f -- "${CA_FILE_TMP}"; return 0; }
 trap cleanup EXIT
 
@@ -750,7 +768,11 @@ main() {
         die "Could not reach the Soulwarden server at ${SERVER_BASE}. Check LAN/Tailscale and try again."
     fi
 
+    sync_client_updates
     guest_login
+    if [[ -n "${USERNAME}" && -n "${SESSION_TOKEN}" ]]; then
+        sync_client_updates
+    fi
     resolve_game_dir
     resolve_identity
     DISPLAY_NAME="$(clean_name "${DISPLAY_NAME}")"

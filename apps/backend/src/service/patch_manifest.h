@@ -32,6 +32,9 @@ public:
     [[nodiscard]] const std::string& server_version() const { return m_serverVersion; }
 
     [[nodiscard]] std::vector<PatchFileInfo> list_patch_files();
+    // Linux guest launcher files (plus the shared steam_api64.dll hook). Advertised only in the
+    // manifest's separate "linuxFiles" array so Windows launchers never see or download them.
+    [[nodiscard]] std::vector<PatchFileInfo> list_linux_files();
     [[nodiscard]] std::optional<PatchFileInfo> resolve_whitelisted_file(const std::string& name);
 
     [[nodiscard]] static bool compute_file_sha256(const std::filesystem::path& path,
@@ -48,6 +51,7 @@ private:
     [[nodiscard]] std::optional<PatchFileInfo> stat_and_hash(const std::string& name,
                                                              const std::string& installPath,
                                                              const std::filesystem::path& diskPath);
+    [[nodiscard]] std::optional<PatchFileInfo> resolve_linux_file(const std::string& name);
 
     std::string m_patchDir;
     std::string m_serverVersion;

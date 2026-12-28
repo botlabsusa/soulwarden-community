@@ -312,6 +312,11 @@ public partial class MainWindow : Window
 
         // 4. Inspect Client Build (22469132), Hook (steam_api64.dll), and Launcher self-update.
         await UpdateClientAndPatchPillsAsync(cts.Token);
+        if (cts.IsCancellationRequested) return;
+
+        // 5. Automatic guest client updates (startup / background refresh when the server is reachable).
+        if (probe.CaOk && manifestRes.Ok && manifestRes.Manifest != null)
+            await AutoSyncGuestFilesAsync(host, port);
     }
 
     private async Task UpdateClientAndPatchPillsAsync(CancellationToken ct)
@@ -488,6 +493,8 @@ public partial class MainWindow : Window
             UpdateAuthUi();
             AppendLog($"Signed in as {_session.DisplayName} (@{_session.Username}, SteamID {_session.SteamId}).", LogLevel.Ok);
             await RefreshAllAsync(isBackgroundPoll: true);
+            // Right after guest sign-in: refresh the manifest and auto-sync mismatched guest files.
+            await AutoSyncAfterSignInAsync();
         }
         finally
         {
@@ -511,6 +518,128 @@ public partial class MainWindow : Window
         }
         AppendLog("Signed out of guest session.", LogLevel.Info);
         await RefreshAllAsync(isBackgroundPoll: true);
+    }
+
+    // ─── Automatic Guest Client Updates ────────────────────────────────────────
+
+    private bool _autoSyncRunning;
+    private string? _autoHookAttemptedSha;
+    private bool _autoLauncherRestarting;
+
+    /// <summary>Only Windows guest files are ever auto-synced; Linux launcher scripts are ignored.</summary>
+    private static bool IsWindowsGuestFile(PatchFileInfo f, string expectedName)
+    {
+        if (!string.Equals(f.Name, expectedName, StringComparison.OrdinalIgnoreCase)) return false;
+        if (f.Name.EndsWith(".sh", StringComparison.OrdinalIgnoreCase) || f.Name.EndsWith(".py", StringComparison.OrdinalIgnoreCase))
+            return false;
+        return true;
+    }
+
+    private PatchFileInfo? WindowsPatchFile(string name)
+    {
+        if (_manifest == null) return null;
+        foreach (var f in _manifest.PatchFiles)
+            if (IsWindowsGuestFile(f, name))
+                return f;
+        return null;
+    }
+
+    private async Task AutoSyncAfterSignInAsync()
+    {
+        string host = string.IsNullOrWhiteSpace(HostBox.Text) ? LaunchEngine.TailscaleHost : HostBox.Text.Trim();
+        string port = string.IsNullOrWhiteSpace(HttpPortBox.Text) ? "32200" : HttpPortBox.Text.Trim();
+        if (string.IsNullOrWhiteSpace(host)) return;
+        var manifestRes = await GuestApiClient.FetchManifestAsync(host, port);
+        if (!manifestRes.Ok || manifestRes.Manifest == null) return;
+        _manifest = manifestRes.Manifest;
+        await AutoSyncGuestFilesAsync(host, port);
+        await UpdateClientAndPatchPillsAsync(CancellationToken.None);
+    }
+
+    /// <summary>
+    /// Auto-syncs steam_api64.dll (when a game folder is configured) and SoulwardenGuestLauncher.exe
+    /// against the server manifest. Runs on the UI thread but awaits network/disk work asynchronously.
+    /// </summary>
+    private async Task AutoSyncGuestFilesAsync(string host, string port)
+    {
+        if (_autoSyncRunning || _busySync || _launching || _autoLauncherRestarting || _manifest == null) return;
+        if (string.IsNullOrWhiteSpace(host)) return;
+        _autoSyncRunning = true;
+        try
+        {
+            // 1. Hook: Bin64/steam_api64.dll inside the configured game folder.
+            PatchFileInfo? hookInfo = WindowsPatchFile("steam_api64.dll");
+            string? gameDir = LaunchEngine.ResolveGameDir(LaunchEngine.LauncherDir, _cfg.GameDir);
+            if (hookInfo != null && !string.IsNullOrEmpty(hookInfo.Sha256) && gameDir != null && LaunchEngine.HasGame(gameDir))
+            {
+                string target = Path.Combine(gameDir, "Bin64", "steam_api64.dll");
+                string? local = File.Exists(target) ? await LaunchEngine.CachedSha256Async(target) : null;
+                if (!string.Equals(local, hookInfo.Sha256, StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(_autoHookAttemptedSha, hookInfo.Sha256, StringComparison.OrdinalIgnoreCase))
+                {
+                    _autoHookAttemptedSha = hookInfo.Sha256;
+                    AppendLog("Auto-update: downloading verified steam_api64.dll from server…", LogLevel.Info);
+                    var res = await GuestApiClient.DownloadVerifiedAsync(host, port, hookInfo, target, backupOriginalOnce: true);
+                    AppendLog("Auto-update: " + res.Detail, res.Ok ? LogLevel.Ok : LogLevel.Warn);
+                    if (res.Ok) await UpdateClientAndPatchPillsAsync(CancellationToken.None);
+                }
+            }
+
+            // 2. Launcher self-update through the existing safe self-swap flow.
+            PatchFileInfo? launcherInfo = WindowsPatchFile("SoulwardenGuestLauncher.exe");
+            string? selfExe = Environment.ProcessPath;
+            if (launcherInfo != null && !string.IsNullOrEmpty(launcherInfo.Sha256) &&
+                !string.IsNullOrEmpty(selfExe) && File.Exists(selfExe) &&
+                selfExe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            {
+                string selfHash = await LaunchEngine.CachedSha256Async(selfExe);
+                if (!string.Equals(selfHash, launcherInfo.Sha256, StringComparison.OrdinalIgnoreCase))
+                {
+                    // Loop guard: remember the SHA we tried to install; if the swap did not stick, do not retry automatically.
+                    string marker = selfExe + ".autoupdate";
+                    string previous = "";
+                    try { if (File.Exists(marker)) previous = File.ReadAllText(marker).Trim(); } catch { }
+                    if (string.Equals(previous, launcherInfo.Sha256, StringComparison.OrdinalIgnoreCase))
+                    {
+                        AppendLog("Auto-update: launcher update was already attempted; use Update Launcher to retry.", LogLevel.Warn);
+                        return;
+                    }
+                    string stagedNew = selfExe + ".new";
+                    AppendLog("Auto-update: downloading verified SoulwardenGuestLauncher.exe…", LogLevel.Info);
+                    var res = await GuestApiClient.DownloadVerifiedAsync(host, port, launcherInfo, stagedNew, backupOriginalOnce: false);
+                    if (!res.Ok)
+                    {
+                        AppendLog("Auto-update: " + res.Detail, LogLevel.Warn);
+                        return;
+                    }
+                    try { File.WriteAllText(marker, launcherInfo.Sha256); } catch { }
+                    AppendLog("Auto-update: launcher update verified. Restarting SoulwardenGuestLauncher.exe…", LogLevel.Ok);
+                    _autoLauncherRestarting = true;
+                    string bat = GuestApiClient.ScheduleLauncherSelfSwap(selfExe, stagedNew);
+                    Process.Start(new ProcessStartInfo
+                    {
+                        FileName = "cmd.exe",
+                        Arguments = $"/C \"{bat}\"",
+                        WindowStyle = ProcessWindowStyle.Hidden,
+                        CreateNoWindow = true,
+                        UseShellExecute = false,
+                    });
+                    Application.Current.Shutdown(0);
+                }
+                else
+                {
+                    try { if (File.Exists(selfExe + ".autoupdate")) File.Delete(selfExe + ".autoupdate"); } catch { }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            AppendLog("Auto-update skipped: " + ex.Message, LogLevel.Warn);
+        }
+        finally
+        {
+            _autoSyncRunning = false;
+        }
     }
 
     // ─── Auto-Patcher (Hook & Launcher Self-Update) ────────────────────────────

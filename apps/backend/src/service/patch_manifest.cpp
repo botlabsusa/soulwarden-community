@@ -137,6 +137,52 @@ std::vector<PatchFileInfo> PatchManifest::list_patch_files() {
     return result;
 }
 
+namespace {
+
+// Linux launcher files, in manifest order. Exact names only.
+constexpr std::array<const char*, 4> kLinuxLauncherFiles = {
+    "soulwarden-launcher-gui.py",
+    "play-soulwarden-linux.sh",
+    "Soulwarden-Linux-Launcher.sh",
+    "install-linux-prereqs.sh",
+};
+
+} // namespace
+
+std::optional<PatchFileInfo> PatchManifest::resolve_linux_file(const std::string& name) {
+    if (m_patchDir.empty()) {
+        return std::nullopt;
+    }
+    for (const char* allowed : kLinuxLauncherFiles) {
+        if (name != allowed) {
+            continue;
+        }
+        // Look in <patchDir>/linux-launcher/, then <patchDir>/linux-cachyos/, then <patchDir>/.
+        for (const char* sub : {"linux-launcher", "linux-cachyos"}) {
+            const std::filesystem::path candidate = std::filesystem::path(m_patchDir) / sub / name;
+            std::error_code ec;
+            if (std::filesystem::is_regular_file(candidate, ec) && !ec) {
+                return stat_and_hash(name, name, candidate);
+            }
+        }
+        return stat_and_hash(name, name, std::filesystem::path(m_patchDir) / name);
+    }
+    return std::nullopt;
+}
+
+std::vector<PatchFileInfo> PatchManifest::list_linux_files() {
+    std::vector<PatchFileInfo> result;
+    if (auto hook = resolve_whitelisted_file("steam_api64.dll")) {
+        result.push_back(std::move(*hook));
+    }
+    for (const char* name : kLinuxLauncherFiles) {
+        if (auto file = resolve_linux_file(name)) {
+            result.push_back(std::move(*file));
+        }
+    }
+    return result;
+}
+
 std::optional<PatchFileInfo> PatchManifest::resolve_whitelisted_file(const std::string& name) {
     // STRICT WHITELIST: only exact Soulwarden filenames are ever served.
     if (name == "steam_api64.dll") {
@@ -148,6 +194,9 @@ std::optional<PatchFileInfo> PatchManifest::resolve_whitelisted_file(const std::
         return stat_and_hash("SoulwardenGuestLauncher.exe",
                              "SoulwardenGuestLauncher.exe",
                              std::filesystem::path(m_patchDir) / "guest-launcher" / "SoulwardenGuestLauncher.exe");
+    }
+    if (auto linuxFile = resolve_linux_file(name)) {
+        return linuxFile;
     }
     return std::nullopt;
 }

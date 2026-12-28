@@ -123,6 +123,21 @@ service::HttpResponse get_client_manifest(const Services& services, const RouteC
             });
         }
     }
+    // Platform-scoped Linux list. Kept out of "patchFiles" so existing Windows Guest
+    // Launchers (which read only "patchFiles") never download Linux scripts.
+    json linuxFiles = json::array();
+    if (services.patchManifest != nullptr) {
+        for (const auto& info : services.patchManifest->list_linux_files()) {
+            linuxFiles.push_back({
+                {"name", info.name},
+                {"installPath", info.installPath},
+                {"sizeBytes", info.sizeBytes},
+                {"sha256", info.sha256},
+                {"url", info.url},
+                {"platform", info.name == "steam_api64.dll" ? "common" : "linux"},
+            });
+        }
+    }
     const json reply = {
         {"serverVersion", serverVersion},
         {"schemaVersion", services.store.schema_version()},
@@ -131,6 +146,7 @@ service::HttpResponse get_client_manifest(const Services& services, const RouteC
         {"requiredExeSha256", service::kRequiredExeSha256},
         {"requireGuestAuth", requireGuestAuth},
         {"patchFiles", std::move(patchFiles)},
+        {"linuxFiles", std::move(linuxFiles)},
     };
     return json_reply(200, reply.dump());
 }
