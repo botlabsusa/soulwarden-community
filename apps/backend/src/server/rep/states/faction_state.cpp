@@ -28,22 +28,40 @@ constexpr unsigned kFactionGroups = 4;
 
 std::vector<hub::Bytes> encode_faction_state(const world::Entity& entity, View view, const PartsRequest& request) {
     const world::FactionState& faction = entity.faction;
+    const bool hasPvpState = faction.pvpFlag || faction.ffaFlag || faction.pendingPvpFlag || faction.pendingPvpTimepointNs != 0
+                             || faction.pvpCooldownEndNs != 0 || faction.pvpChanged != 0;
     StateWriter state(kFactionGroups);
     if (view == View::owner) {
-        if (request.since == 0 && faction.faction == 0 && faction.changedNs == 0 && faction.changes == 0) {
+        if (request.since == 0 && faction.faction == 0 && faction.changedNs == 0 && faction.changes == 0 && !hasPvpState) {
             return {};
+        }
+        if (hasPvpState) {
+            state.field(1, 0).u64(faction.pendingPvpTimepointNs);
+            state.field(1, 1).u64(faction.pvpCooldownEndNs);
+            state.field(1, 2).boolean(faction.pendingPvpFlag);
         }
         state.field(1, 3).u64(faction.changedNs);
         state.field(1, 4).u16(faction.changes);
         state.field(2, 0).u8(faction.faction);
+        if (hasPvpState) {
+            state.field(2, 1).boolean(faction.pvpFlag);
+            state.field(2, 2).boolean(faction.ffaFlag);
+        }
         return {state.finish()};
     }
-    // An observer: the public faction in its first record (none for a character with no faction), then only after a change of it (not
-    // after a refused request of the owner).
-    if (request.since == 0 ? faction.faction == 0 : faction.publicChanged <= request.since) {
+    // An observer: the public faction (and PvP/FFA flags when active/changed) in its first record, then only after a public or PvP change.
+    const bool pvpVisible = faction.pvpFlag || faction.ffaFlag || faction.pvpChanged != 0;
+    const bool changed = request.since == 0
+                             ? (faction.faction != 0 || faction.pvpFlag || faction.ffaFlag)
+                             : (faction.publicChanged > request.since || faction.pvpChanged > request.since);
+    if (!changed) {
         return {};
     }
     state.field(2, 0).u8(faction.faction);
+    if (pvpVisible) {
+        state.field(2, 1).boolean(faction.pvpFlag);
+        state.field(2, 2).boolean(faction.ffaFlag);
+    }
     return {state.finish()};
 }
 

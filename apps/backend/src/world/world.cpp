@@ -127,6 +127,7 @@ World::World(const WorldClock& clock,
     }
     m_random = options.randomSeed;
     m_quests.set_pois(options.poiData);
+    m_factions.set_pois(options.poiData);
     m_quests.set_triggers(options.triggerData);
     // Phase 16: automatic blocked-step chain bridge for full-catalog worlds.
     if (options.questData != nullptr && options.questData->loaded() && options.conversationData != nullptr
@@ -216,6 +217,8 @@ void World::tick() {
         m_persons.tick();
         // Stage DG1: the member rows of an earlier start at the first tick (a backend stop ends each instance).
         m_instances.tick();
+        // Phase 17A: pending open-world PvP flag transitions.
+        m_factions.tick();
     } catch (const std::exception& error) {
         log::write("world: the creature system stopped with an exception: %s", error.what());
     }
@@ -421,8 +424,8 @@ void World::remove_entity(EntityId id) {
         return;
     }
     Entity& entity = found->second;
-    // Stage DG1 (decision D9): a member of an instance leaves it with its entity: its row goes, and its position row has the return place.
-    if (entity.kind == EntityKind::player && entity.space != kMainSpace) {
+    // Stage DG1 (decision D9) + Phase 17C: a player leaving the world exits any PvP queue and any active instance.
+    if (entity.kind == EntityKind::player) {
         m_instances.character_left(entity);
     }
     m_index.erase(id, entity.space, entity.position);
@@ -682,6 +685,8 @@ bool World::leave(SessionId session) {
     }
     // The sequence of the basic attacks of the character goes away with its entity (stage 3.3b-M1).
     m_combat.forget_sequence(entity->characterId);
+    // Phase 17A: clear PvP damage attribution entries on player leave.
+    m_factions.forget_pvp(entity->id);
     if (entity->life.dead && entity->space == kMainSpace) {
         // A dead character is not dead at its next world entry: its row gets its respawn
         // place, and each world entry starts with the full health (world/health.h). Stage DG1: in an instance the row has the return

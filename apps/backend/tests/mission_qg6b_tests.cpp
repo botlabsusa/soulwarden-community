@@ -192,8 +192,10 @@ void faction_board(const Options& options) {
               "A opens the board of the Marauders: the provider is the claim of the territory 6; the offers are the Marauder rows of the "
               "territory 6 at its level (not the Syndicate row, the PvP row, the row of MinLevel 50, the row of the territory 7)");
         const std::optional<Fragment> provider = provider_state(shop.clientA);
+        std::vector<world::MissionOffer> allOffers = board.offers;
+        allOffers.insert(allOffers.end(), board.pvpOffers.begin(), board.pvpOffers.end());
         check(provider && provider->fields.contains({0, 2})
-                  && provider->fields.at({0, 2}) == expected_offers(board.offers, a->changed.at(world::ComponentKey::objectiveInteractor)),
+                  && provider->fields.at({0, 2}) == expected_offers(allOffers, a->changed.at(world::ComponentKey::objectiveInteractor)),
               "field 2 of the provider state has the offers in their order (52 bytes each: the mission, the claim, the origin 6, available)");
         // The refusals of 3816: an index with no offer, B with no faction board open; then the accept of the kill offer.
         shop.select(shop.clientA, kCharacterA, 7);

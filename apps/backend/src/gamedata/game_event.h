@@ -59,6 +59,9 @@ struct QuestGameEvent {
      */
     std::uint64_t factionReputation{0};
     std::uint64_t factionTokens{0};
+    /** Phase 17A: PvpXp / PVPXP and AzothSalt rewards (paid on PvP Faction Mission hand-ins). */
+    std::uint64_t pvpXp{0};
+    std::uint64_t azothSalt{0};
     /** AchievementId: an achievement of the event. */
     std::string achievement;
     /** WhisperId or WhisperID: the whisper of the event (166 of 170 TaskTriggerGameEvent rows name an event with one). */

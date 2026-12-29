@@ -3,7 +3,9 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <vector>
 
+#include "gamedata/poi_data.h"
 #include "gamedata/progression_tables.h"
 #include "state/store.h"
 #include "world/entity.h"
@@ -51,8 +53,47 @@ enum class FactionError : std::uint8_t {
     onCooldown,
     /** The Azoth balance is below the cost of the change (InsufficientAzoth 7). */
     notEnoughAzoth,
+    /** Phase 17A: cannot flag for faction PvP without a faction. */
+    noFaction,
+    /** Phase 17A: open-world PvP flagging requires a sanctuary (settlement). */
+    notInSanctuary,
     /** The database did not take the change. */
     storeFailed,
+};
+
+/** Phase 17B: open-world Fort Control Point state (capture ring for flagged players). */
+struct FortControlPoint {
+    std::uint32_t poiId{0};
+    std::uint16_t territory{0};
+    std::string tag;
+    float x{0.0F};
+    float y{0.0F};
+    float radius{60.0F};
+    /** Controlling faction: 0 = Neutral, 1 = Syndicate, 2 = Marauder, 3 = Covenant, 4 = FFA. */
+    std::uint8_t ownerFaction{0};
+    /** Faction currently building capture progress (0 = none). */
+    std::uint8_t capturingFaction{0};
+    /** Capture progress from 0.0 to 100.0. */
+    float progress{0.0F};
+    /** True while opposing flagged players are simultaneously in the capture ring. */
+    bool contested{false};
+    /** Last tick timestamp (world clock ns) used to compute dt. */
+    std::uint64_t lastTickNs{0};
+    /** Number of completed takeovers at this fort since backend start. */
+    std::uint64_t takeovers{0};
+};
+
+/** Phase 17A: result of a PvP / FFA flag toggle request. */
+struct PvpFlagResult {
+    FactionError error{FactionError::none};
+    bool pvpFlag{false};
+    bool ffaFlag{false};
+    bool pending{false};
+    std::uint64_t pendingTimepointNs{0};
+
+    [[nodiscard]] bool ok() const {
+        return error == FactionError::none;
+    }
 };
 
 [[nodiscard]] const char* faction_error_text(FactionError error);
@@ -132,11 +173,54 @@ public:
         return m_source != nullptr && m_source->loaded() && !m_source->factions().empty() ? m_source : nullptr;
     }
 
+    /**
+     * Phase 17A: toggles open-world PvP (and optional FFA) flagging for a character.
+     * Inside a sanctuary (or when forceImmediate is true), flagging/unflagging takes effect immediately.
+     * Outside a sanctuary: flagging ON is refused (notInSanctuary); unflagging starts a 30-second pending timer.
+     */
+    PvpFlagResult request_pvp_flag(Entity& character, bool enable, bool ffa = false, bool forceImmediate = false);
+
+    /** Phase 17A: commits due pending PvP flag transitions on the world tick. */
+    void tick();
+
+    /**
+     * Phase 17A: true iff both entities are distinct players in the same space, BOTH have pvpFlag enabled,
+     * and either they belong to different factions or at least one has ffaFlag enabled.
+     * Unflagged players are NEVER hostile to any player.
+     */
+    [[nodiscard]] static bool are_hostile(const Entity& attacker, const Entity& target);
+
+    /** Phase 17A: true iff attacker can deal PvP damage/effects to target (hostile and neither is inside a sanctuary). */
+    [[nodiscard]] bool can_attack_player(const Entity& attacker, const Entity& target) const;
+
+    /** Phase 17A: records PvP damage for kill-credit attribution (30-second window). */
+    void note_pvp_damage(const Entity& attacker, const Entity& victim, float damage);
+
+    /** Phase 17A: awards PvP kill credit (TaskKillContribution, PvpXp, AzothSalt) when killer defeats victim. */
+    void on_player_killed(Entity& killer, Entity& victim);
+
+    /** Phase 17A: removes stale PvP contribution entries when a player leaves the world. */
+    void forget_pvp(EntityId entityId);
+
+    /** Phase 17B: loads Fort Control Point capture rings from open-world POI data. */
+    void set_pois(const gamedata::PoiData* pois);
+    /** Phase 17B: registers a Fort Control Point directly (tests or custom forts). */
+    void register_fort(FortControlPoint fort);
+    [[nodiscard]] const std::vector<FortControlPoint>& forts() const {
+        return m_forts;
+    }
+    [[nodiscard]] const FortControlPoint* fort_by_poi(std::uint32_t poiId) const;
+    [[nodiscard]] const FortControlPoint* fort_in_territory(std::uint16_t territory) const;
+
     struct Counts {
         std::uint64_t requests{0};
         std::uint64_t refusals{0};
         std::uint64_t joins{0};
         std::uint64_t changes{0};
+        std::uint64_t pvpFlags{0};
+        std::uint64_t pvpUnflags{0};
+        std::uint64_t pvpKills{0};
+        std::uint64_t fortTakeovers{0};
     };
     [[nodiscard]] const Counts& counts() const {
         return m_counts;
@@ -147,10 +231,21 @@ private:
     FactionResult apply(Entity* character, const std::string& characterId, FactionState before, FactionState after,
                         std::uint64_t cost, const char* what);
 
+    struct PvpContribution {
+        EntityId attacker{0};
+        std::uint64_t lastHitNs{0};
+        float damage{0.0F};
+    };
+
     World& m_world;
     state::Store& m_store;
     const gamedata::ProgressionTables* m_source;
+    /** Phase 17B: advances Fort Control Point capture state for flagged players in open-world fort rings. */
+    void tick_forts(std::uint64_t now);
+
     Counts m_counts;
+    std::unordered_map<EntityId, std::vector<PvpContribution>> m_pvpDamage;
+    std::vector<FortControlPoint> m_forts;
 };
 
 } // namespace soulwarden::backend::world

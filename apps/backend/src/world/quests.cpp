@@ -2002,6 +2002,13 @@ void Quests::index(const Entity& entity, const std::set<std::uint64_t>& instance
                     subscriptions.add("e:" + target, entry);
                 }
                 break;
+            case task_type::kControlPoint:
+                if (task.territory != 0) {
+                    subscriptions.add("cp:" + std::to_string(task.territory), entry);
+                } else {
+                    subscriptions.add("cp:*", entry);
+                }
+                break;
             case task_type::kRequireGatherItems:
                 subscriptions.add("g:" + lower_text(task.itemName), entry);
                 break;
@@ -3346,6 +3353,10 @@ std::vector<std::tuple<std::uint64_t, std::uint8_t, std::uint32_t>> Quests::matc
             break;
         case QuestEventKind::gameEvent:
             keys.emplace_back("e:" + key, amount);
+            break;
+        case QuestEventKind::controlPoint:
+            keys.emplace_back("cp:" + key, amount);
+            keys.emplace_back("cp:*", amount);
             break;
         case QuestEventKind::gather:
             keys.emplace_back("g:" + key, amount);
@@ -4915,6 +4926,8 @@ QuestError Quests::reward_join_of(const std::string& characterId, const SkillSet
         // part of the multiplier, 0x31F6D98 to 0x31F6E08; f32 and the floor); the tokens have no card (javelin.territory-bonus-rep-affects-
         // tokens is false, 0x617665C). The global progression modifier of the reputation rows (UsesGlobalProgressionMod) is not applied
         // [agent: its value is not found; the rule of stage QG5b].
+        join.pvpXp = event->pvpXp;
+        join.azothSalt = event->azothSalt;
         join.faction = faction;
         if ((event->factionReputation > 0 || event->factionTokens > 0) && faction != 0) {
             const gamedata::FactionRow* row = progression != nullptr && progression->loaded() ? progression->faction(faction) : nullptr;
@@ -5160,6 +5173,12 @@ HandInResult Quests::hand_in(Entity& entity, std::uint64_t instance, const Quest
     if (error != QuestError::none) {
         return refuse(error, "the transaction of the hand-in");
     }
+    if (join.pvpXp > 0 || join.azothSalt > 0) {
+        entity.faction.pvpXp += join.pvpXp;
+        entity.faction.azothSalt += join.azothSalt;
+        result.pvpXp = join.pvpXp;
+        result.azothSalt = join.azothSalt;
+    }
     ++m_counts.handIns;
     std::string items;
     for (const std::string& item : result.items) {
@@ -5174,6 +5193,9 @@ HandInResult Quests::hand_in(Entity& entity, std::uint64_t instance, const Quest
     // Stage QG7: the faction rewards (the reputation after its card, the tokens, the rank of ProgressionReward).
     if (result.reputation != 0 || result.tokens != 0) {
         progression += ", faction reputation " + std::to_string(result.reputation) + ", faction tokens " + std::to_string(result.tokens);
+    }
+    if (result.pvpXp != 0 || result.azothSalt != 0) {
+        progression += ", pvpXp " + std::to_string(result.pvpXp) + ", azothSalt " + std::to_string(result.azothSalt);
     }
     if (!result.rankReward.empty()) {
         progression += ", rank " + std::to_string(result.rankRewardRank) + " of " + result.rankReward;

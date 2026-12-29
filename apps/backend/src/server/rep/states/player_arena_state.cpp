@@ -22,7 +22,7 @@ hub::Bytes encode_player_arena_state(const world::Entity& entity, View view, con
     }
     const std::optional<world::GameModeMembership>& membership = entity.gameModeMembership;
     StateWriter state(1);
-    state.field(0, 0).boolean(membership.has_value() && membership->dungeon);
+    state.field(0, 0).boolean(membership.has_value() && (membership->dungeon || membership->pvpMode));
     return state.finish();
 }
 

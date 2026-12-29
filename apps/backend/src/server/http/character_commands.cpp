@@ -539,6 +539,136 @@ WorldCommand set_faction(const std::string& character, const Arguments& argument
     };
 }
 
+WorldCommand set_pvp_flag(const std::string& character, const Arguments& arguments, service::HttpResponse& refusal) {
+    const auto pvpArg = arguments.integer("pvp", 0, 1);
+    const auto ffaArg = arguments.text("ffa") ? arguments.integer("ffa", 0, 1) : std::optional<std::uint64_t>(0);
+    const auto forceArg = arguments.text("force") ? arguments.integer("force", 0, 1) : std::optional<std::uint64_t>(0);
+    if (!pvpArg || !ffaArg || !forceArg) {
+        refusal = message(400, "give pvp=0|1, and optionally ffa=0|1 and force=0|1");
+        return {};
+    }
+    const bool enable = *pvpArg != 0;
+    const bool ffa = *ffaArg != 0;
+    const bool force = *forceArg != 0;
+    return [character, enable, ffa, force](world::World& target) {
+        world::Entity* entity = target.find_character(character);
+        if (entity == nullptr) {
+            return json_reply(404, json{{"message", "the character is not in the world"}}.dump());
+        }
+        const world::PvpFlagResult result = target.factions().request_pvp_flag(*entity, enable, ffa, force);
+        if (!result.ok()) {
+            return json_reply(400, json{{"message", world::faction_error_text(result.error)}}.dump());
+        }
+        return json_reply(200, json{{"message", "done"},
+                                    {"pvpFlag", result.pvpFlag},
+                                    {"ffaFlag", result.ffaFlag},
+                                    {"pending", result.pending},
+                                    {"pendingTimepointNs", result.pendingTimepointNs},
+                                    {"pvpXp", entity->faction.pvpXp},
+                                    {"azothSalt", entity->faction.azothSalt}}
+                                   .dump());
+    };
+}
+
+WorldCommand join_pvp_mode(const std::string& character, const Arguments& arguments, service::HttpResponse& refusal) {
+    const auto modeArg = arguments.text("mode");
+    if (!modeArg || !world::Instances::is_pvp_mode(*modeArg)) {
+        refusal = message(400, "give mode=Arena3v3|OutpostRush|War|CaptureTheFlag");
+        return {};
+    }
+    const auto minPlayersArg = arguments.text("minPlayers") ? arguments.integer("minPlayers", 1, 100) : std::optional<std::uint64_t>(2);
+    const auto targetArg = arguments.text("targetScore") ? arguments.integer("targetScore", 1, 100000) : std::optional<std::uint64_t>(0);
+    const auto limitArg = arguments.text("timeLimitSeconds") ? arguments.integer("timeLimitSeconds", 10, 7200) : std::optional<std::uint64_t>(0);
+    const auto respawnArg = arguments.text("respawnSeconds") ? arguments.integer("respawnSeconds", 1, 120) : std::optional<std::uint64_t>(5);
+    if (!minPlayersArg || !targetArg || !limitArg || !respawnArg) {
+        refusal = message(400, "invalid optional numeric argument (minPlayers, targetScore, timeLimitSeconds, respawnSeconds)");
+        return {};
+    }
+    world::PvpMatchOptions opts;
+    opts.minPlayers = static_cast<std::uint32_t>(*minPlayersArg);
+    opts.targetScore = static_cast<std::uint32_t>(*targetArg);
+    opts.timeLimitSeconds = static_cast<std::uint32_t>(*limitArg);
+    opts.respawnSeconds = static_cast<std::uint32_t>(*respawnArg);
+    if (const auto mapArg = arguments.text("map")) {
+        opts.mapId = *mapArg;
+    }
+    const std::string mode = *modeArg;
+    return [character, mode, opts](world::World& target) {
+        const world::PvpQueueResult res = target.instances().queue_pvp_mode(character, mode, opts);
+        if (!res.ok()) {
+            const int status = res.error == world::InstanceError::notInWorld ? 404 : 400;
+            return json_reply(status, json{{"message", world::instance_error_text(res.error)}}.dump());
+        }
+        return json_reply(200, json{{"message", res.launched ? "launched" : "queued"},
+                                    {"mode", res.mode},
+                                    {"map", res.map},
+                                    {"queued", res.queued},
+                                    {"launched", res.launched},
+                                    {"instanceId", res.instanceId},
+                                    {"team", res.team},
+                                    {"queueSize", res.queueSize}}
+                                   .dump());
+    };
+}
+
+WorldCommand leave_pvp_mode(const std::string& character, const Arguments& arguments, service::HttpResponse& refusal) {
+    (void)arguments;
+    (void)refusal;
+    return [character](world::World& target) {
+        const bool leftQueue = target.instances().leave_pvp_queue(character);
+        bool leftMatch = false;
+        if (const world::Instance* inst = target.instances().instance_of(character);
+            inst != nullptr && inst->pvpMatch.kind != world::PvpModeKind::none) {
+            const world::InstanceResult res = target.instances().leave(character, world::InstanceLeave::request);
+            if (res.error != world::InstanceError::none) {
+                return json_reply(400, json{{"message", world::instance_error_text(res.error)}}.dump());
+            }
+            leftMatch = true;
+        }
+        return json_reply(200, json{{"message", "done"},
+                                    {"leftQueue", leftQueue},
+                                    {"leftMatch", leftMatch}}
+                                   .dump());
+    };
+}
+
+WorldCommand pvp_mode_status(const std::string& character, const Arguments& arguments, service::HttpResponse& refusal) {
+    (void)arguments;
+    (void)refusal;
+    return [character](world::World& target) {
+        const world::PvpModeStatus st = target.instances().pvp_mode_status(character);
+        json queues = json::array();
+        for (const world::PvpQueueEntry& q : st.queues) {
+            queues.push_back({{"character", q.characterId}, {"mode", q.mode}, {"minPlayers", q.options.minPlayers}});
+        }
+        json matches = json::array();
+        for (const world::Instance& inst : st.activeMatches) {
+            json pts = json::array();
+            for (const world::PvpCapturePoint& pt : inst.pvpMatch.objectives) {
+                pts.push_back({{"name", pt.name}, {"ownerTeam", pt.ownerTeam}, {"progress", pt.progress}});
+            }
+            matches.push_back({{"instanceId", inst.id},
+                               {"mode", inst.mode},
+                               {"map", inst.map},
+                               {"active", inst.pvpMatch.active},
+                               {"finished", inst.pvpMatch.finished},
+                               {"round", inst.pvpMatch.round},
+                               {"scores", {inst.pvpMatch.scores[0], inst.pvpMatch.scores[1]}},
+                               {"kills", {inst.pvpMatch.kills[0], inst.pvpMatch.kills[1]}},
+                               {"targetScore", inst.pvpMatch.targetScore},
+                               {"members", inst.members.size()},
+                               {"objectives", pts}});
+        }
+        return json_reply(200, json{{"queues", queues},
+                                    {"matches", matches},
+                                    {"queued", st.characterQueue.has_value()},
+                                    {"inMatch", st.characterMatch.has_value()},
+                                    {"team", st.characterTeam},
+                                    {"instanceId", st.characterMatch ? st.characterMatch->id : 0ULL}}
+                                   .dump());
+    };
+}
+
 WorldCommand set_faction_progress(const std::string& character, const Arguments& arguments, service::HttpResponse& refusal) {
     if (!harness_gate()) {
         refusal = message(403, "set_faction_progress is a harness command: the backend needs SOULWARDEN_HARNESS=1");

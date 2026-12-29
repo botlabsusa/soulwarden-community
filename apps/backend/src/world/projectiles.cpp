@@ -787,8 +787,15 @@ ShotResult Projectiles::fire(Entity& character, const Launch& launch, const std:
 HitResult Projectiles::hit(Projectile& projectile, Entity& target, const state::WorldPosition& point, bool head, float part) {
     Entity* caster = m_world.find(projectile.caster);
     HitResult result;
-    if (caster == nullptr || caster->life.dead || projectile.weapon.row == nullptr || target.kind != EntityKind::creature) {
-        return result; // A character that a spell hits takes no damage (the Beacon: its friend, or a character with no fight).
+    if (caster == nullptr || caster->life.dead || projectile.weapon.row == nullptr) {
+        return result;
+    }
+    if (target.kind == EntityKind::player) {
+        if (!m_world.factions().can_attack_player(*caster, target)) {
+            return result; // Unflagged or friendly players are 100% immune.
+        }
+    } else if (target.kind != EntityKind::creature) {
+        return result;
     }
     // A row with the factor 0 does no damage (the toss of the trap of the musket: Musket_Trap_Toss).
     const gamedata::CombatTables* tables = m_world.combat().tables();
@@ -926,8 +933,9 @@ std::optional<ProjectileEnd> Projectiles::advance(Projectile& projectile, WorldC
         m_world.for_each_near(caster->space, middle, range, [&](Entity& entity) {
             if (entity.kind == EntityKind::creature && !entity.creature.dead && !entity.creature.immune()) {
                 candidates.push_back(entity.id);
-            } else if (projectile.characters && entity.kind == EntityKind::player && entity.id != projectile.caster && !entity.life.dead) {
-                candidates.push_back(entity.id); // A spell that hits a character (the Beacon: TargetTypes All).
+            } else if (entity.kind == EntityKind::player && entity.id != projectile.caster && !entity.life.dead
+                       && (projectile.characters || m_world.factions().can_attack_player(*caster, entity))) {
+                candidates.push_back(entity.id);
             }
         });
         std::optional<float> first;

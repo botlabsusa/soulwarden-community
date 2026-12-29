@@ -292,6 +292,8 @@ struct GameModeMembership {
      * (GetCurrentDungeonGameModeId 0x32AA820), and the PlayerArena state of the owner says isInArena (ForfeitArena 0x2780110 needs it).
      */
     bool dungeon{false};
+    /** Phase 17C: true while the character is in an instanced PvP match (Arena3v3, OutpostRush, War, CaptureTheFlag). */
+    bool pvpMode{false};
 };
 
 /**
@@ -735,6 +737,25 @@ struct FactionState {
     std::uint16_t changes{0};
     /** The world revision of the last change of the faction (the public field): an observer gets the field again only after it. */
     Revision publicChanged{0};
+    /** Phase 17A: open-world PvP flag (default false — unflagged solo PvE is 100% immune). */
+    bool pvpFlag{false};
+    /** Phase 17A: Free-For-All PvP flag (hostile to any other flagged player, including same faction). */
+    bool ffaFlag{false};
+    /** Phase 17A: true while a pending PvP flag transition timer is active. */
+    bool pendingPvpFlag{false};
+    /** Phase 17A: target pvpFlag value when the pending timer finishes. */
+    bool pendingPvpTarget{false};
+    /** Phase 17A: Unix wall nanoseconds when the pending PvP transition completes (0: none). */
+    std::uint64_t pendingPvpTimepointNs{0};
+    /** Phase 17A: Unix wall nanoseconds when PvP cooldown ends (0: none). */
+    std::uint64_t pvpCooldownEndNs{0};
+    /** Phase 17A: world revision of the last PvP/FFA flag change (for observer replication). */
+    Revision pvpChanged{0};
+    /** Phase 17A: accumulated PvP track XP and Azoth Salt from PvP kills and PvP Faction Missions. */
+    std::uint64_t pvpXp{0};
+    std::uint64_t azothSalt{0};
+    /** Phase 17C: instanced PvP match team (0 = open-world/none, 1 = Team A, 2 = Team B). Not serialized in open-world faction state. */
+    std::uint8_t pvpMatchTeam{0};
 };
 
 /** What the server permits the input of the owner to do. */
@@ -2174,6 +2195,8 @@ struct MissionBoardState {
     std::uint8_t providerFaction{0};
     std::uint64_t offerWindow{0};
     std::vector<MissionOffer> offers;
+    /** Phase 17A: PvP faction mission offers (FactionPvP bucket, accepted via 3818 OnPvpMissionSelectionRequest). */
+    std::vector<MissionOffer> pvpOffers;
     std::map<std::uint16_t, FactionBoardEntry> factionBoards;
     /** True when the rows of the character are loaded (the mission system has its data). */
     bool loaded{false};

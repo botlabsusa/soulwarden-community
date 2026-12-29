@@ -612,6 +612,12 @@ void QuestSupport::build() {
             }
         }
     }
+    // Phase 17C: instanced PvP modes (Arena3v3, OutpostRush, OutpostRush_NoPerks, War, CaptureTheFlag) run via Instances PvP queue/match manager.
+    for (const std::string_view pvpMode : {"Arena3v3", "OutpostRush", "OutpostRush_NoPerks", "War", "CaptureTheFlag"}) {
+        if (m_world.instances().mode_runs(pvpMode)) {
+            index.modes.insert(lower_text(pvpMode));
+        }
+    }
     index.gives.assign(objectives.size(), {});
     if (const gamedata::ProgressionTables* tables = options.progressionTables; tables != nullptr && tables->loaded()) {
         for (const gamedata::FactionRow& faction : tables->factions()) {
@@ -701,7 +707,8 @@ void QuestSupport::build() {
                                                 ? options.poiData->territory_at(person.position.x, person.position.y)
                                                 : 0;
             for (const gamedata::MissionRow& row : missions->missions()) {
-                if (row.table != gamedata::MissionTable::world || !row.enabled || row.pvp || row.outpostDestination || seen.count(row.crc) != 0
+                if (row.table != gamedata::MissionTable::world || !row.enabled || (row.pvp && person.provider->pvpDisabled)
+                    || row.outpostDestination || seen.count(row.crc) != 0
                     || (gamedata::faction_mask(row.requiredFaction) & (1U << faction)) == 0) {
                     continue;
                 }
@@ -716,9 +723,10 @@ void QuestSupport::build() {
                 seen.insert(row.crc);
                 index.boardMissions[binding->templateObjective->crc].push_back(BoardMission{binding, person.key, territory});
             }
-            // Stage 14C: custom PvE open-world faction missions (FM_*_objective) bound to this territory/faction representative.
+            // Stage 14C + Phase 17A: custom PvE and open-world PvP faction missions (FM_*_objective) bound to this territory/faction representative.
             for (const gamedata::MissionRow& row : data.synthetic_missions()) {
-                if (row.table != gamedata::MissionTable::world || !row.enabled || row.pvp || row.outpostDestination || seen.count(row.crc) != 0
+                if (row.table != gamedata::MissionTable::world || !row.enabled || (row.pvp && person.provider->pvpDisabled)
+                    || row.outpostDestination || seen.count(row.crc) != 0
                     || (gamedata::faction_mask(row.requiredFaction) & (1U << faction)) == 0) {
                     continue;
                 }
@@ -942,6 +950,19 @@ void QuestSupport::build() {
         }
         for (const auto& [source, kind, mode] : levelKinds) {
             take_kind(*source, *kind, mode);
+        }
+        // Phase 17A/17B: open-world flagged PvP kills emit categories "player", "pvpplayer", "enemyplayer" (Factions::on_player_killed).
+        index.killCategories.insert("player");
+        index.killCategories.insert("pvpplayer");
+        index.killCategories.insert("enemyplayer");
+        // Phase 17C: instanced PvP matches emit the same player kill categories inside their active game mode space.
+        for (const std::string_view pvpMode : {"arena3v3", "outpostrush", "outpostrush_noperks", "war", "capturetheflag"}) {
+            if (index.modes.count(std::string(pvpMode)) != 0) {
+                auto& cats = index.modeKillCategories[std::string(pvpMode)];
+                cats.insert("player");
+                cats.insert("pvpplayer");
+                cats.insert("enemyplayer");
+            }
         }
         // Phase 14A: the spawn points of the own levels (the expeditions, the raids, the Catacombs, the story instances): the creature
         // system of a level space spawns them (Levels::space_started, Creatures::level_space_started), the bosses of boss-encounters.json
@@ -1941,6 +1962,11 @@ QuestSupport::Row QuestSupport::evaluate(std::uint32_t at, const BoardMission* m
                 fact.supplier = "the bind of a camp (BindToCampOption)";
                 break;
             }
+            // Phase 17B: Fort Control Point takeovers emit the game event pvp_forttakeover for participating flagged players.
+            if (std::find(task.targets.begin(), task.targets.end(), std::string("pvp_forttakeover")) != task.targets.end()) {
+                fact.supplier = "a Fort Control Point takeover (pvp_forttakeover)";
+                break;
+            }
             // The first target that a kill or a producer gives. Code review of stage QG5c2, finding QG5C2R-R6: a producer is taken as a
             // whole (its rank gate and its item together), in this order: no rank gate and no item or an item of a source of the world; the
             // smallest rank gate (stage QG5b: AzothStaff, the history must have the rank) with no item or an item of the world; no rank gate
@@ -2299,6 +2325,15 @@ QuestSupport::Row QuestSupport::evaluate(std::uint32_t at, const BoardMission* m
                 block("taskfishingcatchfish of " + name + ", which is not a catchable of the fishing data");
             } else {
                 fact.supplier = "a catch of " + name + " in the fishing runtime";
+            }
+            break;
+        }
+        case task_type::kControlPoint: {
+            // Phase 17B: Fort Control Point state machine in Factions::tick_forts() evaluates taskcontrolpoint for flagged players.
+            if (options.poiData == nullptr || !options.poiData->loaded()) {
+                block("no POI data loaded for Fort Control Points");
+            } else {
+                fact.supplier = "a Fort Control Point (Phase 17B)";
             }
             break;
         }

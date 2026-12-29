@@ -72,6 +72,8 @@ inline constexpr std::uint8_t kDailyBonuses = 3;
 inline constexpr std::uint8_t kSlots = 3;
 /** The bucket of the weights of a faction board (MissionWeightsData) [data]. */
 inline constexpr const char* kWeightBucket = "FactionPvE";
+/** Phase 17A: the PvP bucket of MissionWeightsData (slots 1 to 3: Intercept, Espionage, Control). */
+inline constexpr const char* kPvpWeightBucket = "FactionPvP";
 } // namespace faction_rule
 
 /** The LCG of the town selection (0x3A36539, 0x3A36809 to 0x3A3683D): the multiplier and the 48-bit mask of java.util.Random. */
@@ -232,6 +234,11 @@ public:
      * no active instance of the mission; a mission that the backend can run. Then the instance; the offer stays with available 0 (0x495A166).
      */
     [[nodiscard]] MissionResult select(Entity& character, std::uint8_t index);
+    /**
+     * Phase 17A: the accept of a faction PvP offer (3818 OnPvpMissionSelectionRequest: index:u32 into pvpOffers).
+     * Auto-flags the character for PvP when accepting at a Faction Representative.
+     */
+    [[nodiscard]] MissionResult select_pvp(Entity& character, std::uint32_t index);
     /** Stage 14C: accept a custom PvE open-world faction mission (FM_*_objective) at the open faction board. */
     [[nodiscard]] MissionResult accept_faction_custom(Entity& character, std::uint32_t mission);
     /** Stage 14C: @return The custom PvE open-world faction mission CRCs available to a character at a territory/faction board. */
@@ -298,6 +305,12 @@ private:
     /** Stage QG6b: @return True when a world mission row is a candidate of a faction board (the gates of the row, a binding that runs). */
     [[nodiscard]] bool faction_candidate(const gamedata::MissionRow& row, const Entity& character, std::uint16_t territory,
                                          std::uint8_t faction) const;
+    /** Phase 17A: eligibility check for open-world PvP faction mission rows (IsPvpMission = 1). */
+    [[nodiscard]] bool faction_pvp_candidate(const gamedata::MissionRow& row, const Entity& character, std::uint16_t territory,
+                                             std::uint8_t faction) const;
+    /** Phase 17A: generates up to 3 PvP faction mission offers from MissionWeightsData bucket FactionPvP. */
+    [[nodiscard]] std::vector<MissionOffer> faction_pvp_offers(const Entity& character, std::uint16_t territory, std::uint8_t faction,
+                                                               std::uint64_t window) const;
     /** Stage QG6b: the hand-in of a faction mission (2461 at its representative), with the daily bonus. */
     [[nodiscard]] MissionResult complete_faction(Entity& character, const QuestInstance& quest, MissionResult result);
 

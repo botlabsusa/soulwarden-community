@@ -908,26 +908,42 @@ HitResult Combat::claim(SessionId session, const HitClaim& claim, AttackTrack& t
     if (!limits.admit(now)) {
         return refuse(HitVerdict::tooMany);
     }
-    // The target: the world finds it from the reference of the contact. A reference is two
-    // ids and a facet target: each one must be a value of this creature.
+    // The target: a creature (PvE) or a hostile PvP-flagged player (Phase 17A; unflagged players are 100% immune).
     Entity* target = m_world.creatures().find(claim.targetId);
+    bool isPlayerTarget = false;
+    if (target == nullptr) {
+        Entity* playerTarget = m_world.find(claim.targetId);
+        if (playerTarget != nullptr && playerTarget->kind == EntityKind::player && playerTarget->id != attacker->id
+            && playerTarget->actor == claim.target
+            && (attacker->faction.pvpFlag || playerTarget->faction.pvpFlag
+                || attacker->faction.pvpMatchTeam != 0 || playerTarget->faction.pvpMatchTeam != 0)) {
+            target = playerTarget;
+            isPlayerTarget = true;
+        }
+    }
     if (target == nullptr || target->actor != claim.target) {
         return refuse(HitVerdict::notCreature);
     }
-    if (claim.groupId != claim.targetId || claim.group != claim.target
-        || target->creature.body->find(target->id, claim.facet) == nullptr) {
-        return refuse(HitVerdict::badReference);
+    if (!isPlayerTarget) {
+        if (claim.groupId != claim.targetId || claim.group != claim.target
+            || target->creature.body->find(target->id, claim.facet) == nullptr) {
+            return refuse(HitVerdict::badReference);
+        }
+    } else {
+        if (!m_world.factions().can_attack_player(*attacker, *target)) {
+            return refuse(HitVerdict::immune);
+        }
     }
     if (!claim.observed) {
         return refuse(HitVerdict::notObserved);
     }
-    if (target->creature.dead) {
+    if (isPlayerTarget ? target->life.dead : target->creature.dead) {
         return refuse(HitVerdict::dead);
     }
     // A creature on its way back takes no damage. Its vitals state has the mark "invulnerable",
     // and the client makes no contact with it (live check of stage 3.4e): this is the rule of
     // the world for a claim that comes before the client has the mark.
-    if (target->creature.immune()) {
+    if (!isPlayerTarget && target->creature.immune()) {
         m_world.creatures().behavior().immune_hit();
         return refuse(HitVerdict::immune);
     }
@@ -1112,6 +1128,17 @@ HitResult Combat::strike(Entity& attacker, Entity& target, const HitWeapon& use,
         result.verdict = HitVerdict::noTables;
         return result;
     }
+    const bool isPlayerTarget = target.kind == EntityKind::player;
+    if (isPlayerTarget) {
+        if (!m_world.factions().can_attack_player(attacker, target)) {
+            result.verdict = HitVerdict::immune;
+            return result;
+        }
+        if (target.life.dead) {
+            result.verdict = HitVerdict::dead;
+            return result;
+        }
+    }
     const gamedata::DamageRow& row = m_tables->damage_row(rowIndex);
     // The gear of the attacker and the effects on the target (stage 1.3b, world/gear.h).
     const gamedata::WeaponRow& weapon = *use.row;
@@ -1141,7 +1168,7 @@ HitResult Combat::strike(Entity& attacker, Entity& target, const HitWeapon& use,
     hit.targetHealth = target.vitals.health;
     hit.targetHealthMax = target.vitals.healthMax;
     bool behindCrit = false;
-    if (target.creature.body != nullptr && target.creature.body->behind) {
+    if (!isPlayerTarget && target.creature.body != nullptr && target.creature.body->behind) {
         const float angle = source_angle(target, from);
         hit.behind = angle >= 0.0F && angle >= target.creature.body->behind->hit;
         behindCrit = angle >= 0.0F && angle >= target.creature.body->behind->critical && !row.noBackstab;
@@ -1174,12 +1201,14 @@ HitResult Combat::strike(Entity& attacker, Entity& target, const HitWeapon& use,
     }
     const WorldClock::time_point before = m_world.clock().now();
     const gamedata::AbilityData* statusData = m_world.options().abilityData;
-    for (const CreatureEffect& effect : target.creature.effects) {
-        if (before < effect.ends) {
-            // An effect with no row (the rend of a perk: Gear::perk_status) gets its row from its status id, as the evaluator does with no
-            // snapshot (code review of stage B2, finding B2-R3: Mark lost its bonus on a creature with the rend of Sundering Shockwave).
-            const gamedata::StatusRow* data = effect.row != nullptr ? effect.row : statusData != nullptr ? statusData->status(effect.status) : nullptr;
-            hit.targetEffects.push_back(HitContext::TargetEffect{effect.status, data, effect.stacks, effect.source});
+    if (!isPlayerTarget) {
+        for (const CreatureEffect& effect : target.creature.effects) {
+            if (before < effect.ends) {
+                // An effect with no row (the rend of a perk: Gear::perk_status) gets its row from its status id, as the evaluator does with no
+                // snapshot (code review of stage B2, finding B2-R3: Mark lost its bonus on a creature with the rend of Sundering Shockwave).
+                const gamedata::StatusRow* data = effect.row != nullptr ? effect.row : statusData != nullptr ? statusData->status(effect.status) : nullptr;
+                hit.targetEffects.push_back(HitContext::TargetEffect{effect.status, data, effect.stacks, effect.source});
+            }
         }
     }
     hit.targetKnown = true;
@@ -1188,11 +1217,13 @@ HitResult Combat::strike(Entity& attacker, Entity& target, const HitWeapon& use,
     // The part of a hit (stage B1): the hit rate of a pierce (Blood Soaked Arrow) joins the parts of the gear and of the rules.
     modifiers.part = attacker.gear.baseDamage + bonus.damage + m_world.gear().load_part(attacker) + use.part;
     modifiers.typeParts = &attacker.gear.damage;
-    modifiers.armor = target.creature.armor_part(m_world.clock().now());
+    modifiers.armor = isPlayerTarget ? 0.0F : target.creature.armor_part(m_world.clock().now());
     modifiers.penetration = bonus.penetration;
-    modifiers.target = &target.creature;
+    modifiers.target = isPlayerTarget ? nullptr : &target.creature;
     modifiers.now = m_world.clock().now();
-    result.damage = damage(attacker, weapon, gearScore, row, m_tables->defense_of(target.creature.kind->vitals), &modifiers);
+    const gamedata::DefenseRow* targetDefense =
+        (!isPlayerTarget && target.creature.kind != nullptr) ? m_tables->defense_of(target.creature.kind->vitals) : nullptr;
+    result.damage = damage(attacker, weapon, gearScore, row, targetDefense, &modifiers);
     if (factor != 1.0F) {
         result.damage.dealt *= std::max(factor, 0.0F);
         result.damage.converted *= std::max(factor, 0.0F);
@@ -1241,14 +1272,14 @@ HitResult Combat::strike(Entity& attacker, Entity& target, const HitWeapon& use,
         return result;
     }
     Entity* own = m_world.find(attackerId);
-    Entity* hurt = m_world.creatures().find(targetId);
+    Entity* hurt = isPlayerTarget ? m_world.find(targetId) : m_world.creatures().find(targetId);
     if (own == nullptr || hurt == nullptr) {
         return result;
     }
     // The impact of the row (stage 3.3b-S4): a creature that lives after the hit moves by it (a pull, a push), for the length of the
     // reaction that the hit started at most (user test 2, UT2-4: the client pushes in the reaction, or in the action Pushable of a row with
     // NoReaction; a hit with neither moves nothing).
-    if (row.impact && !hurt->creature.dead && result.push.length) {
+    if (!isPlayerTarget && row.impact && !hurt->creature.dead && result.push.length) {
         m_world.creatures().impact(*hurt, *row.impact, from, attackerPlace, row.id, *result.push.length, result.push.scale,
                                    result.push.pushBack, result.push.additive);
     }
@@ -1333,9 +1364,16 @@ HitResult Combat::strike_amount(Entity& attacker, Entity& target, float amount, 
     Damage damage;
     damage.type = m_tables->damage_type(*typeIndex).wire;
     damage.raw = amount;
-    damage.dealt = amount * defense_factor(*typeIndex, m_tables->defense_of(target.creature.kind->vitals),
-                                           target.creature.armor_part(m_world.clock().now()))
-                   * std::max(1.0F - target.creature.absorb_part(m_world.clock().now(), typeName), 0.0F); // Stage BT3: the ABS parts.
+    if (target.kind == EntityKind::player) {
+        // Player armor/absorption/dodge/block mitigation is applied in apply_hit().
+        damage.dealt = amount;
+    } else if (target.creature.kind != nullptr) {
+        damage.dealt = amount * defense_factor(*typeIndex, m_tables->defense_of(target.creature.kind->vitals),
+                                               target.creature.armor_part(m_world.clock().now()))
+                       * std::max(1.0F - target.creature.absorb_part(m_world.clock().now(), typeName), 0.0F); // Stage BT3: the ABS parts.
+    } else {
+        damage.dealt = amount;
+    }
     if (!std::isfinite(damage.dealt) || damage.dealt < 0.0F) {
         damage.dealt = 0.0F;
     }
@@ -1353,6 +1391,89 @@ HitResult Combat::apply_hit(Entity& attacker, Entity& target, const Damage& dama
     result.healthBefore = target.vitals.health;
     const EntityId targetId = target.id;
     const ActorId targetActor = target.actor;
+    if (target.kind == EntityKind::player) {
+        // Phase 17A: strictly enforce PvP hostility & sanctuary protection; unflagged solo PvE players are 100% immune.
+        if (!m_world.factions().can_attack_player(attacker, target)) {
+            result.verdict = HitVerdict::immune;
+            return result;
+        }
+        if (target.life.dead) {
+            result.verdict = HitVerdict::dead;
+            return result;
+        }
+        const WorldClock::time_point now = m_world.clock().now();
+        if (m_world.stamina().immune(target, now)) {
+            result.verdict = HitVerdict::immune;
+            return result;
+        }
+        float dealtAmount = result.damage.dealt;
+        if (m_tables != nullptr && dealtAmount > 0.0F) {
+            gamedata::DamageCategory category = gamedata::DamageCategory::physical;
+            std::string typeName;
+            for (const gamedata::DamageType& dt : m_tables->data().damageTypes) {
+                if (dt.wire == result.damage.type) {
+                    category = dt.category;
+                    typeName = dt.name;
+                    break;
+                }
+            }
+            const float baseArmor = armor_of(target, category);
+            const float armorPart = category == gamedata::DamageCategory::physical    ? target.gear.physicalArmor
+                                    : category == gamedata::DamageCategory::elemental ? target.gear.elementalArmor
+                                                                                      : 0.0F;
+            const float effectiveArmor = baseArmor * std::max(1.0F + armorPart, 0.0F);
+            const float gs = static_cast<float>(std::max<std::uint32_t>(attacker.progression.level, 1) * 10U);
+            if (effectiveArmor > 0.0F && gs > 0.0F) {
+                const float against = std::pow(gs, m_tables->armor_constants().mitigationExponent);
+                const float mitigation = effectiveArmor / (effectiveArmor + against);
+                dealtAmount *= std::max(1.0F - mitigation, 0.0F);
+            }
+            if (!typeName.empty()) {
+                if (const auto absorbed = target.gear.absorption.find(typeName); absorbed != target.gear.absorption.end()) {
+                    dealtAmount *= std::max(1.0F - absorbed->second, 0.0F);
+                }
+            }
+            dealtAmount *= std::max(1.0F - target.gear.damageReduction, 0.0F);
+        }
+        if (!std::isfinite(dealtAmount) || dealtAmount < 0.0F) {
+            dealtAmount = 0.0F;
+        }
+        const GuardHit guard = m_world.guard().resolve_incoming(target, attacker, dealtAmount, now);
+        result.damage.dealt = guard.damage;
+        const HealthResult hurt = m_world.health().hurt(target.characterId, guard.damage);
+        if (hurt.error != HealthError::none) {
+            result.verdict = hurt.error == HealthError::dead ? HitVerdict::dead : HitVerdict::immune;
+            return result;
+        }
+        m_world.health().fought(attacker);
+        m_world.factions().note_pvp_damage(attacker, target, guard.damage);
+        result.healthAfter = hurt.after;
+        result.killed = hurt.died;
+        result.verdict = HitVerdict::accepted;
+        log::write("world: pvp hit: %s hurts %s with %s (%s, row %s): %.1f damage, health %.1f to %.1f%s",
+                   attacker.name.c_str(), target.name.c_str(), itemId.empty() ? "no item" : itemId.c_str(),
+                   what, row.c_str(), result.damage.dealt, result.healthBefore, result.healthAfter,
+                   result.killed ? ": dead" : "");
+        DamageDealt dealtMsg;
+        dealtMsg.target = targetId;
+        dealtMsg.targetActor = targetActor;
+        dealtMsg.type = result.damage.type;
+        dealtMsg.amount = result.damage.dealt;
+        dealtMsg.killed = result.killed;
+        dealtMsg.flags = flags;
+        m_world.damage_dealt(attacker.owner, dealtMsg);
+        DamageTaken takenMsg;
+        takenMsg.source = attacker.id;
+        takenMsg.from = attacker.position;
+        takenMsg.type = result.damage.type;
+        takenMsg.amount = result.damage.dealt;
+        takenMsg.part = target.vitals.healthMax > 0.0F ? std::min(result.damage.dealt / target.vitals.healthMax, 1.0F) : 1.0F;
+        m_world.damage_taken(target.owner, takenMsg);
+        if (hurt.died) {
+            m_world.factions().on_player_killed(attacker, target);
+        }
+        return result;
+    }
     HitPush push;
     const CreatureResult hurt = m_world.creatures().hurt(targetId, result.damage.dealt, attacker.id, threat, reaction, &push);
     if (hurt.error != CreatureError::none || hurt.entity == nullptr) {

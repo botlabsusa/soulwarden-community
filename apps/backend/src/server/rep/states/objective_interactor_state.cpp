@@ -42,9 +42,9 @@ hub::Bytes encode_objective_interactor_state(const world::Entity& entity, View v
     // ObjectiveCreationParams element (reader 0x5CE92B0, 52 bytes with no ingredient): instanceId (0 before the accept, the accepted
     // instance after it), missionId, destinationOverride (the claim), acceptTime 0, originTerritory, available, isCommunityGoal 0, the
     // other flags 0, parent 0, no ingredient [client: FACTION.md section 3].
-    params.size(static_cast<std::uint32_t>(board.faction ? board.offers.size() : 0));
-    for (std::size_t index = 0; board.faction && index < board.offers.size(); ++index) {
-        const world::MissionOffer& offer = board.offers[index];
+    const std::size_t totalOffers = board.faction ? (board.offers.size() + board.pvpOffers.size()) : 0;
+    params.size(static_cast<std::uint32_t>(totalOffers));
+    const auto write_offer = [&](const world::MissionOffer& offer) {
         params.u64(offer.instance);
         params.u32(offer.mission);
         for (const std::uint8_t part : offer.destination) {
@@ -59,6 +59,14 @@ hub::Bytes encode_objective_interactor_state(const world::Entity& entity, View v
         params.u64(0);         // parentObjectiveId
         params.boolean(false); // isResetObjective
         params.size(0);        // selectedIngredientVector
+    };
+    if (board.faction) {
+        for (const world::MissionOffer& offer : board.offers) {
+            write_offer(offer);
+        }
+        for (const world::MissionOffer& offer : board.pvpOffers) {
+            write_offer(offer);
+        }
     }
     hub::Writer& goals = state.field(0, 3);
     goals.size(static_cast<std::uint32_t>(board.towns.size()));

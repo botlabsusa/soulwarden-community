@@ -2471,7 +2471,10 @@ void Abilities::run_area(std::uint64_t number, std::uint32_t index, state::World
     const float radius = phase.radius.value_or(spell != nullptr ? spell->radius : 0.0F);
     m_world.for_each_near(caster->space, center, radius + reach, [&](Entity& entity) {
         ++m_counts.areaLooked;
-        if (entity.kind != EntityKind::creature || entity.creature.dead || std::fabs(entity.position.z - center.z) > height) {
+        const bool hostilePlayer = entity.kind == EntityKind::player && !entity.life.dead
+                                   && m_world.factions().can_attack_player(*caster, entity);
+        if ((!hostilePlayer && (entity.kind != EntityKind::creature || entity.creature.dead))
+            || std::fabs(entity.position.z - center.z) > height) {
             return;
         }
         if (phase.bodies) {
@@ -2504,7 +2507,21 @@ void Abilities::run_area(std::uint64_t number, std::uint32_t index, state::World
         if (phaseHits >= ability_rules::kAreaMost) {
             break;
         }
-        Entity* target = m_world.creatures().find(id);
+        Entity* target = m_world.find(id);
+        if (target != nullptr && target->kind == EntityKind::player) {
+            if (target->life.dead || !m_world.factions().can_attack_player(*caster, *target) || cast.hits.count({index, id}) != 0) {
+                continue;
+            }
+            if (!m_world.navigation(target->space).sees(center, target->position, target->space)) {
+                continue;
+            }
+            if (area_hit(cast, index, *caster, *target, factor, center, static_cast<std::uint32_t>(found_.size()))) {
+                ++hits;
+                ++phaseHits;
+            }
+            continue;
+        }
+        target = m_world.creatures().find(id);
         if (target == nullptr || target->creature.dead || cast.hits.count({index, id}) != 0) {
             continue;
         }

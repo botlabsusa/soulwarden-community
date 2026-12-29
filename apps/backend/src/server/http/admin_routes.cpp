@@ -228,6 +228,10 @@ constexpr NamedCommand kCommands[] = {
     {"choose_territory_card", commands::choose_territory_card},
     // Stage QG7: the faction of the character and the rank and the points of its reputation and tokens.
     {"set_faction", commands::set_faction},
+    {"set_pvp_flag", commands::set_pvp_flag},
+    {"join_pvp_mode", commands::join_pvp_mode},
+    {"leave_pvp_mode", commands::leave_pvp_mode},
+    {"pvp_mode_status", commands::pvp_mode_status},
     {"set_faction_progress", commands::set_faction_progress},
     // Stage QG6a: the board state, the offers, and the missions of the character (a reader).
     {"mission_board", commands::mission_board},

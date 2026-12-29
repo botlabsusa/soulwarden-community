@@ -286,6 +286,9 @@ struct HandInResult {
     /** Stage QG7: the faction rewards that the hand-in gave (the reputation after its card, the tokens) and the rank of ProgressionReward. */
     std::uint64_t reputation{0};
     std::uint64_t tokens{0};
+    /** Phase 17A: PvP XP and Azoth Salt granted by the hand-in event. */
+    std::uint64_t pvpXp{0};
+    std::uint64_t azothSalt{0};
     std::string rankReward;
     std::uint32_t rankRewardRank{0};
     [[nodiscard]] bool ok() const {
@@ -344,6 +347,9 @@ struct RewardJoin {
     std::uint64_t reputationGain{0};
     float reputationBonus{0.0F};
     std::uint64_t factionTokens{0};
+    /** Phase 17A: PvpXp and AzothSalt of the success event. */
+    std::uint64_t pvpXp{0};
+    std::uint64_t azothSalt{0};
     /**
      * Stage QG7: ProgressionReward of the row (the parser 0x4469B00: "ID RANK [POINTS]"): a faction progression of the tables, its rank,
      * and its points. The hand-in raises the rank to RANK (a lower rank stays) and then adds POINTS to it (the cap of the rank) [agent: the
@@ -374,6 +380,8 @@ enum class QuestEventKind : std::uint8_t {
     kill,
     /** A game event applied to the character (the event of a kill, of a gatherable): `keys` has the event id. */
     gameEvent,
+    /** Phase 17B: Fort Control Point capture completion (keys has the territory id as decimal string). */
+    controlPoint,
     /** A gather: `keys` are the item ids that the gather gave (TaskRequireGatherItems), `amounts` their quantities. */
     gather,
     /** A craft or a refine: `keys` has the recipe id; `amount` is the number of the crafted items, `gearScore` their gear score. */

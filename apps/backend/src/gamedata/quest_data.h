@@ -90,6 +90,8 @@ inline constexpr std::uint8_t kDie = 65;
  * its duration.
  */
 inline constexpr std::uint8_t kPatrol = 66;
+/** Phase 17B: TaskControlPoint (code 68; Fort Control Point capture PvP Faction Missions). */
+inline constexpr std::uint8_t kControlPoint = 68;
 inline constexpr std::uint8_t kCraftMultipleRecipes = 86;
 /** Stage QG9a: TaskGameMode (the enum value 54; the base-task mode predicate 0x3AD5CC0; research story-instances.md 2). */
 inline constexpr std::uint8_t kGameMode = 54;

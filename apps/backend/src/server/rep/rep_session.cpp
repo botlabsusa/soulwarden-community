@@ -2183,8 +2183,10 @@ void RepSession::handle_game_mode_request(std::uint32_t type, std::span<const st
         // Static read LEAVE of stage QG9e (E4): the Yes of the dungeon leave of the escape menu sends leaveDungeon 1. The leave is the
         // leave of the instance of a dungeon mode, the same as 3309 and 1980 [agent: the original server has no other arena].
         const std::optional<world::GameModeMembership>& membership = own->gameModeMembership;
-        if (!request->leaveDungeon || !membership || !membership->dungeon) {
-            log::write("rep: forfeit of an arena (message %u, leaveDungeon %u) of a character in no dungeon mode: no change", type,
+        const bool canLeaveDungeon = request->leaveDungeon && membership && membership->dungeon;
+        const bool canLeavePvp = membership && membership->pvpMode;
+        if (!canLeaveDungeon && !canLeavePvp) {
+            log::write("rep: forfeit of an arena (message %u, leaveDungeon %u) of a character in no dungeon or PvP mode: no change", type,
                        request->leaveDungeon ? 1U : 0U);
             return;
         }
@@ -3067,7 +3069,7 @@ void RepSession::handle_board_request(std::span<const std::uint8_t> body, std::u
         if (!own_facet(*own, message->target, message->entity, kObjectiveInteractorComponentName, type, "faction PvP mission accept")) {
             return;
         }
-        const world::MissionResult result = m_world.missions().select(*own, static_cast<std::uint8_t>(message->index));
+        const world::MissionResult result = m_world.missions().select_pvp(*own, message->index);
         log::write("rep: the client accepts the faction PvP offer %u (message %u): %s%s", message->index, type,
                    world::mission_error_text(result.error), result.ok() ? (", instance " + std::to_string(result.instance)).c_str() : "");
         if (!result.ok()) {

@@ -733,9 +733,7 @@ void QuestData::bind_missions(const MissionData& missions) {
         if (!row.enabled) {
             binding.refusals.push_back("Enabled is 0");
         }
-        if (row.pvp) {
-            binding.refusals.push_back("a PvP mission (IsPvpMission 1): the PvP missions (3818) are a later stage");
-        }
+        // Phase 17A + 17B: open-world PvP Faction Missions (including Fort Control Points, taskcontrolpoint) are enabled.
         if (row.outpostDestination) {
             binding.refusals.push_back("IsOutpostValidDestination 1: the destination of an outpost has no rule (a later stage)");
         }
@@ -755,14 +753,19 @@ void QuestData::bind_missions(const MissionData& missions) {
     // excluding PvP missions) so Faction Representative NPCs can grant and complete them with M_ReturnToGiver.
     std::unordered_set<std::uint32_t> boundObjectives;
     std::unordered_map<std::uint16_t, std::string> territoryRewardEvent;
+    std::unordered_map<std::uint16_t, std::string> territoryPvpRewardEvent;
     for (const MissionRow& row : missions.missions()) {
         if (row.objectiveCrc != 0) {
             boundObjectives.insert(row.objectiveCrc);
         }
-        if (row.table == MissionTable::world && row.enabled && !row.pvp && !row.outpostDestination
+        if (row.table == MissionTable::world && row.enabled && !row.outpostDestination
             && !row.excludeTerritories && row.territories.size() == 1 && !row.successEvent.empty()
             && m_events.count(lower_text(row.successEvent)) != 0) {
-            territoryRewardEvent.emplace(row.territories.front(), row.successEvent);
+            if (row.pvp) {
+                territoryPvpRewardEvent.emplace(row.territories.front(), row.successEvent);
+            } else {
+                territoryRewardEvent.emplace(row.territories.front(), row.successEvent);
+            }
         }
     }
     // Phase 15: index real mission-data rows for FM_TimeTrial_* (to harvest their POITagOverride & reward) and
@@ -802,7 +805,8 @@ void QuestData::bind_missions(const MissionData& missions) {
         const bool isTimeTrial = idLower.rfind("fm_timetrial_", 0) == 0 && timeTrialSource.count(objective.crc) != 0;
         if (typeLower == "mission" && m_missions.count(objective.crc) == 0
             && (isTimeTrial || boundObjectives.count(objective.crc) == 0)) {
-            if (idLower.rfind("fm_", 0) == 0 && idLower.find("pvp") == std::string::npos) {
+            const bool isPvpTemplate = idLower.find("pvp") != std::string::npos;
+            if (idLower.rfind("fm_", 0) == 0) {
                 const bool isWeaponMission = idLower.rfind("fm_killx_with_weapon_", 0) == 0;
                 const bool hasTerritory = objective.exclusiveTerritory && *objective.exclusiveTerritory != 0;
                 if (hasTerritory || isWeaponMission || isTimeTrial) {
@@ -814,8 +818,17 @@ void QuestData::bind_missions(const MissionData& missions) {
                         }
                     }
                     if (successEvent.empty() && hasTerritory) {
-                        if (const auto rewardIt = territoryRewardEvent.find(*objective.exclusiveTerritory); rewardIt != territoryRewardEvent.end()) {
-                            successEvent = rewardIt->second;
+                        if (isPvpTemplate) {
+                            if (const auto rewardIt = territoryPvpRewardEvent.find(*objective.exclusiveTerritory);
+                                rewardIt != territoryPvpRewardEvent.end()) {
+                                successEvent = rewardIt->second;
+                            }
+                        }
+                        if (successEvent.empty()) {
+                            if (const auto rewardIt = territoryRewardEvent.find(*objective.exclusiveTerritory);
+                                rewardIt != territoryRewardEvent.end()) {
+                                successEvent = rewardIt->second;
+                            }
                         }
                     }
                     if (!successEvent.empty()) {
@@ -834,20 +847,20 @@ void QuestData::bind_missions(const MissionData& missions) {
                             synth.poiTags = timeTrialSource[objective.crc]->poiTags;
                         }
                         synth.excludeTerritories = false;
-                        synth.goalType = "CustomPvE";
+                        synth.goalType = isPvpTemplate ? "CustomPvP" : "CustomPvE";
                         synth.enabled = true;
                         synth.custom = false;
-                        synth.pvp = false;
+                        synth.pvp = isPvpTemplate;
                         synth.outpostDestination = false;
                         synth.settlementDestination = true;
                         synth.returnToGiver = true;
                         synth.rewardsToOrigin = true;
                         synth.successEvent = std::move(successEvent);
-                        if (idLower.rfind("fm_c_", 0) == 0) {
+                        if (idLower.rfind("fm_c_", 0) == 0 || idLower.find("_covenant") != std::string::npos) {
                             synth.requiredFaction = "Covenant";
-                        } else if (idLower.rfind("fm_s_", 0) == 0) {
+                        } else if (idLower.rfind("fm_s_", 0) == 0 || idLower.find("_syndicate") != std::string::npos) {
                             synth.requiredFaction = "Syndicate";
-                        } else if (idLower.rfind("fm_m_", 0) == 0) {
+                        } else if (idLower.rfind("fm_m_", 0) == 0 || idLower.find("_marauder") != std::string::npos) {
                             synth.requiredFaction = "Marauder";
                         } else {
                             synth.requiredFaction = "Any";

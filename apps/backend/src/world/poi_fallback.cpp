@@ -22,7 +22,7 @@ struct FitCenter {
     std::string_view source;
 };
 
-constexpr std::array<FitCenter, 16> kCePoiFitCenters{{
+constexpr std::array<FitCenter, 19> kCePoiFitCenters{{
     // ancient_bridge_40126: fit 0.643 (27 of 42 positives), r_+04_+01/capitals/pois/pois.capitals.json entry 5.
     {"ancient_bridge_40126", 9730.0F, 3734.0F, "r_+04_+01/capitals/pois/pois.capitals.json #5"},
     // crater_corruptedminewest_50332: fit 0.853 (58 of 68 positives), r_+05_+03/capitals/pois/pois.capitals.json entry 128.
@@ -44,6 +44,10 @@ constexpr std::array<FitCenter, 16> kCePoiFitCenters{{
     {"isabella_dungeon", 9658.4F, 9638.0F, "dungeonentrance_shattermtn00 nearest chest"},
     {"dungeon_entrance_20204", 5353.7F, 4274.9F, "dungeonentrance_ebonscale00 nearest chest"},
     {"dungeon_barnacles", 8078.3F, 446.3F, "dungeonentrance_cutlasskeys nearest chest"},
+    // Phase 17B: Cutlass Keys (Territory 10) unshaped PvP Fort / FactionArea POIs (verified chest-data & sibling Influence Towers).
+    {"pirate_fort_30056", 5398.3F, 680.8F, "chest-data.json territory 30056 BuriedTreasure_08_16/17 mean"},
+    {"poi_30035_factionarea", 7026.0F, 1846.0F, "poi-data.json Cutlass_Keys_Influence_Tower_02 (territory 10)"},
+    {"poi_30037_factionarea", 7425.0F, 805.0F, "poi-data.json Cutlass_Keys_Influence_Tower_03 (territory 10)"},
 }};
 
 /** Stage B3: the go-to tasks with a blank POITag and a real pin next to them. */

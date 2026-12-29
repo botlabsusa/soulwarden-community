@@ -108,11 +108,86 @@ struct SpaceLevel {
     std::string terrain;
 };
 
+/** Phase 17C: instanced PvP game mode kinds supported by the PvP queue and match manager. */
+enum class PvpModeKind : std::uint8_t {
+    none = 0,
+    arena3v3,
+    outpostRush,
+    war,
+    captureTheFlag,
+};
+
+/** Phase 17C: configurable match options (small-group / solo-practice friendly defaults). */
+struct PvpMatchOptions {
+    /** Minimum queued players needed to launch a match (default 2 for 1v1+ friend matches; 1 for solo/practice). */
+    std::uint32_t minPlayers{2};
+    /** Score to win (0 = mode default: 3 rounds for Arena3v3, 1000 pts for OutpostRush, 3 points for War, 3 caps for CTF). */
+    std::uint32_t targetScore{0};
+    /** Match duration limit in seconds (0 = mode default: 600s Arena, 1800s OPR/War, 900s CTF). */
+    std::uint32_t timeLimitSeconds{0};
+    /** Auto-respawn delay in seconds for OPR/War/CTF (Arena respawns between rounds). */
+    std::uint32_t respawnSeconds{5};
+    /** Optional specific map id (e.g. Arena3v3_02, OutpostRush_004_Trench, CTF_002_Wide). */
+    std::string mapId;
+};
+
+/** Phase 17C: capture objective inside OutpostRush, War, or CaptureTheFlag. */
+struct PvpCapturePoint {
+    std::string name;
+    state::WorldPosition position;
+    float radius{20.0F};
+    /** 0 = neutral, 1 = Team A (Attackers), 2 = Team B (Defenders). */
+    std::uint8_t ownerTeam{0};
+    std::uint8_t capturingTeam{0};
+    float progress{0.0F};
+};
+
+/** Phase 17C: runtime state of an instanced PvP match. */
+struct PvpMatchState {
+    PvpModeKind kind{PvpModeKind::none};
+    bool active{false};
+    bool finished{false};
+    std::uint8_t winnerTeam{0};
+    std::uint32_t round{1};
+    std::array<std::uint32_t, 2> scores{0, 0};
+    /** Fractional score accumulator for tick-rate-independent OPR capture scoring. */
+    std::array<float, 2> scoreAccumulator{0.0F, 0.0F};
+    std::array<std::uint32_t, 2> kills{0, 0};
+    std::uint32_t targetScore{3};
+    std::array<state::WorldPosition, 2> teamSpawns{};
+    std::array<float, 2> teamHeadings{0.0F, 0.0F};
+    WorldClock::time_point endsAt{};
+    WorldClock::time_point lastTick{};
+    std::uint32_t respawnSeconds{5};
+    std::vector<PvpCapturePoint> objectives;
+    /** For CaptureTheFlag: flagCarriers[0] = character carrying Team 1's flag, [1] = Team 2's flag. */
+    std::array<std::string, 2> flagCarriers{};
+};
+
+/** Phase 17C: one queued player awaiting an instanced PvP match. */
+struct PvpQueueEntry {
+    std::string characterId;
+    PvpModeKind kind{PvpModeKind::none};
+    std::string mode;
+    PvpMatchOptions options;
+    WorldClock::time_point queuedAt{};
+};
+
 struct InstanceMember {
     std::string characterId;
     /** The place in the main world where the character goes at the exit: its position at the entry. */
     state::WorldPosition returnPlace;
     WorldClock::time_point entered{};
+    /** Phase 17C: pre-match open-world PvP flag state restored cleanly on leave/completion. */
+    bool savedPvpFlag{false};
+    bool savedFfaFlag{false};
+    bool savedPendingPvpFlag{false};
+    bool savedPendingPvpTarget{false};
+    std::uint64_t savedPendingPvpTimepointNs{0};
+    /** Phase 17C: assigned match team (0 = none, 1 = Team A, 2 = Team B). */
+    std::uint8_t pvpTeam{0};
+    /** Phase 17C: scheduled auto-respawn time inside OPR/War/CTF (epoch = none). */
+    WorldClock::time_point respawnAt{};
 };
 
 /**
@@ -215,6 +290,8 @@ struct Instance {
     std::uint32_t difficulty{0};
     /** Phase 6D: the affixes and the run counters of a mutated instance. */
     MutationRun mutation;
+    /** Phase 17C: instanced PvP match state (kind != none for Arena3v3, OutpostRush, War, CaptureTheFlag). */
+    PvpMatchState pvpMatch;
 };
 
 enum class InstanceError {
@@ -244,6 +321,28 @@ enum class InstanceError {
 };
 
 [[nodiscard]] const char* instance_error_text(InstanceError error);
+
+/** Phase 17C: snapshot of PvP queues and active PvP matches for admin/status inspection. */
+/** Phase 17C: outcome of queuing for an instanced PvP mode. */
+struct PvpQueueResult {
+    InstanceError error{InstanceError::none};
+    bool queued{false};
+    bool launched{false};
+    std::uint64_t instanceId{0};
+    std::uint8_t team{0};
+    std::size_t queueSize{0};
+    std::string mode;
+    std::string map;
+    [[nodiscard]] bool ok() const { return error == InstanceError::none; }
+};
+
+struct PvpModeStatus {
+    std::vector<PvpQueueEntry> queues;
+    std::vector<Instance> activeMatches;
+    std::optional<PvpQueueEntry> characterQueue;
+    std::optional<Instance> characterMatch;
+    std::uint8_t characterTeam{0};
+};
 
 struct InstanceResult {
     InstanceError error{InstanceError::none};
@@ -282,6 +381,10 @@ struct InstanceCounts {
     std::uint64_t checkpointsMade{0};
     std::uint64_t checkpointsActivated{0};
     std::uint64_t checkpointRespawns{0};
+    /** Phase 17C: instanced PvP queues joined, matches started, and matches completed. */
+    std::uint64_t pvpQueuesJoined{0};
+    std::uint64_t pvpMatchesStarted{0};
+    std::uint64_t pvpMatchesCompleted{0};
 };
 
 class Instances {
@@ -445,6 +548,16 @@ public:
     /** Phase 6A: a health sample of Alluvium Marl in the instance of the character (the tick does it for the live Marl). */
     void puzzle_observe_marl(const std::string& characterId, EntityId boss, float health, float healthMax);
 
+    /** Phase 17C: instanced PvP mode classification and queue/match lifecycle. */
+    [[nodiscard]] static PvpModeKind pvp_mode_kind(std::string_view mode);
+    [[nodiscard]] static bool is_pvp_mode(std::string_view mode);
+    [[nodiscard]] static std::string canonical_pvp_mode(PvpModeKind kind);
+    [[nodiscard]] PvpQueueResult queue_pvp_mode(const std::string& characterId, std::string_view mode, PvpMatchOptions options = {});
+    bool leave_pvp_queue(const std::string& characterId);
+    void on_pvp_match_kill(Entity& killer, Entity& victim);
+    [[nodiscard]] PvpModeStatus pvp_mode_status(const std::string& characterId = {}) const;
+    [[nodiscard]] const PvpQueueEntry* queued_pvp(const std::string& characterId) const;
+
 private:
     void end_instance(std::uint64_t id, const char* cause);
     /** Stage QG9a: a member went from an instance (leave, character_left): the instance ends now, or waits empty for its timer. */
@@ -502,6 +615,18 @@ private:
     ExpeditionPuzzles m_puzzles;
     /** Phase 6A: gives the members the rewards of a credited boss kill, and completes the expedition at its final boss. */
     void credit_boss(Instance& instance, const gamedata::LevelBossEncounter& boss);
+    /** Phase 17C: PvP map lookup, match launch, tick, round reset, completion, and pre-match flag restore. */
+    [[nodiscard]] const gamedata::GameMap* find_pvp_map(PvpModeKind kind, std::string_view mapId) const;
+    Instance* launch_pvp_match(PvpModeKind kind, const std::string& modeName, const PvpMatchOptions& options,
+                               const std::vector<std::string>& entrants);
+    void tick_pvp_matches(WorldClock::time_point now);
+    void tick_pvp_match(Instance& instance, WorldClock::time_point now);
+    void start_next_arena_round(Instance& instance);
+    void finish_pvp_match(Instance& instance, std::uint8_t winnerTeam, const char* reason);
+    void on_pvp_member_departed(Instance& instance, const std::string& characterId, std::uint8_t departedTeam);
+    void restore_pvp_member_state(Entity& character, const InstanceMember& member);
+
+    std::vector<PvpQueueEntry> m_pvpQueue;
 };
 
 } // namespace soulwarden::backend::world

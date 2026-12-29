@@ -235,6 +235,7 @@ void Instances::tick() {
             }
         }
     }
+    tick_pvp_matches(now);
 }
 
 std::uint32_t Instances::group_size(const Entity& character) const {
@@ -254,6 +255,12 @@ bool Instances::group_size_allowed(std::string_view mode, std::uint32_t groupSiz
 }
 
 bool Instances::mode_runs(std::string_view mode) const {
+    if (const PvpModeKind pvpKind = pvp_mode_kind(mode); pvpKind != PvpModeKind::none) {
+        if (pvpKind == PvpModeKind::war) {
+            return true;
+        }
+        return find_pvp_map(pvpKind, {}) != nullptr;
+    }
     const gamedata::GameModes* modes = data();
     const gamedata::GameMap* map = modes != nullptr ? modes->find(std::string(mode)) : nullptr;
     if (map == nullptr || !same_text(map->mode, mode)) {
@@ -417,6 +424,7 @@ void Instances::membership_changed(const std::string& characterId) {
         membership.enteredNs = m_world.clock().wall_time_ns(member != instance->members.end() ? member->second.entered : instance->started);
         const gamedata::GameMap* map = data() != nullptr ? data()->find(instance->map) : nullptr;
         membership.dungeon = map != nullptr && map->dungeon;
+        membership.pvpMode = instance->pvpMatch.kind != PvpModeKind::none;
         character->gameModeMembership = membership;
         character->gameModeKnown = true;
     } else {
@@ -1193,17 +1201,31 @@ InstanceResult Instances::leave(const std::string& characterId, InstanceLeave ca
                    static_cast<double>(member.returnPlace.x), static_cast<double>(member.returnPlace.y),
                    static_cast<double>(member.returnPlace.z), instance.members.size());
     }
+    if (instance.pvpMatch.kind != PvpModeKind::none) {
+        for (std::string& carrier : instance.pvpMatch.flagCarriers) {
+            if (carrier == characterId) {
+                carrier.clear();
+            }
+        }
+        if (Entity* mutableChar = m_world.find_character(characterId)) {
+            restore_pvp_member_state(*mutableChar, member);
+        }
+    }
     const SpaceMoveError moved = m_world.move_to_space(characterId, kMainSpace, member.returnPlace);
     if (moved != SpaceMoveError::none) {
         log::write("world: the move of character %s back to the main world failed (%d)", characterId.c_str(), static_cast<int>(moved));
     }
     member_gone(instance, characterId, "its last member left");
-    result.ended = !m_instances.contains(id);
     membership_changed(characterId);
+    if (const auto still = m_instances.find(id); still != m_instances.end()) {
+        on_pvp_member_departed(still->second, characterId, member.pvpTeam);
+    }
+    result.ended = !m_instances.contains(id);
     return result;
 }
 
 void Instances::character_left(const Entity& character) {
+    (void)leave_pvp_queue(character.characterId);
     const auto owned = m_byCharacter.find(character.characterId);
     if (owned == m_byCharacter.end()) {
         return;
@@ -1229,7 +1251,17 @@ void Instances::character_left(const Entity& character) {
                character.characterId.c_str(), static_cast<unsigned long long>(id), instance.map.c_str(),
                static_cast<double>(member.returnPlace.x), static_cast<double>(member.returnPlace.y), static_cast<double>(member.returnPlace.z),
                written ? "" : " (the rows were not written: the next tick and the next world entry try again)");
+    if (instance.pvpMatch.kind != PvpModeKind::none) {
+        for (std::string& carrier : instance.pvpMatch.flagCarriers) {
+            if (carrier == character.characterId) {
+                carrier.clear();
+            }
+        }
+    }
     member_gone(instance, character.characterId, "its last member left the world");
+    if (const auto still = m_instances.find(id); still != m_instances.end()) {
+        on_pvp_member_departed(still->second, character.characterId, member.pvpTeam);
+    }
 }
 
 void Instances::end_instance(std::uint64_t id, const char* cause) {
@@ -1728,6 +1760,714 @@ Instances::FtueLootResult Instances::loot_ftue_chest(const std::string& characte
     log::write("world: character %s looted the FTUE Ancient Chest (%zu item(s))",
                characterId.c_str(), result.items.size());
     return result;
+}
+
+
+// ============================================================================
+// Phase 17C: Instanced PvP Queue & Match Manager (Arena3v3, OutpostRush, War, CaptureTheFlag)
+// ============================================================================
+
+namespace {
+
+constexpr std::uint64_t kPvpMatchWinXp = 500;
+constexpr std::uint64_t kPvpMatchWinAzothSalt = 350;
+constexpr std::uint64_t kPvpMatchLossXp = 250;
+constexpr std::uint64_t kPvpMatchLossAzothSalt = 150;
+constexpr std::uint32_t kOprKillPoints = 25;
+constexpr std::uint32_t kOprTickPointsPerPoint = 10;
+constexpr float kCaptureRatePerSec = 20.0F; // 5 seconds uncontested capture
+constexpr float kCtfFlagRadius = 15.0F;
+
+[[nodiscard]] float pvp_horiz_dist(const state::WorldPosition& a, const state::WorldPosition& b) {
+    const float dx = a.x - b.x;
+    const float dy = a.y - b.y;
+    return std::sqrt(dx * dx + dy * dy);
+}
+
+[[nodiscard]] state::WorldPosition lerp_pos(const state::WorldPosition& a, const state::WorldPosition& b, float t) {
+    return state::WorldPosition{a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t};
+}
+
+} // namespace
+
+PvpModeKind Instances::pvp_mode_kind(std::string_view mode) {
+    if (same_text(mode, "Arena3v3") || same_text(mode, "Arena") || same_text(mode, "3v3")) {
+        return PvpModeKind::arena3v3;
+    }
+    if (same_text(mode, "OutpostRush") || same_text(mode, "OutpostRush_NoPerks") || same_text(mode, "OPR")) {
+        return PvpModeKind::outpostRush;
+    }
+    if (same_text(mode, "War")) {
+        return PvpModeKind::war;
+    }
+    if (same_text(mode, "CaptureTheFlag") || same_text(mode, "CTF")) {
+        return PvpModeKind::captureTheFlag;
+    }
+    return PvpModeKind::none;
+}
+
+bool Instances::is_pvp_mode(std::string_view mode) {
+    return pvp_mode_kind(mode) != PvpModeKind::none;
+}
+
+std::string Instances::canonical_pvp_mode(PvpModeKind kind) {
+    switch (kind) {
+    case PvpModeKind::arena3v3: return "Arena3v3";
+    case PvpModeKind::outpostRush: return "OutpostRush";
+    case PvpModeKind::war: return "War";
+    case PvpModeKind::captureTheFlag: return "CaptureTheFlag";
+    case PvpModeKind::none: break;
+    }
+    return {};
+}
+
+const gamedata::GameMap* Instances::find_pvp_map(PvpModeKind kind, std::string_view mapId) const {
+    const gamedata::GameModes* modes = data();
+    if (modes == nullptr) {
+        return nullptr;
+    }
+    const std::string canonical = canonical_pvp_mode(kind);
+    if (!mapId.empty()) {
+        if (const gamedata::GameMap* byId = modes->find(mapId);
+            byId != nullptr && (same_text(byId->mode, canonical) || pvp_mode_kind(byId->mode) == kind)) {
+            return byId;
+        }
+    }
+    if (const gamedata::GameMap* direct = modes->find(canonical); direct != nullptr && pvp_mode_kind(direct->mode) == kind) {
+        return direct;
+    }
+    for (const gamedata::GameMap& map : modes->maps()) {
+        if (pvp_mode_kind(map.mode) == kind) {
+            return &map;
+        }
+    }
+    return nullptr;
+}
+
+const PvpQueueEntry* Instances::queued_pvp(const std::string& characterId) const {
+    for (const PvpQueueEntry& entry : m_pvpQueue) {
+        if (entry.characterId == characterId) {
+            return &entry;
+        }
+    }
+    return nullptr;
+}
+
+bool Instances::leave_pvp_queue(const std::string& characterId) {
+    const auto before = m_pvpQueue.size();
+    m_pvpQueue.erase(std::remove_if(m_pvpQueue.begin(), m_pvpQueue.end(),
+                                    [&](const PvpQueueEntry& e) { return e.characterId == characterId; }),
+                     m_pvpQueue.end());
+    return m_pvpQueue.size() != before;
+}
+
+PvpQueueResult Instances::queue_pvp_mode(const std::string& characterId, std::string_view mode, PvpMatchOptions options) {
+    PvpQueueResult result;
+    recover();
+    const PvpModeKind kind = pvp_mode_kind(mode);
+    if (kind == PvpModeKind::none) {
+        ++m_counts.refused;
+        result.error = InstanceError::unknownMap;
+        return result;
+    }
+    if (kind != PvpModeKind::war && find_pvp_map(kind, options.mapId) == nullptr) {
+        ++m_counts.refused;
+        result.error = data() == nullptr ? InstanceError::noData : InstanceError::unknownMap;
+        return result;
+    }
+    Entity* character = m_world.find_character(characterId);
+    if (character == nullptr) {
+        ++m_counts.refused;
+        result.error = InstanceError::notInWorld;
+        return result;
+    }
+    if (character->space != kMainSpace || m_byCharacter.contains(characterId)) {
+        ++m_counts.refused;
+        result.error = InstanceError::inInstance;
+        return result;
+    }
+    if (!travel_position(character->position)) {
+        ++m_counts.refused;
+        result.error = InstanceError::badReturnPlace;
+        return result;
+    }
+    if (options.minPlayers == 0) {
+        options.minPlayers = 2;
+    }
+    const std::string canonical = canonical_pvp_mode(kind);
+    result.mode = canonical;
+    (void)leave_pvp_queue(characterId);
+    PvpQueueEntry entry;
+    entry.characterId = characterId;
+    entry.kind = kind;
+    entry.mode = canonical;
+    entry.options = options;
+    entry.queuedAt = m_world.clock().now();
+    m_pvpQueue.push_back(entry);
+    ++m_counts.pvpQueuesJoined;
+
+    // Collect eligible queued characters for this mode.
+    std::vector<std::string> eligible;
+    std::uint32_t effectiveMin = options.minPlayers;
+    PvpMatchOptions launchOpts = options;
+    for (const PvpQueueEntry& q : m_pvpQueue) {
+        if (q.kind != kind) {
+            continue;
+        }
+        Entity* e = m_world.find_character(q.characterId);
+        if (e == nullptr || e->space != kMainSpace || m_byCharacter.contains(q.characterId)) {
+            continue;
+        }
+        eligible.push_back(q.characterId);
+        effectiveMin = std::min(effectiveMin, std::max<std::uint32_t>(1, q.options.minPlayers));
+        if (launchOpts.targetScore == 0 && q.options.targetScore != 0) {
+            launchOpts.targetScore = q.options.targetScore;
+        }
+        if (launchOpts.timeLimitSeconds == 0 && q.options.timeLimitSeconds != 0) {
+            launchOpts.timeLimitSeconds = q.options.timeLimitSeconds;
+        }
+        if (launchOpts.mapId.empty() && !q.options.mapId.empty()) {
+            launchOpts.mapId = q.options.mapId;
+        }
+    }
+    result.queued = true;
+    result.queueSize = eligible.size();
+    if (eligible.size() < effectiveMin) {
+        log::write("world: pvp queue: %s queued for %s (%zu/%u players)", characterId.c_str(), canonical.c_str(),
+                   eligible.size(), effectiveMin);
+        return result;
+    }
+
+    Instance* match = launch_pvp_match(kind, canonical, launchOpts, eligible);
+    if (match == nullptr) {
+        result.error = InstanceError::storage;
+        return result;
+    }
+    // Remove launched entrants from the queue.
+    for (const std::string& cid : eligible) {
+        (void)leave_pvp_queue(cid);
+    }
+    result.queued = false;
+    result.launched = true;
+    result.instanceId = match->id;
+    result.map = match->map;
+    if (const auto m = match->members.find(characterId); m != match->members.end()) {
+        result.team = m->second.pvpTeam;
+    }
+    return result;
+}
+
+Instance* Instances::launch_pvp_match(PvpModeKind kind, const std::string& modeName, const PvpMatchOptions& options,
+                                      const std::vector<std::string>& entrants) {
+    if (entrants.empty()) {
+        return nullptr;
+    }
+    std::string mapId;
+    SpaceLevel level{kMainLevel, kMainTerrain};
+    std::array<state::WorldPosition, 2> spawns{};
+    std::array<float, 2> headings{0.0F, 180.0F};
+    std::uint32_t capacity = 6;
+    if (kind == PvpModeKind::war) {
+        mapId = "War";
+        level = SpaceLevel{kMainLevel, kMainTerrain};
+        // Windsward Fort exterior (Attackers) vs Fort interior (Defenders) on newworld_vitaeeterna.
+        spawns[0] = state::WorldPosition{9610.0F, 3690.0F, 68.0F};
+        spawns[1] = state::WorldPosition{9720.0F, 3690.0F, 68.0F};
+        headings = {0.0F, 180.0F};
+        capacity = 100;
+    } else {
+        const gamedata::GameMap* map = find_pvp_map(kind, options.mapId);
+        if (map == nullptr || map->starts.empty()) {
+            return nullptr;
+        }
+        mapId = map->id;
+        level = SpaceLevel{map->level, map->terrain};
+        spawns[0] = map->starts[0].position;
+        headings[0] = map->starts[0].heading;
+        if (map->starts.size() >= 2) {
+            spawns[1] = map->starts[1].position;
+            headings[1] = map->starts[1].heading;
+        } else {
+            spawns[1] = state::WorldPosition{spawns[0].x + 40.0F, spawns[0].y, spawns[0].z};
+            headings[1] = std::fmod(headings[0] + 180.0F, 360.0F);
+        }
+        capacity = map->teamCapacity > 0 ? map->teamCapacity * 2U : 10U;
+    }
+
+    const WorldClock::time_point now = m_world.clock().now();
+    const std::uint64_t id = m_nextInstance;
+    std::vector<InstanceMember> members;
+    members.reserve(entrants.size());
+    {
+        state::Store::Batch batch(m_store);
+        if (!batch.open()) {
+            return nullptr;
+        }
+        for (std::size_t i = 0; i < entrants.size() && i < capacity; ++i) {
+            const Entity* e = m_world.find_character(entrants[i]);
+            if (e == nullptr || e->space != kMainSpace || !travel_position(e->position)) {
+                continue;
+            }
+            InstanceMember m;
+            m.characterId = e->characterId;
+            m.returnPlace = e->position;
+            m.entered = now;
+            m.savedPvpFlag = e->faction.pvpFlag;
+            m.savedFfaFlag = e->faction.ffaFlag;
+            m.savedPendingPvpFlag = e->faction.pendingPvpFlag;
+            m.savedPendingPvpTarget = e->faction.pendingPvpTarget;
+            m.savedPendingPvpTimepointNs = e->faction.pendingPvpTimepointNs;
+            m.pvpTeam = static_cast<std::uint8_t>((members.size() % 2U) + 1U); // Alternate Team 1 / Team 2
+            state::InstanceMemberRow row;
+            row.characterId = m.characterId;
+            row.instanceId = id;
+            row.map = mapId;
+            row.returnPlace = m.returnPlace;
+            row.enteredNs = m_world.clock().wall_time_ns(now);
+            if (!m_store.set_character_position(m.characterId, m.returnPlace) || !m_store.write_instance_member(row)) {
+                return nullptr;
+            }
+            members.push_back(std::move(m));
+        }
+        if (members.empty() || !batch.commit()) {
+            return nullptr;
+        }
+    }
+
+    ++m_nextInstance;
+    Instance made;
+    made.id = id;
+    made.space = m_nextSpace++;
+    made.map = mapId;
+    made.mode = modeName;
+    made.level = level;
+    made.start = spawns[0];
+    made.heading = headings[0];
+    made.capacity = capacity;
+    made.started = now;
+    const ActorId modeActor = m_world.reserve_actor();
+    made.modeActor = modeActor.bytes;
+    made.modeEntity = entity_group_id(modeActor);
+
+    PvpMatchState& pm = made.pvpMatch;
+    pm.kind = kind;
+    pm.active = true;
+    pm.finished = false;
+    pm.round = 1;
+    pm.teamSpawns = spawns;
+    pm.teamHeadings = headings;
+    pm.lastTick = now;
+    pm.respawnSeconds = options.respawnSeconds > 0 ? options.respawnSeconds : 5U;
+
+    std::uint32_t defaultTarget = 3;
+    std::uint32_t defaultDuration = 600;
+    if (kind == PvpModeKind::arena3v3) {
+        defaultTarget = 3;
+        defaultDuration = 600;
+    } else if (kind == PvpModeKind::outpostRush) {
+        defaultTarget = 1000;
+        defaultDuration = 1800;
+        pm.objectives.push_back(PvpCapturePoint{"Sun", lerp_pos(spawns[0], spawns[1], 0.25F), 20.0F, 0, 0, 0.0F});
+        pm.objectives.push_back(PvpCapturePoint{"Moon", lerp_pos(spawns[0], spawns[1], 0.50F), 20.0F, 0, 0, 0.0F});
+        pm.objectives.push_back(PvpCapturePoint{"Star", lerp_pos(spawns[0], spawns[1], 0.75F), 20.0F, 0, 0, 0.0F});
+    } else if (kind == PvpModeKind::war) {
+        defaultTarget = 3;
+        defaultDuration = 1800;
+        pm.objectives.push_back(PvpCapturePoint{"Point A", lerp_pos(spawns[0], spawns[1], 0.30F), 20.0F, 2, 0, 100.0F});
+        pm.objectives.push_back(PvpCapturePoint{"Point B", lerp_pos(spawns[0], spawns[1], 0.60F), 20.0F, 2, 0, 100.0F});
+        pm.objectives.push_back(PvpCapturePoint{"Fort Keep", lerp_pos(spawns[0], spawns[1], 0.85F), 20.0F, 2, 0, 100.0F});
+    } else if (kind == PvpModeKind::captureTheFlag) {
+        defaultTarget = 3;
+        defaultDuration = 900;
+        pm.objectives.push_back(PvpCapturePoint{"Team A Flag", spawns[0], kCtfFlagRadius, 1, 0, 100.0F});
+        pm.objectives.push_back(PvpCapturePoint{"Team B Flag", spawns[1], kCtfFlagRadius, 2, 0, 100.0F});
+    }
+    pm.targetScore = options.targetScore != 0 ? options.targetScore : defaultTarget;
+    const std::uint32_t durationSec = options.timeLimitSeconds != 0 ? options.timeLimitSeconds : defaultDuration;
+    pm.endsAt = now + std::chrono::seconds(durationSec);
+
+    Instance* instance = &m_instances.emplace(id, std::move(made)).first->second;
+    m_bySpace[instance->space] = id;
+    ++m_counts.made;
+    ++m_counts.pvpMatchesStarted;
+    if (instance->level.level != kMainLevel) {
+        m_world.levels().space_started(instance->space, instance->level.level);
+    }
+
+    for (const InstanceMember& m : members) {
+        instance->members[m.characterId] = m;
+        m_byCharacter[m.characterId] = id;
+        ++m_counts.entries;
+        if (Entity* character = m_world.find_character(m.characterId)) {
+            character->faction.pvpMatchTeam = m.pvpTeam;
+            character->faction.pendingPvpFlag = false;
+            character->faction.pendingPvpTarget = false;
+            character->faction.pendingPvpTimepointNs = 0;
+            character->facing = instance->pvpMatch.teamHeadings[m.pvpTeam - 1];
+            m_world.touch(character->id, ComponentKey::faction);
+            const state::WorldPosition& spawn = instance->pvpMatch.teamSpawns[m.pvpTeam - 1];
+            const SpaceMoveError moved = m_world.move_to_space(m.characterId, instance->space, spawn);
+            if (moved != SpaceMoveError::none) {
+                log::write("world: pvp match %llu move of %s failed (%d)", static_cast<unsigned long long>(id),
+                           m.characterId.c_str(), static_cast<int>(moved));
+            }
+            membership_changed(m.characterId);
+        }
+    }
+    log::write("world: started PvP %s match instance %llu (map %s, %zu player(s), target %u, limit %us)",
+               modeName.c_str(), static_cast<unsigned long long>(id), mapId.c_str(), members.size(),
+               instance->pvpMatch.targetScore, durationSec);
+    return instance;
+}
+
+void Instances::restore_pvp_member_state(Entity& character, const InstanceMember& member) {
+    if (character.life.dead) {
+        (void)m_world.health().heal(character.characterId);
+    }
+    character.faction.pvpMatchTeam = 0;
+    character.faction.pvpFlag = member.savedPvpFlag;
+    character.faction.ffaFlag = member.savedFfaFlag;
+    character.faction.pendingPvpFlag = member.savedPendingPvpFlag;
+    character.faction.pendingPvpTarget = member.savedPendingPvpTarget;
+    character.faction.pendingPvpTimepointNs = member.savedPendingPvpTimepointNs;
+    const Revision rev = m_world.touch(character.id, ComponentKey::faction);
+    character.faction.pvpChanged = rev;
+}
+
+void Instances::start_next_arena_round(Instance& instance) {
+    ++instance.pvpMatch.round;
+    for (auto& [cid, member] : instance.members) {
+        Entity* e = m_world.find_character(cid);
+        if (e == nullptr || e->space != instance.space) {
+            continue;
+        }
+        (void)m_world.health().heal(cid);
+        const std::size_t idx = member.pvpTeam >= 1 && member.pvpTeam <= 2 ? static_cast<std::size_t>(member.pvpTeam - 1) : 0U;
+        e->facing = instance.pvpMatch.teamHeadings[idx];
+        (void)m_world.travel(cid, instance.pvpMatch.teamSpawns[idx], TravelScreen::off);
+    }
+    log::write("world: Arena3v3 instance %llu starting round %u (score %u-%u)",
+               static_cast<unsigned long long>(instance.id), instance.pvpMatch.round,
+               instance.pvpMatch.scores[0], instance.pvpMatch.scores[1]);
+}
+
+void Instances::finish_pvp_match(Instance& instance, std::uint8_t winnerTeam, const char* reason) {
+    if (!instance.pvpMatch.active || instance.pvpMatch.finished) {
+        return;
+    }
+    instance.pvpMatch.active = false;
+    instance.pvpMatch.finished = true;
+    instance.pvpMatch.winnerTeam = winnerTeam;
+    instance.succeeded = true;
+    ++m_counts.pvpMatchesCompleted;
+
+    std::vector<std::string> memberIds;
+    memberIds.reserve(instance.members.size());
+    for (const auto& [cid, member] : instance.members) {
+        memberIds.push_back(cid);
+        if (Entity* e = m_world.find_character(cid)) {
+            const bool won = winnerTeam != 0 && member.pvpTeam == winnerTeam;
+            e->faction.pvpXp += won ? kPvpMatchWinXp : kPvpMatchLossXp;
+            e->faction.azothSalt += won ? kPvpMatchWinAzothSalt : kPvpMatchLossAzothSalt;
+        }
+    }
+    log::write("world: PvP %s match instance %llu finished (%s): winner team %u (score %u-%u, kills %u-%u)",
+               instance.mode.c_str(), static_cast<unsigned long long>(instance.id), reason, winnerTeam,
+               instance.pvpMatch.scores[0], instance.pvpMatch.scores[1],
+               instance.pvpMatch.kills[0], instance.pvpMatch.kills[1]);
+    for (const std::string& cid : memberIds) {
+        (void)leave(cid, InstanceLeave::command);
+    }
+}
+
+void Instances::on_pvp_member_departed(Instance& instance, const std::string& characterId, std::uint8_t departedTeam) {
+    PvpMatchState& pm = instance.pvpMatch;
+    if (!pm.active || pm.finished) {
+        return;
+    }
+    for (std::string& carrier : pm.flagCarriers) {
+        if (carrier == characterId) {
+            carrier.clear();
+        }
+    }
+    if (pm.kind != PvpModeKind::arena3v3 || departedTeam < 1 || departedTeam > 2) {
+        return;
+    }
+    const std::uint8_t otherTeam = departedTeam == 1 ? 2 : 1;
+    bool departedTeamRemaining = false;
+    bool departedTeamAlive = false;
+    bool otherTeamRemaining = false;
+    for (const auto& [cid, m] : instance.members) {
+        if (m.pvpTeam == departedTeam) {
+            departedTeamRemaining = true;
+            const Entity* e = m_world.find_character(cid);
+            if (e != nullptr && e->space == instance.space && !e->life.dead) {
+                departedTeamAlive = true;
+            }
+        } else if (m.pvpTeam == otherTeam) {
+            otherTeamRemaining = true;
+        }
+    }
+    if (!otherTeamRemaining) {
+        return;
+    }
+    if (!departedTeamRemaining) {
+        finish_pvp_match(instance, otherTeam, "opposing team departed");
+    } else if (!departedTeamAlive) {
+        ++pm.scores[otherTeam - 1];
+        if (pm.scores[otherTeam - 1] >= pm.targetScore) {
+            finish_pvp_match(instance, otherTeam, "target rounds won");
+        } else {
+            start_next_arena_round(instance);
+        }
+    }
+}
+
+void Instances::on_pvp_match_kill(Entity& killer, Entity& victim) {
+    const auto foundSpace = m_bySpace.find(victim.space);
+    if (foundSpace == m_bySpace.end()) {
+        return;
+    }
+    const auto foundInst = m_instances.find(foundSpace->second);
+    if (foundInst == m_instances.end()) {
+        return;
+    }
+    Instance& instance = foundInst->second;
+    PvpMatchState& pm = instance.pvpMatch;
+    if (!pm.active || pm.finished) {
+        return;
+    }
+    const std::uint8_t killerTeam = killer.faction.pvpMatchTeam;
+    const std::uint8_t victimTeam = victim.faction.pvpMatchTeam;
+    if (killerTeam < 1 || killerTeam > 2 || victimTeam < 1 || victimTeam > 2 || killerTeam == victimTeam) {
+        return;
+    }
+    ++pm.kills[killerTeam - 1];
+    const WorldClock::time_point now = m_world.clock().now();
+
+    if (pm.kind == PvpModeKind::arena3v3) {
+        bool victimTeamAlive = false;
+        for (const auto& [cid, member] : instance.members) {
+            if (member.pvpTeam != victimTeam) {
+                continue;
+            }
+            const Entity* e = m_world.find_character(cid);
+            if (e != nullptr && e->space == instance.space && !e->life.dead) {
+                victimTeamAlive = true;
+                break;
+            }
+        }
+        if (!victimTeamAlive) {
+            ++pm.scores[killerTeam - 1];
+            if (pm.scores[killerTeam - 1] >= pm.targetScore) {
+                finish_pvp_match(instance, killerTeam, "target rounds won");
+            } else {
+                start_next_arena_round(instance);
+            }
+        }
+        return;
+    }
+
+    // OutpostRush, War, CaptureTheFlag: schedule auto-respawn for victim.
+    if (auto vm = instance.members.find(victim.characterId); vm != instance.members.end()) {
+        vm->second.respawnAt = now + std::chrono::seconds(pm.respawnSeconds);
+    }
+    if (pm.kind == PvpModeKind::outpostRush) {
+        pm.scores[killerTeam - 1] += kOprKillPoints;
+        if (pm.scores[killerTeam - 1] >= pm.targetScore) {
+            finish_pvp_match(instance, killerTeam, "target points reached");
+        }
+    } else if (pm.kind == PvpModeKind::captureTheFlag) {
+        // Drop any flag the victim was carrying.
+        for (std::string& carrier : pm.flagCarriers) {
+            if (carrier == victim.characterId) {
+                carrier.clear();
+            }
+        }
+    }
+}
+
+void Instances::tick_pvp_matches(WorldClock::time_point now) {
+    std::vector<std::uint64_t> activeIds;
+    for (const auto& [id, inst] : m_instances) {
+        if (inst.pvpMatch.active && !inst.pvpMatch.finished) {
+            activeIds.push_back(id);
+        }
+    }
+    for (const std::uint64_t id : activeIds) {
+        const auto found = m_instances.find(id);
+        if (found != m_instances.end()) {
+            tick_pvp_match(found->second, now);
+        }
+    }
+}
+
+void Instances::tick_pvp_match(Instance& instance, WorldClock::time_point now) {
+    PvpMatchState& pm = instance.pvpMatch;
+    if (!pm.active || pm.finished) {
+        return;
+    }
+    const float dt = std::max(0.0F, std::chrono::duration<float>(now - pm.lastTick).count());
+    pm.lastTick = now;
+
+    // 1. Auto-respawn dead players in OPR/War/CTF once respawn timer elapses.
+    if (pm.kind != PvpModeKind::arena3v3) {
+        for (auto& [cid, member] : instance.members) {
+            if (member.respawnAt == WorldClock::time_point{} || now < member.respawnAt) {
+                continue;
+            }
+            member.respawnAt = WorldClock::time_point{};
+            Entity* e = m_world.find_character(cid);
+            if (e == nullptr || e->space != instance.space) {
+                continue;
+            }
+            (void)m_world.health().heal(cid);
+            const std::size_t idx = member.pvpTeam >= 1 && member.pvpTeam <= 2 ? static_cast<std::size_t>(member.pvpTeam - 1) : 0U;
+            e->facing = pm.teamHeadings[idx];
+            (void)m_world.travel(cid, pm.teamSpawns[idx], TravelScreen::off);
+        }
+    }
+
+    // 2. Capture points for OutpostRush & War.
+    if ((pm.kind == PvpModeKind::outpostRush || pm.kind == PvpModeKind::war) && dt > 0.0F) {
+        std::uint32_t warAttackerOwned = 0;
+        for (PvpCapturePoint& pt : pm.objectives) {
+            std::uint32_t team1Count = 0;
+            std::uint32_t team2Count = 0;
+            for (const auto& [cid, member] : instance.members) {
+                const Entity* e = m_world.find_character(cid);
+                if (e == nullptr || e->space != instance.space || e->life.dead) {
+                    continue;
+                }
+                if (pvp_horiz_dist(e->position, pt.position) <= pt.radius) {
+                    if (member.pvpTeam == 1) ++team1Count;
+                    else if (member.pvpTeam == 2) ++team2Count;
+                }
+            }
+            if (team1Count > 0 && team2Count == 0) {
+                if (pt.ownerTeam != 1) {
+                    if (pt.ownerTeam == 2) {
+                        pt.progress = std::max(0.0F, pt.progress - kCaptureRatePerSec * dt);
+                        if (pt.progress <= 0.0F) {
+                            pt.ownerTeam = 0;
+                            pt.capturingTeam = 1;
+                        }
+                    } else {
+                        pt.capturingTeam = 1;
+                        pt.progress = std::min(100.0F, pt.progress + kCaptureRatePerSec * dt);
+                        if (pt.progress >= 100.0F) {
+                            pt.ownerTeam = 1;
+                        }
+                    }
+                }
+            } else if (team2Count > 0 && team1Count == 0 && pm.kind == PvpModeKind::outpostRush) {
+                if (pt.ownerTeam != 2) {
+                    if (pt.ownerTeam == 1) {
+                        pt.progress = std::max(0.0F, pt.progress - kCaptureRatePerSec * dt);
+                        if (pt.progress <= 0.0F) {
+                            pt.ownerTeam = 0;
+                            pt.capturingTeam = 2;
+                        }
+                    } else {
+                        pt.capturingTeam = 2;
+                        pt.progress = std::min(100.0F, pt.progress + kCaptureRatePerSec * dt);
+                        if (pt.progress >= 100.0F) {
+                            pt.ownerTeam = 2;
+                        }
+                    }
+                }
+            }
+            if (pm.kind == PvpModeKind::outpostRush && pt.ownerTeam >= 1 && pt.ownerTeam <= 2) {
+                const std::size_t idx = static_cast<std::size_t>(pt.ownerTeam - 1);
+                pm.scoreAccumulator[idx] += static_cast<float>(kOprTickPointsPerPoint) * dt;
+                const auto whole = static_cast<std::uint32_t>(std::floor(pm.scoreAccumulator[idx]));
+                if (whole > 0) {
+                    pm.scores[idx] += whole;
+                    pm.scoreAccumulator[idx] -= static_cast<float>(whole);
+                }
+            }
+            if (pm.kind == PvpModeKind::war && pt.ownerTeam == 1) {
+                ++warAttackerOwned;
+            }
+        }
+        if (pm.kind == PvpModeKind::outpostRush) {
+            if (pm.scores[0] >= pm.targetScore) {
+                finish_pvp_match(instance, 1, "target points reached");
+                return;
+            }
+            if (pm.scores[1] >= pm.targetScore) {
+                finish_pvp_match(instance, 2, "target points reached");
+                return;
+            }
+        } else if (pm.kind == PvpModeKind::war) {
+            pm.scores[0] = warAttackerOwned;
+            if (warAttackerOwned >= pm.targetScore) {
+                finish_pvp_match(instance, 1, "attackers captured fort");
+                return;
+            }
+        }
+    }
+
+    // 3. Flag pickup & capture for CaptureTheFlag.
+    if (pm.kind == PvpModeKind::captureTheFlag && pm.objectives.size() >= 2) {
+        for (const auto& [cid, member] : instance.members) {
+            const Entity* e = m_world.find_character(cid);
+            if (e == nullptr || e->space != instance.space || e->life.dead) {
+                continue;
+            }
+            if (member.pvpTeam < 1 || member.pvpTeam > 2) {
+                continue;
+            }
+            const std::size_t ownIdx = static_cast<std::size_t>(member.pvpTeam - 1);
+            const std::size_t enemyIdx = 1U - ownIdx;
+            if (pm.flagCarriers[enemyIdx].empty() && pvp_horiz_dist(e->position, pm.objectives[enemyIdx].position) <= kCtfFlagRadius) {
+                pm.flagCarriers[enemyIdx] = cid;
+            }
+            if (pm.flagCarriers[enemyIdx] == cid && pvp_horiz_dist(e->position, pm.objectives[ownIdx].position) <= kCtfFlagRadius) {
+                pm.flagCarriers[enemyIdx].clear();
+                ++pm.scores[ownIdx];
+                if (pm.scores[ownIdx] >= pm.targetScore) {
+                    finish_pvp_match(instance, member.pvpTeam, "target flag captures reached");
+                    return;
+                }
+            }
+        }
+    }
+
+    // 4. Time limit expiration.
+    if (pm.endsAt != WorldClock::time_point{} && now >= pm.endsAt) {
+        std::uint8_t winner = 0;
+        if (pm.kind == PvpModeKind::war) {
+            winner = 2; // Defenders win on timeout.
+        } else if (pm.scores[0] > pm.scores[1]) {
+            winner = 1;
+        } else if (pm.scores[1] > pm.scores[0]) {
+            winner = 2;
+        }
+        finish_pvp_match(instance, winner, "match timer expired");
+    }
+}
+
+PvpModeStatus Instances::pvp_mode_status(const std::string& characterId) const {
+    PvpModeStatus status;
+    status.queues = m_pvpQueue;
+    for (const auto& [id, inst] : m_instances) {
+        if (inst.pvpMatch.kind != PvpModeKind::none) {
+            status.activeMatches.push_back(inst);
+        }
+    }
+    if (!characterId.empty()) {
+        if (const PvpQueueEntry* q = queued_pvp(characterId)) {
+            status.characterQueue = *q;
+        }
+        if (const Instance* inst = instance_of(characterId); inst != nullptr && inst->pvpMatch.kind != PvpModeKind::none) {
+            status.characterMatch = *inst;
+            if (const auto m = inst->members.find(characterId); m != inst->members.end()) {
+                status.characterTeam = m->second.pvpTeam;
+            }
+        }
+    }
+    return status;
 }
 
 } // namespace soulwarden::backend::world

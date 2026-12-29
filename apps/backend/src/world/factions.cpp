@@ -16,6 +16,43 @@ namespace {
 /** The service Faction_Selection of a conversation state (the client enum of the services: 4; protocol notes 4.55). */
 constexpr std::uint32_t kServiceFactionSelection = 4;
 constexpr std::uint64_t kNanosecondsPerSecond = 1000000000ULL;
+/** Phase 17A: pending unflag countdown when unflagging outside a sanctuary (30 seconds). */
+constexpr std::uint64_t kPvpUnflagDelayNs = 30ULL * kNanosecondsPerSecond;
+/** Phase 17A: PvP damage contribution attribution window (30 seconds). */
+constexpr std::uint64_t kPvpContributionWindowNs = 30ULL * kNanosecondsPerSecond;
+/** Phase 17A: open-world PvP player kill rewards (PvP XP and Azoth Salt). */
+constexpr std::uint64_t kPvpKillXp = 250;
+constexpr std::uint64_t kPvpKillAzothSalt = 150;
+/** Phase 17B: Fort Control Point capture parameters (responsive for 1 to few players on a private server). */
+constexpr float kFortCaptureRadius = 60.0F;
+constexpr float kFortCaptureRatePerSec = 10.0F;     // 10s solo capture from 0% to 100%
+constexpr float kFortExtraPlayerBonus = 2.5F;       // +2.5%/s per additional net friendly player
+constexpr float kFortMaxCaptureRatePerSec = 20.0F;  // 5s minimum capture time with a squad
+constexpr float kFortDecayRatePerSec = 2.0F;        // Gentle decay when ring is abandoned mid-capture
+constexpr std::uint64_t kFortTakeoverPvpXp = 500;
+constexpr std::uint64_t kFortTakeoverAzothSalt = 300;
+constexpr std::uint8_t kFfaControlFaction = 4;
+
+bool is_fort_control_poi(const gamedata::Poi& poi, std::string& matchedTag) {
+    if (poi.territory == 0 || poi.area) {
+        return false;
+    }
+    for (const std::string& tag : poi.tags) {
+        // Influence Towers across the 12 classic settlement territories (*_tower_01..03 / *_influence_tower_01..03).
+        const bool isInfluenceTower =
+            tag.find("_influence_tower_") != std::string::npos
+            || (tag.find("_tower_") != std::string::npos && tag.rfind("ancient_tower_", 0) != 0
+                && tag.rfind("boss_tower_", 0) != 0 && tag.rfind("wizard_tower_", 0) != 0);
+        // Territory 17 (Nighthaven) uses poi_*_factionarea POIs as its 3 control points.
+        const bool isNighthavenControl =
+            poi.territory == 17 && tag.find("factionarea") != std::string::npos;
+        if (isInfluenceTower || isNighthavenControl) {
+            matchedTag = tag;
+            return true;
+        }
+    }
+    return false;
+}
 
 std::string lower(std::string text) {
     std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
@@ -45,6 +82,10 @@ const char* faction_error_text(FactionError error) {
         return "the wait after the last change is not over";
     case FactionError::notEnoughAzoth:
         return "the Azoth balance is below the cost of the change";
+    case FactionError::noFaction:
+        return "cannot flag for faction PvP without joining a faction (or enable FFA)";
+    case FactionError::notInSanctuary:
+        return "open-world PvP flagging requires being inside a sanctuary (settlement)";
     case FactionError::storeFailed:
         return "the database did not take the change";
     }
@@ -337,11 +378,408 @@ FactionResult Factions::apply(Entity* character, const std::string& characterId,
     // The quests of the character: the gates, TaskChooseFaction, the objectives with ShouldResetOnFactionChange, the rank-up rows
     // (docs/systems/factions.md, the quests).
     if (before.faction != after.faction) {
+        // Phase 17A: changing faction resets open-world PvP/FFA flagging so solo PvE stays safe.
+        if (character->faction.pvpFlag || character->faction.ffaFlag || character->faction.pendingPvpFlag) {
+            character->faction.pvpFlag = false;
+            character->faction.ffaFlag = false;
+            character->faction.pendingPvpFlag = false;
+            character->faction.pendingPvpTarget = false;
+            character->faction.pendingPvpTimepointNs = 0;
+            character->faction.pvpChanged = revision;
+        }
         m_world.quests().faction_changed(*character, before.faction);
         // Code review of stage QG6b, finding QG6BR-R5: an open faction board of the old faction closes (a new open checks the faction).
         m_world.missions().faction_changed(*character);
     }
     return result;
+}
+
+PvpFlagResult Factions::request_pvp_flag(Entity& character, bool enable, bool ffa, bool forceImmediate) {
+    PvpFlagResult result;
+    const auto fill = [&]() {
+        result.pvpFlag = character.faction.pvpFlag;
+        result.ffaFlag = character.faction.ffaFlag;
+        result.pending = character.faction.pendingPvpFlag;
+        result.pendingTimepointNs = character.faction.pendingPvpTimepointNs;
+        return result;
+    };
+    if (character.kind != EntityKind::player) {
+        result.error = FactionError::notInWorld;
+        return fill();
+    }
+    const bool sanctuary = forceImmediate || m_world.in_settlement(character);
+    const std::uint64_t now = now_ns();
+    if (enable) {
+        if (character.faction.faction == gamedata::kNoFaction && !ffa) {
+            result.error = FactionError::noFaction;
+            m_world.touch(character.id, ComponentKey::faction);
+            return fill();
+        }
+        if (!sanctuary) {
+            result.error = FactionError::notInSanctuary;
+            m_world.touch(character.id, ComponentKey::faction);
+            return fill();
+        }
+        character.faction.pvpFlag = true;
+        character.faction.ffaFlag = ffa;
+        character.faction.pendingPvpFlag = false;
+        character.faction.pendingPvpTarget = false;
+        character.faction.pendingPvpTimepointNs = 0;
+        const Revision rev = m_world.touch(character.id, ComponentKey::faction);
+        character.faction.pvpChanged = rev;
+        ++m_counts.pvpFlags;
+        log::write("factions: character %s flagged for %s PvP%s", character.characterId.c_str(),
+                   ffa ? "FFA" : faction_name(character.faction.faction),
+                   forceImmediate ? " (immediate)" : " (sanctuary)");
+        return fill();
+    }
+    // Unflagging (enable == false): always allowed; immediate in sanctuary (or forceImmediate), 30s pending timer outside.
+    if (!character.faction.pvpFlag && !character.faction.ffaFlag && !character.faction.pendingPvpFlag) {
+        return fill();
+    }
+    if (sanctuary) {
+        character.faction.pvpFlag = false;
+        character.faction.ffaFlag = false;
+        character.faction.pendingPvpFlag = false;
+        character.faction.pendingPvpTarget = false;
+        character.faction.pendingPvpTimepointNs = 0;
+        const Revision rev = m_world.touch(character.id, ComponentKey::faction);
+        character.faction.pvpChanged = rev;
+        ++m_counts.pvpUnflags;
+        log::write("factions: character %s unflagged from PvP%s", character.characterId.c_str(),
+                   forceImmediate ? " (immediate)" : " (sanctuary)");
+        return fill();
+    }
+    character.faction.pendingPvpFlag = true;
+    character.faction.pendingPvpTarget = false;
+    character.faction.pendingPvpTimepointNs = now + kPvpUnflagDelayNs;
+    m_world.touch(character.id, ComponentKey::faction);
+    log::write("factions: character %s started 30s pending PvP unflag outside sanctuary", character.characterId.c_str());
+    return fill();
+}
+
+void Factions::tick() {
+    const std::uint64_t now = now_ns();
+    std::vector<EntityId> due;
+    for (const auto& [id, entity] : m_world.entities()) {
+        if (entity.kind == EntityKind::player && entity.faction.pendingPvpFlag
+            && entity.faction.pendingPvpTimepointNs != 0 && now >= entity.faction.pendingPvpTimepointNs) {
+            due.push_back(id);
+        }
+    }
+    for (const EntityId id : due) {
+        Entity* character = m_world.find(id);
+        if (character == nullptr || !character->faction.pendingPvpFlag) {
+            continue;
+        }
+        const bool targetFlag = character->faction.pendingPvpTarget;
+        character->faction.pvpFlag = targetFlag;
+        if (!targetFlag) {
+            character->faction.ffaFlag = false;
+            ++m_counts.pvpUnflags;
+        } else {
+            ++m_counts.pvpFlags;
+        }
+        character->faction.pendingPvpFlag = false;
+        character->faction.pendingPvpTarget = false;
+        character->faction.pendingPvpTimepointNs = 0;
+        const Revision rev = m_world.touch(character->id, ComponentKey::faction);
+        character->faction.pvpChanged = rev;
+        log::write("factions: character %s pending PvP transition completed (pvpFlag=%u)", character->characterId.c_str(),
+                   targetFlag ? 1U : 0U);
+    }
+    tick_forts(now);
+}
+
+bool Factions::are_hostile(const Entity& attacker, const Entity& target) {
+    if (attacker.kind != EntityKind::player || target.kind != EntityKind::player) {
+        return false;
+    }
+    if (attacker.id == target.id || attacker.space != target.space) {
+        return false;
+    }
+    // Phase 17C: inside an instanced PvP match, opposing teams (1 vs 2) are hostile even if same open-world faction; teammates cannot friendly-fire.
+    if (attacker.faction.pvpMatchTeam != 0 || target.faction.pvpMatchTeam != 0) {
+        return attacker.faction.pvpMatchTeam != 0 && target.faction.pvpMatchTeam != 0
+               && attacker.faction.pvpMatchTeam != target.faction.pvpMatchTeam;
+    }
+    // Solo PvE immunity: BOTH players must be explicitly PvP-flagged in open world.
+    if (!attacker.faction.pvpFlag || !target.faction.pvpFlag) {
+        return false;
+    }
+    if (attacker.faction.ffaFlag || target.faction.ffaFlag) {
+        return true;
+    }
+    return attacker.faction.faction != gamedata::kNoFaction && target.faction.faction != gamedata::kNoFaction
+           && attacker.faction.faction != target.faction.faction;
+}
+
+bool Factions::can_attack_player(const Entity& attacker, const Entity& target) const {
+    if (!are_hostile(attacker, target)) {
+        return false;
+    }
+    // Instanced PvP matches run in dedicated spaces and are not blocked by open-world settlement sanctuaries.
+    if (attacker.faction.pvpMatchTeam != 0 && target.faction.pvpMatchTeam != 0) {
+        return true;
+    }
+    if (m_world.in_settlement(attacker) || m_world.in_settlement(target)) {
+        return false;
+    }
+    return true;
+}
+
+void Factions::note_pvp_damage(const Entity& attacker, const Entity& victim, float damage) {
+    if (!are_hostile(attacker, victim) || !(damage > 0.0F)) {
+        return;
+    }
+    const std::uint64_t now = now_ns();
+    auto& list = m_pvpDamage[victim.id];
+    list.erase(std::remove_if(list.begin(), list.end(), [&](const PvpContribution& entry) {
+                   return now > entry.lastHitNs && (now - entry.lastHitNs) > kPvpContributionWindowNs;
+               }),
+               list.end());
+    for (PvpContribution& entry : list) {
+        if (entry.attacker == attacker.id) {
+            entry.lastHitNs = now;
+            entry.damage += damage;
+            return;
+        }
+    }
+    list.push_back(PvpContribution{attacker.id, now, damage});
+}
+
+void Factions::on_player_killed(Entity& killer, Entity& victim) {
+    if (!are_hostile(killer, victim)) {
+        return;
+    }
+    const std::uint64_t now = now_ns();
+    std::vector<Entity*> credited;
+    credited.push_back(&killer);
+    if (const auto found = m_pvpDamage.find(victim.id); found != m_pvpDamage.end()) {
+        for (const PvpContribution& entry : found->second) {
+            if (entry.attacker == killer.id) {
+                continue;
+            }
+            if (now > entry.lastHitNs && (now - entry.lastHitNs) > kPvpContributionWindowNs) {
+                continue;
+            }
+            if (Entity* contributor = m_world.find(entry.attacker);
+                contributor != nullptr && contributor->kind == EntityKind::player && are_hostile(*contributor, victim)) {
+                credited.push_back(contributor);
+            }
+        }
+        m_pvpDamage.erase(found);
+    }
+    ++m_counts.pvpKills;
+    for (Entity* recipient : credited) {
+        recipient->faction.pvpXp += kPvpKillXp;
+        recipient->faction.azothSalt += kPvpKillAzothSalt;
+    }
+    const std::vector<std::string> categories = {"player", "pvpplayer", "enemyplayer"};
+    m_world.quests().killed(victim, credited, categories, {}, {});
+    if (victim.faction.pvpMatchTeam != 0) {
+        m_world.instances().on_pvp_match_kill(killer, victim);
+    }
+    log::write("factions: PvP kill: %s defeated %s (%zu credited, +%llu PvpXp, +%llu AzothSalt each)",
+               killer.characterId.c_str(), victim.characterId.c_str(), credited.size(),
+               static_cast<unsigned long long>(kPvpKillXp), static_cast<unsigned long long>(kPvpKillAzothSalt));
+}
+
+void Factions::forget_pvp(EntityId entityId) {
+    m_pvpDamage.erase(entityId);
+    for (auto& [victim, list] : m_pvpDamage) {
+        list.erase(std::remove_if(list.begin(), list.end(), [&](const PvpContribution& entry) { return entry.attacker == entityId; }),
+                   list.end());
+    }
+}
+
+void Factions::set_pois(const gamedata::PoiData* pois) {
+    m_forts.clear();
+    if (pois == nullptr || !pois->loaded()) {
+        return;
+    }
+    for (const gamedata::Poi& poi : pois->pois()) {
+        std::string tag;
+        if (!is_fort_control_poi(poi, tag)) {
+            continue;
+        }
+        FortControlPoint fort;
+        fort.poiId = poi.id;
+        fort.territory = poi.territory;
+        fort.tag = std::move(tag);
+        fort.x = poi.center[0];
+        fort.y = poi.center[1];
+        fort.radius = kFortCaptureRadius;
+        m_forts.push_back(std::move(fort));
+    }
+    if (!m_forts.empty()) {
+        log::write("factions: loaded %zu Fort Control Points across open-world territories", m_forts.size());
+    }
+}
+
+void Factions::register_fort(FortControlPoint fort) {
+    for (FortControlPoint& existing : m_forts) {
+        if (existing.poiId != 0 && existing.poiId == fort.poiId) {
+            existing = std::move(fort);
+            return;
+        }
+    }
+    m_forts.push_back(std::move(fort));
+}
+
+const FortControlPoint* Factions::fort_by_poi(std::uint32_t poiId) const {
+    for (const FortControlPoint& fort : m_forts) {
+        if (fort.poiId == poiId) {
+            return &fort;
+        }
+    }
+    return nullptr;
+}
+
+const FortControlPoint* Factions::fort_in_territory(std::uint16_t territory) const {
+    for (const FortControlPoint& fort : m_forts) {
+        if (fort.territory == territory) {
+            return &fort;
+        }
+    }
+    return nullptr;
+}
+
+void Factions::tick_forts(std::uint64_t now) {
+    if (m_forts.empty()) {
+        return;
+    }
+    struct Side {
+        std::uint8_t faction{0};
+        bool ffa{false};
+        std::vector<EntityId> players;
+    };
+    for (FortControlPoint& fort : m_forts) {
+        if (fort.lastTickNs == 0 || now <= fort.lastTickNs) {
+            fort.lastTickNs = now;
+            continue;
+        }
+        const float dtSec = std::min(30.0F, static_cast<float>(now - fort.lastTickNs) / static_cast<float>(kNanosecondsPerSecond));
+        fort.lastTickNs = now;
+        if (!(dtSec > 0.0F)) {
+            continue;
+        }
+        const float radiusSq = fort.radius * fort.radius;
+        std::vector<Side> sides;
+        for (const auto& [id, entity] : m_world.entities()) {
+            // Strict solo PvE immunity: unflagged, dead, in-match, or non-open-world players are completely ignored.
+            if (entity.kind != EntityKind::player || entity.space != kMainSpace || entity.life.dead
+                || !(entity.vitals.health > 0.0F) || !entity.faction.pvpFlag || entity.faction.pvpMatchTeam != 0) {
+                continue;
+            }
+            const float dx = entity.position.x - fort.x;
+            const float dy = entity.position.y - fort.y;
+            if ((dx * dx + dy * dy) > radiusSq) {
+                continue;
+            }
+            if (entity.faction.ffaFlag) {
+                const std::uint8_t capFaction =
+                    entity.faction.faction != gamedata::kNoFaction ? entity.faction.faction : kFfaControlFaction;
+                sides.push_back(Side{capFaction, true, {id}});
+            } else if (entity.faction.faction != gamedata::kNoFaction) {
+                bool placed = false;
+                for (Side& side : sides) {
+                    if (!side.ffa && side.faction == entity.faction.faction) {
+                        side.players.push_back(id);
+                        placed = true;
+                        break;
+                    }
+                }
+                if (!placed) {
+                    sides.push_back(Side{entity.faction.faction, false, {id}});
+                }
+            }
+        }
+        if (sides.empty()) {
+            fort.contested = false;
+            if (fort.ownerFaction == 0 && fort.progress > 0.0F && fort.progress < 100.0F) {
+                fort.progress = std::max(0.0F, fort.progress - kFortDecayRatePerSec * dtSec);
+                if (fort.progress == 0.0F) {
+                    fort.capturingFaction = 0;
+                }
+            }
+            continue;
+        }
+        std::size_t topIdx = 0;
+        std::size_t topCount = 0;
+        std::size_t secondCount = 0;
+        for (std::size_t i = 0; i < sides.size(); ++i) {
+            const std::size_t n = sides[i].players.size();
+            if (n > topCount) {
+                secondCount = topCount;
+                topCount = n;
+                topIdx = i;
+            } else if (n > secondCount) {
+                secondCount = n;
+            }
+        }
+        if (sides.size() >= 2 && topCount == secondCount) {
+            // Opposing flagged players tied in the ring: capture is contested and paused.
+            fort.contested = true;
+            continue;
+        }
+        fort.contested = (sides.size() >= 2);
+        const Side& leader = sides[topIdx];
+        const std::size_t netCount = topCount - secondCount;
+        const float rate = std::min(kFortMaxCaptureRatePerSec,
+                                    kFortCaptureRatePerSec + kFortExtraPlayerBonus * static_cast<float>(netCount > 0 ? netCount - 1 : 0));
+        const float delta = rate * dtSec;
+        if (fort.ownerFaction == leader.faction) {
+            // Already owned by leader's faction: restore any partial drain back to 100%.
+            if (fort.progress < 100.0F) {
+                fort.capturingFaction = leader.faction;
+                fort.progress = std::min(100.0F, fort.progress + delta);
+            }
+            continue;
+        }
+        if (fort.capturingFaction != leader.faction && fort.progress > 0.0F) {
+            fort.progress -= delta;
+            if (fort.progress <= 0.0F) {
+                const float overflow = -fort.progress;
+                fort.ownerFaction = 0;
+                fort.capturingFaction = leader.faction;
+                fort.progress = std::min(100.0F, overflow);
+            }
+        } else {
+            fort.capturingFaction = leader.faction;
+            fort.progress = std::min(100.0F, fort.progress + delta);
+        }
+        if (fort.progress >= 100.0F) {
+            const std::uint8_t prevOwner = fort.ownerFaction;
+            fort.ownerFaction = leader.faction;
+            fort.capturingFaction = leader.faction;
+            fort.progress = 100.0F;
+            ++fort.takeovers;
+            ++m_counts.fortTakeovers;
+            const std::string terrKey = std::to_string(fort.territory);
+            for (const EntityId pid : leader.players) {
+                Entity* player = m_world.find(pid);
+                if (player == nullptr || player->kind != EntityKind::player || !player->faction.pvpFlag) {
+                    continue;
+                }
+                player->faction.pvpXp += kFortTakeoverPvpXp;
+                player->faction.azothSalt += kFortTakeoverAzothSalt;
+                QuestEvent cpEvent;
+                cpEvent.kind = QuestEventKind::controlPoint;
+                cpEvent.keys = {terrKey};
+                cpEvent.amounts = {1U};
+                m_world.quests().event(*player, cpEvent);
+                QuestEvent geEvent;
+                geEvent.kind = QuestEventKind::gameEvent;
+                geEvent.keys = {"pvp_forttakeover"};
+                geEvent.amounts = {1U};
+                m_world.quests().event(*player, geEvent);
+            }
+            log::write("factions: Fort Control Point %s (poi=%u, territory=%u) captured by faction %u (was %u; %zu players credited)",
+                       fort.tag.c_str(), fort.poiId, static_cast<unsigned>(fort.territory), static_cast<unsigned>(leader.faction),
+                       static_cast<unsigned>(prevOwner), leader.players.size());
+        }
+    }
 }
 
 } // namespace soulwarden::backend::world

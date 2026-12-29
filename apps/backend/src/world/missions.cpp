@@ -682,6 +682,110 @@ std::vector<MissionOffer> Missions::faction_offers(const Entity& character, std:
     return offers;
 }
 
+bool Missions::faction_pvp_candidate(const gamedata::MissionRow& row, const Entity& character, std::uint16_t territory,
+                                     std::uint8_t faction) const {
+    if (row.table != gamedata::MissionTable::world || !row.enabled || !row.pvp || row.outpostDestination
+        || (gamedata::faction_mask(row.requiredFaction) & (1U << faction)) == 0) {
+        return false;
+    }
+    if (!row.territories.empty()) {
+        const bool listed = std::find(row.territories.begin(), row.territories.end(), territory) != row.territories.end();
+        if (listed == row.excludeTerritories) {
+            return false;
+        }
+    }
+    const std::uint32_t level = character.progression.level;
+    if ((row.minLevel != 0 && row.minLevel > level) || (row.maxLevel != 0 && row.maxLevel < level)) {
+        return false;
+    }
+    if (!row.tradeskill.empty() && character.skills.rank(gamedata::progression_id(row.tradeskill)) < row.tradeskillLevel) {
+        return false;
+    }
+    if (!row.achievementConditional.empty() && !m_world.quests().conditional(character, row.achievementConditional)) {
+        return false;
+    }
+    const gamedata::QuestData* quests = m_world.quests().data();
+    const gamedata::MissionBinding* binding = quests != nullptr ? quests->mission(row.crc) : nullptr;
+    if (binding == nullptr || binding->objective == nullptr || !binding->refusals.empty()) {
+        return false;
+    }
+    RewardJoin join;
+    std::string detail;
+    return m_world.quests().reward_join(character, *binding->objective, territory, join, detail, row.crc) == QuestError::none;
+}
+
+std::vector<MissionOffer> Missions::faction_pvp_offers(const Entity& character, std::uint16_t territory, std::uint8_t faction,
+                                                       std::uint64_t window) const {
+    std::vector<MissionOffer> offers;
+    const gamedata::MissionData* missions = data();
+    if (missions == nullptr || faction == 0 || faction > 3) {
+        return offers;
+    }
+    if (m_factionRows.empty()) {
+        m_factionRows.resize(4);
+        for (const gamedata::MissionRow& row : missions->missions()) {
+            for (std::uint8_t value = 1; value <= 3 && row.table == gamedata::MissionTable::world; ++value) {
+                if ((gamedata::faction_mask(row.requiredFaction) & (1U << value)) != 0) {
+                    m_factionRows[value].push_back(&row);
+                }
+            }
+        }
+    }
+    std::map<std::string, std::vector<std::uint32_t>> byGoal;
+    for (const gamedata::MissionRow* row : m_factionRows[faction]) {
+        if (faction_pvp_candidate(*row, character, territory, faction)) {
+            byGoal[row->goalType].push_back(row->crc);
+        }
+    }
+    if (byGoal.empty()) {
+        return offers;
+    }
+    std::uint64_t seed = 0x84222325CBF29CE4ULL;
+    for (const char letter : character.characterId) {
+        seed = (seed ^ static_cast<std::uint8_t>(letter)) * 0x100000001B3ULL;
+    }
+    OfferRandom random(seed + territory + (static_cast<std::uint64_t>(faction) << 16) + window / kMinuteNs);
+    std::set<std::uint32_t> taken;
+    for (std::uint8_t slot = 1; slot <= faction_rule::kSlots; ++slot) {
+        std::vector<std::pair<const gamedata::MissionWeight*, std::vector<std::uint32_t>>> goals;
+        std::uint64_t total = 0;
+        for (const gamedata::MissionWeight& weight : missions->weights()) {
+            if (weight.bucket != faction_rule::kPvpWeightBucket || weight.slot != slot || weight.weight == 0) {
+                continue;
+            }
+            const auto found = byGoal.find(weight.goal);
+            std::vector<std::uint32_t> left;
+            for (std::size_t index = 0; found != byGoal.end() && index < found->second.size(); ++index) {
+                if (taken.count(found->second[index]) == 0) {
+                    left.push_back(found->second[index]);
+                }
+            }
+            if (!left.empty()) {
+                total += weight.weight;
+                goals.emplace_back(&weight, std::move(left));
+            }
+        }
+        if (goals.empty()) {
+            continue;
+        }
+        std::uint64_t pick = random.next() % total;
+        std::size_t chosen = 0;
+        while (pick >= goals[chosen].first->weight) {
+            pick -= goals[chosen].first->weight;
+            ++chosen;
+        }
+        const std::vector<std::uint32_t>& candidates = goals[chosen].second;
+        MissionOffer offer;
+        offer.mission = candidates[random.next() % candidates.size()];
+        offer.origin = territory;
+        offer.slot = slot;
+        offer.goal = goals[chosen].first->goal;
+        taken.insert(offer.mission);
+        offers.push_back(std::move(offer));
+    }
+    return offers;
+}
+
 bool Missions::faction_opened(Entity& character, const gamedata::InteractionObject& object) {
     if (data() == nullptr || !character.missionBoard.loaded || !faction_provider(object)) {
         return false;
@@ -707,22 +811,32 @@ bool Missions::faction_opened(Entity& character, const gamedata::InteractionObje
     state.expirationNs = window;
     state.offerWindow = window;
     state.offers = faction_offers(character, territory, faction, window);
+    state.pvpOffers = (object.provider && object.provider->pvpDisabled)
+                          ? std::vector<MissionOffer>{}
+                          : faction_pvp_offers(character, territory, faction, window);
     const auto entry = state.factionBoards.find(territory);
-    for (MissionOffer& offer : state.offers) {
-        offer.destination = state.provider;
-        // An offer that a hand-in of this window made unavailable, or whose mission is active (an accept: 0x495A166 keeps the offer with
-        // available 0) [agent: the same rule after a new open].
-        const bool handedIn = entry != state.factionBoards.end() && entry->second.window == window
-                              && std::find(entry->second.unavailable.begin(), entry->second.unavailable.end(), offer.mission)
-                                     != entry->second.unavailable.end();
-        const auto active = std::find_if(character.quests.active.begin(), character.quests.active.end(),
-                                         [&](const QuestInstance& quest) { return quest.mission == offer.mission; });
-        offer.available = !handedIn && active == character.quests.active.end();
-        offer.instance = active != character.quests.active.end() ? active->instance : 0;
-    }
+    const auto mark_offers = [&](std::vector<MissionOffer>& list) {
+        for (MissionOffer& offer : list) {
+            offer.destination = state.provider;
+            // An offer that a hand-in of this window made unavailable, or whose mission is active (an accept: 0x495A166 keeps the offer with
+            // available 0) [agent: the same rule after a new open].
+            const bool handedIn = entry != state.factionBoards.end() && entry->second.window == window
+                                  && std::find(entry->second.unavailable.begin(), entry->second.unavailable.end(), offer.mission)
+                                         != entry->second.unavailable.end();
+            const auto active = std::find_if(character.quests.active.begin(), character.quests.active.end(),
+                                             [&](const QuestInstance& quest) { return quest.mission == offer.mission; });
+            offer.available = !handedIn && active == character.quests.active.end();
+            offer.instance = active != character.quests.active.end() ? active->instance : 0;
+        }
+    };
+    mark_offers(state.offers);
+    mark_offers(state.pvpOffers);
     m_world.touch(character.id, ComponentKey::objectiveInteractor);
     std::vector<std::uint32_t> ids;
     for (const MissionOffer& offer : state.offers) {
+        ids.push_back(offer.mission);
+    }
+    for (const MissionOffer& offer : state.pvpOffers) {
         ids.push_back(offer.mission);
     }
     std::sort(ids.begin(), ids.end());
@@ -899,6 +1013,74 @@ std::vector<std::uint32_t> Missions::custom_faction_missions(const Entity& chara
     return missionsOut;
 }
 
+MissionResult Missions::select_pvp(Entity& character, std::uint32_t index) {
+    MissionResult result;
+    const auto refuse = [&](MissionError error, std::string detail) {
+        result.error = error;
+        result.detail = std::move(detail);
+        ++m_counts.acceptRefusals;
+        log::write("missions: the accept of the faction PvP offer %u by character %s is refused: %s (%s)",
+                   static_cast<unsigned>(index), character.characterId.c_str(), mission_error_text(error), result.detail.c_str());
+        return result;
+    };
+    const gamedata::QuestData* quests = m_world.quests().data();
+    if (data() == nullptr || quests == nullptr || !character.missionBoard.loaded) {
+        return refuse(MissionError::noData, "no data");
+    }
+    MissionBoardState& state = character.missionBoard;
+    if (!state.opened || !state.faction || !character.serviceGrant || character.serviceGrant->kind != kFactionService) {
+        return refuse(MissionError::noProvider, "no open faction board");
+    }
+    if (character.faction.faction != state.providerFaction) {
+        return refuse(MissionError::wrongFaction, "the faction of the character is not the faction of the board");
+    }
+    if (next_seed_ns(m_world.clock().server_time_ns(), town_rule::kIntervalMinutes) != state.offerWindow) {
+        return refuse(MissionError::notOffered, "the offer window of the open ended");
+    }
+    if (index >= state.pvpOffers.size()) {
+        return refuse(MissionError::badIndex, "the board has " + std::to_string(state.pvpOffers.size()) + " PvP offers");
+    }
+    MissionOffer& offer = state.pvpOffers[index];
+    if (const ServiceError error = m_world.interactions().require_service(character.characterId, kFactionService, offer.mission);
+        error != ServiceError::none) {
+        return refuse(MissionError::noProvider, service_error_text(error));
+    }
+    if (!offer.available) {
+        return refuse(MissionError::unavailable, "the PvP offer is not available (an accept or a hand-in of this window)");
+    }
+    const gamedata::MissionBinding* binding = quests->mission(offer.mission);
+    if (binding == nullptr || binding->objective == nullptr || !binding->refusals.empty()) {
+        return refuse(MissionError::unsupported,
+                      binding == nullptr ? "no binding" : binding->refusals.empty() ? "no template" : binding->refusals.front());
+    }
+    MissionGrant grant;
+    grant.mission = offer.mission;
+    grant.communityGoal = false;
+    grant.provider = state.providerKey;
+    grant.destination = offer.destination;
+    const QuestResult granted = m_world.quests().grant_mission(character, *binding, offer.origin, grant);
+    if (granted.error == QuestError::alreadyActive) {
+        return refuse(MissionError::alreadyActive, "instance " + std::to_string(granted.instance));
+    }
+    if (!granted.ok()) {
+        return refuse(granted.error == QuestError::storeFailed ? MissionError::storeFailed : MissionError::questRefused,
+                      quest_error_text(granted.error));
+    }
+    // Accepting a PvP Faction Mission at a Faction Representative auto-flags for PvP (only after grant succeeds).
+    if (!character.faction.pvpFlag) {
+        (void)m_world.factions().request_pvp_flag(character, true, false, true);
+    }
+    offer.available = false;
+    offer.instance = granted.instance;
+    m_world.touch(character.id, ComponentKey::objectiveInteractor);
+    result.instance = granted.instance;
+    ++m_counts.accepts;
+    log::write("missions: character %s accepted the faction PvP offer %u (%08x) at %s (instance %016llx)",
+               character.characterId.c_str(), static_cast<unsigned>(index), offer.mission, state.providerKey.c_str(),
+               static_cast<unsigned long long>(result.instance));
+    return result;
+}
+
 MissionResult Missions::accept_faction_custom(Entity& character, std::uint32_t mission) {
     MissionResult result;
     const auto refuse = [&](MissionError error, std::string detail) {
@@ -1071,6 +1253,11 @@ MissionResult Missions::complete_faction(Entity& character, const QuestInstance&
     hook.apply = [&]() {
         character.missionBoard.factionBoards[territory] = entry;
         for (MissionOffer& offer : character.missionBoard.offers) {
+            if (offer.mission == mission) {
+                offer.available = false;
+            }
+        }
+        for (MissionOffer& offer : character.missionBoard.pvpOffers) {
             if (offer.mission == mission) {
                 offer.available = false;
             }

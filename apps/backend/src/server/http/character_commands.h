@@ -145,6 +145,14 @@ using Command = WorldCommand (*)(const std::string& character, const Arguments& 
  * observer the faction. A harness command: it refuses (403) with no SOULWARDEN_HARNESS=1 in the backend process.
  */
 [[nodiscard]] WorldCommand set_faction(const std::string& character, const Arguments& arguments, service::HttpResponse& refusal);
+/** Phase 17A: toggle open-world PvP / FFA flagging for a character in the world (pvp=1|0, optional ffa=1|0, force=1|0). */
+[[nodiscard]] WorldCommand set_pvp_flag(const std::string& character, const Arguments& arguments, service::HttpResponse& refusal);
+/** Phase 17C: queue or launch an instanced PvP match (mode=Arena3v3|OutpostRush|War|CaptureTheFlag, optional minPlayers, targetScore, timeLimitSeconds, map). */
+[[nodiscard]] WorldCommand join_pvp_mode(const std::string& character, const Arguments& arguments, service::HttpResponse& refusal);
+/** Phase 17C: leave a PvP queue or active PvP match cleanly, restoring prior open-world position and PvP flag. */
+[[nodiscard]] WorldCommand leave_pvp_mode(const std::string& character, const Arguments& arguments, service::HttpResponse& refusal);
+/** Phase 17C: inspect PvP queues and active instanced PvP matches. */
+[[nodiscard]] WorldCommand pvp_mode_status(const std::string& character, const Arguments& arguments, service::HttpResponse& refusal);
 /**
  * Stage QG7, set_faction_progress: `faction` (syndicate, marauder, covenant), `kind` (reputation or tokens), `rank` (0 to the largest
  * rank), and `points` (at most the cap of the rank): the rank and the points of a faction progression (Skills::set_faction_progress). A

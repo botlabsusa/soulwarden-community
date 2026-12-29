@@ -393,8 +393,14 @@ RespawnPlace Health::respawn_place(const Entity& character) const {
         // world). Stage DG3: the random row of the respawn screen in an expedition is the dungeon entrance (@ui_dungeon_entrance_respawn_
         // location): the start of the map; a checkpoint comes from the id of the request (respawn).
         if (const Instance* instance = m_world.instances().instance_of_space(character.space)) {
-            place.position = instance->start;
-            place.name = "the start of instance " + std::to_string(instance->id);
+            if (instance->pvpMatch.active && character.faction.pvpMatchTeam >= 1 && character.faction.pvpMatchTeam <= 2) {
+                place.position = instance->pvpMatch.teamSpawns[character.faction.pvpMatchTeam - 1];
+                place.name = "team " + std::to_string(character.faction.pvpMatchTeam) + " spawn of PvP instance "
+                             + std::to_string(instance->id);
+            } else {
+                place.position = instance->start;
+                place.name = "the start of instance " + std::to_string(instance->id);
+            }
         }
         return place;
     }
