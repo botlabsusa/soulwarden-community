@@ -1298,6 +1298,11 @@ private:
     Entity& make_entity(const state::Character& character);
     void remove_entity(EntityId id);
     /**
+     * Phase 18D: keeps one Herihor CE stand-in copy for each character with Challenging Pharaoh task 38 Active in Imhotep's chamber, and
+     * removes the copies whose owner no longer qualifies (world/ce_stand_in.cpp).
+     */
+    void tick_ce_stand_ins();
+    /**
      * Writes the position of an entity when it is `minimumDistance` or more from the saved
      * position. A position whose write failed keeps its mark (Entity::positionDirty): the next
      * interval tries again. @return True when the row was written.

@@ -556,6 +556,24 @@ Stage QG9a corrected each one; cases DG1R1 to DG1R8 fail on the tree of stage DG
 - A strike in an instance hits no quest object of the main world (R7).
 - The credit of a kill pays no contributor in a different space (R8).
 
+### PvP match reward crates (Phase 18B)
+
+- At the end of an Outpost Rush or 3v3 Arena match with a winner, `Instances::grant_pvp_match_crates` rolls the reward of each member
+  that is still in the match and gives it through `Inventory::grant`, before the members return to the main world. A match with no
+  winner gives nothing. War and Capture the Flag give no crate.
+- Outpost Rush: the winner gets the table `OutpostRushRewardT1` and the loser `OutpostRushRewardLossT1`. Both T1 tables give one
+  `OPRCaches` crate (`OutpostRushRewardL60` to `OutpostRushRewardL66` by character level; level 65 gives `OutpostRushRewardL66`),
+  7 `DarkMatter`, and 1 `GypsumRed`. Opening the crate (message 1733, the loot-container path) rolls `OutpostRushRewardChestL60` to
+  `OutpostRushRewardChestL66`.
+- **Outpost Rush currently always gives the T1 win crate.** The real win tiers T2 to T4 depend on the score or the contribution of the
+  player: that is future work.
+- 3v3 Arena: the winner gets `Arena3v3Reward_Win`, a `DailyArenaCache` item (`DailyArenaCacheL65` at level 65) and `GypsumGarnet`. The
+  loser gets nothing.
+- A player who forfeits (926) or disconnects is already out of the members when the match ends, so the leaver gets no crate. The
+  remaining player gets a crate only if the match logic awards that player the win: an Arena forfeit or departure ends the match for
+  the other team, while an Outpost Rush match goes on after one player disconnects, so no crate is given then.
+- The checks are `P18T8_opr_reward_crates` and `P18T9_arena_reward_cache`.
+
 ## Commands
 
 ```sh

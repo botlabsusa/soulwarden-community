@@ -144,7 +144,7 @@ public partial class MainWindow
         }
     }
 
-    private UIElement[] EndgameControls() => _endgameControlsCache ??= EndgameControlsCore().Concat(Phase9Controls()).Concat(Phase11Controls()).ToArray();
+    private UIElement[] EndgameControls() => _endgameControlsCache ??= EndgameControlsCore().Concat(Phase9Controls()).Concat(Phase11Controls()).Concat(PvpAdminControls()).ToArray();
     private UIElement[]? _endgameControlsCache;
     private UIElement[] EndgameControlsCore() => new UIElement[]
     {

@@ -3589,6 +3589,33 @@ void Quests::killed(const Entity& creature, const std::vector<Entity*>& credited
         kill.kind = QuestEventKind::kill;
         kill.keys = categories;
         kill.result = result;
+        // Phase 18D: a CE stand-in copy credits only Challenging Pharaoh task 38 of its owner, and no other task (also not the tasks
+        // that count a kill of any creature).
+        if (!creature.creature.ceStandInOwner.empty()) {
+            if (data() == nullptr || character->characterId != creature.creature.ceStandInOwner) {
+                continue;
+            }
+            kill.restricted = true;
+            for (const QuestInstance& quest : character->quests.active) {
+                if (lower_text(quest.objective) != "1625_0701_challengingpharaoh") {
+                    continue;
+                }
+                const QuestObjective* row = m_data->objective(quest.objective);
+                if (row == nullptr) {
+                    continue;
+                }
+                for (std::size_t index = 0; index < row->nodes.size() && index < quest.tasks.size(); ++index) {
+                    if (row->nodes[index].task != gamedata::kNoTask
+                        && lower_text(m_data->task(row->nodes[index].task).id) == "1625_0701_d_03_01_kill_1_imhotep"
+                        && quest.tasks[index].state == quest_state::kActive) {
+                        kill.matched.emplace_back(quest.instance, static_cast<std::uint8_t>(index));
+                    }
+                }
+            }
+            if (kill.matched.empty()) {
+                continue;
+            }
+        }
         // Phase 14D-2: populate kill.weapon from the killer's active weapon mastery ability table (e.g. bowabilitytable).
         const ItemInstance* held = nullptr;
         if (character->combat.selectedWeapon != 0) {

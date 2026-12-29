@@ -693,6 +693,48 @@
           </StackPanel>
         </Border>
 
+        <!-- Phase 18C: PvP Match (friend-safe guest endpoints; acts only on your own in-world character) -->
+        <Border x:Name="PvpPanel" Style="{StaticResource CardBorderStyle}">
+          <StackPanel>
+            <TextBlock Text="PVP MATCH" Style="{StaticResource SectionLabel}" Margin="0,0,0,4"/>
+            <TextBlock Text="Queue your in-world character for a match. Sign in above and log into the game world first." Foreground="#8D98A8" FontSize="12" Margin="0,0,0,10" TextWrapping="Wrap"/>
+            <UniformGrid Columns="4" Margin="0,0,0,10">
+              <RadioButton x:Name="PvpArenaRadio" Style="{StaticResource Segment}" GroupName="PvpMode" Content="Arena 3v3" IsChecked="True"/>
+              <RadioButton x:Name="PvpOprRadio" Style="{StaticResource Segment}" GroupName="PvpMode" Content="Outpost Rush"/>
+              <RadioButton x:Name="PvpWarRadio" Style="{StaticResource Segment}" GroupName="PvpMode" Content="War"/>
+              <RadioButton x:Name="PvpCtfRadio" Style="{StaticResource Segment}" GroupName="PvpMode" Content="Capture the Flag" Margin="0"/>
+            </UniformGrid>
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+              <Button x:Name="PvpJoinButton" Style="{StaticResource GoldOutlineButton}" Content="Join match" Height="34" MinWidth="120" Margin="0,0,8,0" Click="PvpJoinButton_Click" IsEnabled="False"/>
+              <Button x:Name="PvpLeaveButton" Style="{StaticResource GhostButton}" Content="Leave" Height="34" MinWidth="90" Click="PvpLeaveButton_Click" IsEnabled="False"/>
+            </StackPanel>
+            <TextBlock x:Name="PvpStatusText" Text="Sign in with your guest account to use PvP matches." Foreground="#D6DCE5" FontSize="12.5" TextWrapping="Wrap"/>
+          </StackPanel>
+        </Border>
+
+
+        <!-- Phase 19B: bug report hotkey -->
+        <Border x:Name="BugReportPanel" Style="{StaticResource CardBorderStyle}">
+          <StackPanel>
+            <TextBlock Text="BUG REPORT" Style="{StaticResource SectionLabel}" Margin="0,0,0,4"/>
+            <TextBlock Text="While the game is running, press the bug report key to take a screenshot and describe the problem. The key is only active while NewWorld.exe is running." Foreground="#8D98A8" FontSize="12" Margin="0,0,0,10" TextWrapping="Wrap"/>
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+              <TextBlock Text="Bug report key" Foreground="#8D98A8" FontSize="12" VerticalAlignment="Center" Margin="0,0,10,0"/>
+              <ComboBox x:Name="BugReportKeyCombo" Width="140" Height="32" SelectionChanged="BugReportKeyCombo_Changed">
+                <ComboBoxItem Content="F12"/>
+                <ComboBoxItem Content="F10"/>
+                <ComboBoxItem Content="F9"/>
+                <ComboBoxItem Content="F8"/>
+                <ComboBoxItem Content="F7"/>
+                <ComboBoxItem Content="F6"/>
+                <ComboBoxItem Content="ScrollLock"/>
+                <ComboBoxItem Content="Pause"/>
+              </ComboBox>
+            </StackPanel>
+            <TextBlock x:Name="BugReportStatusText" Text="Bug report hotkey not started." Foreground="#D6DCE5" FontSize="12.5" TextWrapping="Wrap"/>
+          </StackPanel>
+        </Border>
+
         <!-- 4. Server Connection & Player Name Card -->
         <Border Style="{StaticResource CardBorderStyle}">
           <StackPanel>

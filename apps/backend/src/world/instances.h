@@ -623,6 +623,7 @@ private:
     void tick_pvp_match(Instance& instance, WorldClock::time_point now);
     void start_next_arena_round(Instance& instance);
     void finish_pvp_match(Instance& instance, std::uint8_t winnerTeam, const char* reason);
+    void grant_pvp_match_crates(Instance& instance, std::uint8_t winnerTeam);
     void on_pvp_member_departed(Instance& instance, const std::string& characterId, std::uint8_t departedTeam);
     void restore_pvp_member_state(Entity& character, const InstanceMember& member);
 

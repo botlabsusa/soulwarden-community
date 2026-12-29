@@ -955,6 +955,10 @@ void QuestSupport::build() {
         index.killCategories.insert("player");
         index.killCategories.insert("pvpplayer");
         index.killCategories.insert("enemyplayer");
+        // Phase 18D: CE stand-in for Challenging Pharaoh task 38 (1625_0701_d_03_01_Kill_1_Imhotep): the kill target Imhotep is an
+        // encounter entry that the backend does not spawn. While the task is Active, a Herihor copy for the character stands in
+        // Imhotep's chamber, and its kill counts as "imhotep" for its owner (world/ce_stand_in.cpp, Rewards::killed).
+        index.killCategories.insert("imhotep");
         // Phase 17C: instanced PvP matches emit the same player kill categories inside their active game mode space.
         for (const std::string_view pvpMode : {"arena3v3", "outpostrush", "outpostrush_noperks", "war", "capturetheflag"}) {
             if (index.modes.count(std::string(pvpMode)) != 0) {

@@ -1970,10 +1970,14 @@ Instance* Instances::launch_pvp_match(PvpModeKind kind, const std::string& modeN
     if (kind == PvpModeKind::war) {
         mapId = "War";
         level = SpaceLevel{kMainLevel, kMainTerrain};
-        // Windsward Fort exterior (Attackers) vs Fort interior (Defenders) on newworld_vitaeeterna.
-        spawns[0] = state::WorldPosition{9610.0F, 3690.0F, 68.0F};
-        spawns[1] = state::WorldPosition{9720.0F, 3690.0F, 68.0F};
-        headings = {0.0F, 180.0F};
+        // Phase 18E: Brightwood Fortress, Brightwood territory (2), on newworld_vitaeeterna. The fort is poi-data.json POI 40352
+        // Brightwood_Settlement_01 (center 9573.999, 6356.0; source objects/worldprisms/pois/r_+04_+03/poi_40352_brightwood_settlement.vshapec),
+        // which holds the fortress slice slices/structures/settlements/v2_settlements/fortress_brightwood_complete.dynamicslice
+        // (interaction-data.json objects[31834]). Attackers stand 50 m southwest and Defenders 50 m northeast of the fort center, and
+        // face each other. Heights are the terrain of heights/r_+04_+03.swh; the z of that POI (227.19) is below the ground.
+        spawns[0] = state::WorldPosition{9538.644F, 6320.645F, 251.993F};
+        spawns[1] = state::WorldPosition{9609.354F, 6391.355F, 253.857F};
+        headings = {315.0F, 135.0F};
         capacity = 100;
     } else {
         const gamedata::GameMap* map = find_pvp_map(kind, options.mapId);
@@ -2073,9 +2077,11 @@ Instance* Instances::launch_pvp_match(PvpModeKind kind, const std::string& modeN
     } else if (kind == PvpModeKind::war) {
         defaultTarget = 3;
         defaultDuration = 1800;
-        pm.objectives.push_back(PvpCapturePoint{"Point A", lerp_pos(spawns[0], spawns[1], 0.30F), 20.0F, 2, 0, 100.0F});
-        pm.objectives.push_back(PvpCapturePoint{"Point B", lerp_pos(spawns[0], spawns[1], 0.60F), 20.0F, 2, 0, 100.0F});
-        pm.objectives.push_back(PvpCapturePoint{"Fort Keep", lerp_pos(spawns[0], spawns[1], 0.85F), 20.0F, 2, 0, 100.0F});
+        // Phase 18E: the War capture points across Brightwood Fortress, between its team spawns, at the terrain heights of
+        // heights/r_+04_+03.swh.
+        pm.objectives.push_back(PvpCapturePoint{"Point A", state::WorldPosition{9559.857F, 6341.858F, 252.066F}, 20.0F, 2, 0, 100.0F});
+        pm.objectives.push_back(PvpCapturePoint{"Point B", state::WorldPosition{9581.070F, 6363.071F, 252.586F}, 20.0F, 2, 0, 100.0F});
+        pm.objectives.push_back(PvpCapturePoint{"Fort Keep", state::WorldPosition{9598.747F, 6380.748F, 253.934F}, 20.0F, 2, 0, 100.0F});
     } else if (kind == PvpModeKind::captureTheFlag) {
         defaultTarget = 3;
         defaultDuration = 900;
@@ -2175,8 +2181,79 @@ void Instances::finish_pvp_match(Instance& instance, std::uint8_t winnerTeam, co
                instance.mode.c_str(), static_cast<unsigned long long>(instance.id), reason, winnerTeam,
                instance.pvpMatch.scores[0], instance.pvpMatch.scores[1],
                instance.pvpMatch.kills[0], instance.pvpMatch.kills[1]);
+    grant_pvp_match_crates(instance, winnerTeam);
     for (const std::string& cid : memberIds) {
         (void)leave(cid, InstanceLeave::command);
+    }
+}
+
+// Phase 18B: reward crates at the end of an Outpost Rush or Arena3v3 match, rolled from the loot data and given through
+// Inventory::grant (the partial grant of a kill: what fits goes into the bag, the rest is reported as lost).
+// Outpost Rush uses one fixed tier, T1, for a win (event outpostrush_t1 -> OutpostRushRewardT1) and outpostrush_loss_t1 ->
+// OutpostRushRewardLossT1 for a loss. The real OPR tiers (T2-T4) depend on score or contribution: future work.
+// The event roots of the loot data are not loaded by the backend, so the table of each event is named here as the data maps it.
+// Arena3v3: a winner gets arena3v3_win_3_round -> Arena3v3Reward_Win (a DailyArenaCache item); a loser gets nothing extra.
+// A match with no winner (winnerTeam 0) gives no crate. War and Capture the Flag are unchanged.
+void Instances::grant_pvp_match_crates(Instance& instance, std::uint8_t winnerTeam) {
+    if (winnerTeam != 1 && winnerTeam != 2) {
+        return;
+    }
+    const bool opr = instance.pvpMatch.kind == PvpModeKind::outpostRush;
+    const bool arena = instance.pvpMatch.kind == PvpModeKind::arena3v3;
+    if (!opr && !arena) {
+        return;
+    }
+    const gamedata::LootTables* lootTables = m_world.options().lootTables;
+    if (lootTables == nullptr || !lootTables->loaded() || !m_world.rewards().has_data()) {
+        return;
+    }
+    // The ids and teams are copied first: a grant can run quest or inventory hooks that change the members of the instance.
+    std::vector<std::pair<std::string, std::uint8_t>> members;
+    members.reserve(instance.members.size());
+    for (const auto& [cid, member] : instance.members) {
+        members.emplace_back(cid, member.pvpTeam);
+    }
+    for (const auto& [cid, pvpTeam] : members) {
+        Entity* e = m_world.find_character(cid);
+        if (e == nullptr) {
+            continue;
+        }
+        const bool won = pvpTeam == winnerTeam;
+        const char* table = nullptr;
+        if (opr) {
+            table = won ? "OutpostRushRewardT1" : "OutpostRushRewardLossT1";
+        } else if (won) {
+            table = "Arena3v3Reward_Win";
+        }
+        if (table == nullptr) {
+            continue;
+        }
+        const auto root = lootTables->table_index(table);
+        if (!root) {
+            log::write("world: PvP reward table %s is not in the loot data: no crate for %s", table, cid.c_str());
+            continue;
+        }
+        LootContext context;
+        context.characterLevel = std::max<std::uint32_t>(1, e->progression.level);
+        context.creatureLevel = context.characterLevel;
+        if (arena) {
+            // The DailyArenaCacheGrant bucket gives a DailyArenaCache item only to a roll with the tag ArenaLimit (the daily arena
+            // limit of the live game, which this backend does not track): the winner's roll carries it.
+            context.tags.push_back("ArenaLimit");
+        }
+        const std::vector<GrantItem> items = m_world.rewards().grant_items(m_world.rewards().roll_root(*root, context), context.characterLevel);
+        if (items.empty()) {
+            continue;
+        }
+        std::vector<GrantItem> lost;
+        const ItemResult given = m_world.inventory().grant(cid, items, 0, &lost, false);
+        std::string names;
+        for (const GrantItem& item : items) {
+            names += (names.empty() ? "" : ", ") + item.itemId + " x" + std::to_string(item.quantity);
+        }
+        log::write("world: PvP %s match reward of %s (%s, %s): %s%s%s", instance.mode.c_str(), cid.c_str(), won ? "win" : "loss", table,
+                   names.c_str(), given.ok() ? "" : " (not given)", lost.empty() ? "" : " (some items lost: the bag is full)");
+        m_world.quests().items_touched(*e);
     }
 }
 

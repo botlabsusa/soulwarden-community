@@ -440,6 +440,20 @@ std::vector<KillReward> Rewards::killed(Entity& creature) {
     const LoadTimer timer(m_load);
     ++m_counts.kills;
     const Creature& body = creature.creature;
+    // Phase 18D: a Herihor CE stand-in copy (Challenging Pharaoh task 38, world/ce_stand_in.cpp). Its kill counts as "imhotep" for its
+    // owner only, and only when the owner did damage to it. Other damagers get nothing from it, and it gives no loot and no quest drops.
+    if (!body.ceStandInOwner.empty()) {
+        const std::string& owner = body.ceStandInOwner;
+        const bool ownerDamaged = std::any_of(body.credit.begin(), body.credit.end(), [&](const CreditEntry& entry) {
+            return entry.characterId == owner && entry.damage > 0.0F;
+        });
+        Entity* character = ownerDamaged ? m_world.find_character(owner) : nullptr;
+        if (character != nullptr && character->kind == EntityKind::player) {
+            m_world.quests().killed(creature, {character}, {"imhotep"}, {},
+                                    (static_cast<std::uint64_t>(id_number(creature.id)) << 20) ^ m_world.revision());
+        }
+        return rewards;
+    }
     const gamedata::LootVitals* vitals = m_tables->vitals_of(body.kind->vitals);
     const gamedata::CreditData& credit = m_tables->data().credit;
     const WorldClock::time_point now = m_world.clock().now();

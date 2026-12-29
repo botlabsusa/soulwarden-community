@@ -78,4 +78,16 @@ void register_admin_routes(Router& router, const Services& services, const Admin
 /// Public guest auth (/v1/auth/...) and whitelisted Soulwarden client manifest/patcher (/v1/client/...).
 void register_guest_routes(Router& router, const Services& services);
 
+/// Phase 18C: friend-safe guest PvP endpoints (guest_pvp_routes.cpp): /v1/pvp/join, /v1/pvp/leave, /v1/pvp/status.
+void register_guest_pvp_routes(Router& router, const Services& services);
+
+/// Phase 19A: bug reports (bug_report_routes.cpp): POST /v1/bugreports (guest session).
+void register_bug_report_guest_routes(Router& router, const Services& services);
+
+/// Phase 19A: admin bug report routes (bug_report_routes.cpp): /admin/v1/bugreports...
+void register_bug_report_admin_routes(Router& router, const Services& services, const AdminAccess& access);
+
+/// Phase 19A: clears the bug report rate limiter (tests only).
+void reset_bug_report_rate_limiter_for_tests();
+
 } // namespace soulwarden::backend::server::http

@@ -25,6 +25,7 @@ public partial class MainWindow : Window
         _poll.Tick += async (_, _) => await ProbeAsync();
         _saveDebounce.Tick += (_, _) => { _saveDebounce.Stop(); SaveSettings(); };
         InitTuning();
+        InitBugReport();
     }
 
     private void MainWindow_Loaded(object sender, RoutedEventArgs e)

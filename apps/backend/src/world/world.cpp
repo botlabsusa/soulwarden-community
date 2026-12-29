@@ -219,6 +219,8 @@ void World::tick() {
         m_instances.tick();
         // Phase 17A: pending open-world PvP flag transitions.
         m_factions.tick();
+        // Phase 18D: the Herihor CE stand-in copies of Challenging Pharaoh task 38.
+        tick_ce_stand_ins();
     } catch (const std::exception& error) {
         log::write("world: the creature system stopped with an exception: %s", error.what());
     }

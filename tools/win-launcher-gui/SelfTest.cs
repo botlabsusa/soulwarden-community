@@ -186,6 +186,8 @@ public static class SelfTest
             {
                 Check(false, "p11 window controls: " + ex.GetType().Name + " " + ex.Message);
             }
+            try { AdminBugReportClient.SelfTests(Check, dir); }
+            catch (Exception ex) { Check(false, "p19d self-test: " + ex.GetType().Name + " " + ex.Message); }
         _log.AppendLine(_fail == 0 ? "ALL PASSED" : $"{_fail} FAILED");
         File.WriteAllText(report, _log.ToString());
         return _fail == 0 ? 0 : 1;

@@ -19,10 +19,17 @@
     <DebugType>embedded</DebugType>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <Version>1.0.0</Version>
+    <DefineConstants>$(DefineConstants);SOULWARDEN_ADMIN</DefineConstants>
     <Product>Soulwarden Launcher</Product>
     <Company>Soulwarden (personal)</Company>
     <Description>Solo-offline New World launcher for Soulwarden build 22469132</Description>
     <Copyright>Personal use</Copyright>
     <InvariantGlobalization>false</InvariantGlobalization>
   </PropertyGroup>
+  <ItemGroup>
+    <!-- Phase 19D: the same capture, JPEG encoding and hotkey code as the guest launcher. -->
+    <Compile Include="..\win-guest-launcher\BugReportCore.cs" Link="Shared\BugReportCore.cs" />
+    <Compile Include="..\win-guest-launcher\BugReportHotkey.cs" Link="Shared\BugReportHotkey.cs" />
+    <Using Include="SoulwardenGuestLauncher" />
+  </ItemGroup>
 </Project>

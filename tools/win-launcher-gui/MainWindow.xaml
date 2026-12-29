@@ -799,6 +799,7 @@
                 <RadioButton x:Name="TabBackups" Style="{StaticResource Pill}" GroupName="adminTab" Content="Backups &amp; Snapshots" Checked="AdminTab_Checked"/>
                 <RadioButton x:Name="TabWorld" Style="{StaticResource Pill}" GroupName="adminTab" Content="World &amp; Systems" Checked="AdminTab_Checked"/>
                 <RadioButton x:Name="TabGuests" Style="{StaticResource Pill}" GroupName="adminTab" Content="Guest Accounts" Checked="AdminTab_Checked"/>
+                <RadioButton x:Name="TabBugReports" Style="{StaticResource Pill}" GroupName="adminTab" Content="Bug Reports" Checked="AdminTab_Checked"/>
                 <RadioButton x:Name="TabEndgame" Style="{StaticResource Pill}" GroupName="adminTab" Content="Phase 5 &amp; 6" Checked="AdminTab_Checked" Margin="0"
                              ToolTip="Mounts &amp; Riding · Salvage &amp; Repair · Shrine &amp; Travel Network · Mutated Expeditions · Phase 9 Endgame Gear &amp; Respec · Phases 11–13 Lore, Quest Support &amp; World Clock"/>
               </WrapPanel>
@@ -2074,6 +2075,95 @@
                   </Border>
                 </StackPanel>
               </Border>
+              <!-- Phase 18C: PvP matches for the selected character (admin commands join_pvp_mode, leave_pvp_mode, pvp_mode_status) -->
+              <Border Background="#11171F" BorderBrush="#2E3A4A" BorderThickness="1" CornerRadius="8" Padding="14,12" Margin="0,0,0,10">
+                <StackPanel>
+                  <DockPanel Margin="0,0,0,8">
+                    <Border DockPanel.Dock="Right" CornerRadius="9" Background="#232B38" Padding="8,2" VerticalAlignment="Center">
+                      <TextBlock Text="/admin/v1/commands" Foreground="#8D98A8" FontSize="10" FontFamily="Consolas"/>
+                    </Border>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                      <TextBlock Text="PHASE 18 · PVP MATCHES" Foreground="#D4A44C" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                      <TextBlock Text="Arena 3v3 · Outpost Rush · War · Capture the Flag" Foreground="#5F6B7A" FontSize="12" Margin="12,0,0,0" VerticalAlignment="Center"/>
+                    </StackPanel>
+                  </DockPanel>
+                  <WrapPanel>
+                    <TextBlock Text="MODE" Foreground="#8D98A8" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,10,6"/>
+                    <ComboBox x:Name="PvpModeCombo" Style="{StaticResource DarkCombo}" Width="190" Margin="0,0,12,6" SelectedIndex="0"
+                              ToolTip="PvP mode to join with the character selected above.">
+                      <ComboBoxItem Content="Arena 3v3"/>
+                      <ComboBoxItem Content="Outpost Rush"/>
+                      <ComboBoxItem Content="War"/>
+                      <ComboBoxItem Content="Capture the Flag"/>
+                    </ComboBox>
+                    <CheckBox x:Name="PvpSoloCheck" VerticalAlignment="Center" Margin="0,0,12,6"
+                              ToolTip="Sends minPlayers=1 so a match can start with just this character.">
+                      <TextBlock Text="Solo practice" FontSize="13"/>
+                    </CheckBox>
+                    <Button x:Name="PvpAdminJoinButton" Style="{StaticResource GhostButton}" Content="Join" FontSize="12" Height="32" MinWidth="80" Margin="0,0,6,6" Click="PvpAdminJoin_Click"/>
+                    <Button x:Name="PvpAdminLeaveButton" Style="{StaticResource GhostButton}" Content="Leave" FontSize="12" Height="32" MinWidth="80" Margin="0,0,6,6" Click="PvpAdminLeave_Click"/>
+                    <Button x:Name="PvpAdminStatusButton" Style="{StaticResource GhostButton}" Content="Status" FontSize="12" Height="32" MinWidth="80" Margin="0,0,6,6" Click="PvpAdminStatus_Click"/>
+                  </WrapPanel>
+                  <DockPanel Margin="0,4,0,0">
+                    <Ellipse x:Name="PvpAdminDot" Width="8" Height="8" Fill="#5F6B7A" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="PvpAdminStatus" Text="Pick a mode, then Join, Leave or Status for the selected character." Foreground="#8D98A8" FontSize="12" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                  </DockPanel>
+                </StackPanel>
+              </Border>
+
+            <StackPanel x:Name="BugReportsPanel" Visibility="Collapsed">
+              <WrapPanel Margin="0,0,0,12">
+                <Button x:Name="ReportBugButton" Style="{StaticResource GhostButton}" Content="Report a bug" Height="34" Padding="16,0" Margin="0,0,16,0" FontSize="13" FontWeight="SemiBold" Click="ReportBugButton_Click"/>
+                <TextBlock Text="Bug report key" Foreground="#8D98A8" FontSize="12" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                <ComboBox x:Name="BugReportKeyCombo" Style="{StaticResource DarkCombo}" Width="130" Height="32" Margin="0,0,16,0" SelectionChanged="BugReportKeyCombo_Changed">
+                  <ComboBoxItem Content="F12"/>
+                  <ComboBoxItem Content="F10"/>
+                  <ComboBoxItem Content="F9"/>
+                  <ComboBoxItem Content="F8"/>
+                  <ComboBoxItem Content="F7"/>
+                  <ComboBoxItem Content="F6"/>
+                  <ComboBoxItem Content="ScrollLock"/>
+                  <ComboBoxItem Content="Pause"/>
+                </ComboBox>
+                <TextBlock x:Name="BugReportStatusText" Text="Bug report hotkey not started." Foreground="#D6DCE5" FontSize="12" VerticalAlignment="Center" TextWrapping="Wrap"/>
+              </WrapPanel>
+              <DockPanel Margin="0,0,0,10">
+                <Button x:Name="BugReportsRefreshButton" DockPanel.Dock="Right" Style="{StaticResource GhostButton}" Content="Refresh" FontSize="12" Height="32" Click="BugReportsRefresh_Click"/>
+                <TextBlock Text="SHOW" Foreground="#8D98A8" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                <ComboBox x:Name="BugStatusFilter" Style="{StaticResource DarkCombo}" Width="150" HorizontalAlignment="Left" SelectedIndex="0" SelectionChanged="BugStatusFilter_Changed">
+                  <ComboBoxItem Content="Open"/>
+                  <ComboBoxItem Content="Resolved"/>
+                  <ComboBoxItem Content="All"/>
+                </ComboBox>
+              </DockPanel>
+              <Grid>
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="12"/>
+                  <ColumnDefinition Width="1.4*"/>
+                </Grid.ColumnDefinitions>
+                <ListBox x:Name="BugReportsList" Grid.Column="0" Style="{StaticResource GuestListBox}" MaxHeight="520" MinHeight="260" SelectionChanged="BugReportsList_Changed"/>
+                <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto" MaxHeight="560">
+                  <StackPanel>
+                    <TextBox x:Name="BugDetailText" Text="Select a report to see its details." IsReadOnly="True" TextWrapping="Wrap" Background="#11171F" Foreground="#E6E1D6" BorderBrush="#2E3A4A" BorderThickness="1" Padding="8" MinHeight="140" VerticalScrollBarVisibility="Auto" MaxHeight="300"/>
+                    <Border Background="#0B1016" BorderBrush="#2E3A4A" BorderThickness="1" CornerRadius="6" Margin="0,8,0,8" Padding="4">
+                      <Image x:Name="BugShotImage" MaxHeight="300" Stretch="Uniform" Cursor="Hand" MouseLeftButtonUp="BugShotImage_Click" ToolTip="Click to view full size (Esc closes)"/>
+                    </Border>
+                    <TextBlock Text="Resolution note (optional)" Foreground="#8D98A8" FontSize="11.5" Margin="2,0,0,3"/>
+                    <TextBox x:Name="BugNoteBox" Height="32" MaxLength="1000"/>
+                    <WrapPanel Margin="0,8,0,0">
+                      <Button x:Name="BugResolveButton" Style="{StaticResource GhostButton}" Content="Mark resolved" FontSize="12" Height="32" Margin="0,0,6,6" Click="BugResolve_Click" IsEnabled="False"/>
+                      <Button x:Name="BugReopenButton" Style="{StaticResource GhostButton}" Content="Reopen" FontSize="12" Height="32" Margin="0,0,6,6" Click="BugReopen_Click" IsEnabled="False"/>
+                      <Button x:Name="BugDeleteButton" Style="{StaticResource GhostButton}" Content="Delete" FontSize="12" Height="32" Margin="0,0,6,6" Click="BugDelete_Click" IsEnabled="False"/>
+                    </WrapPanel>
+                  </StackPanel>
+                </ScrollViewer>
+              </Grid>
+              <DockPanel Margin="0,8,0,0">
+                <Ellipse x:Name="BugReportsDot" Width="8" Height="8" Fill="#5F6B7A" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                <TextBlock x:Name="BugReportsStatus" Text="Not loaded yet." Foreground="#8D98A8" FontSize="12" TextWrapping="Wrap" VerticalAlignment="Center"/>
+              </DockPanel>
+            </StackPanel>
             </StackPanel>
           </StackPanel>
         </Expander>

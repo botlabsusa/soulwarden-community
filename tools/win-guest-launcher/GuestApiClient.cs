@@ -43,7 +43,7 @@ public sealed record ManifestFetchResult(bool Ok, int StatusCode, ClientManifest
 public sealed record DownloadResult(bool Ok, string Detail, string? VerifiedSha256);
 
 /// <summary>Public-only HTTP/HTTPS client for guest sign-in, server manifest, and whitelisted Soulwarden file updates.</summary>
-public static class GuestApiClient
+public static partial class GuestApiClient
 {
     private static readonly HttpClient ApiHttp = CreateClient(TimeSpan.FromSeconds(8));
     private static readonly HttpClient DownloadHttp = CreateClient(TimeSpan.FromMinutes(3));

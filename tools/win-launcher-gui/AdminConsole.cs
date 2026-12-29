@@ -134,6 +134,8 @@ public partial class MainWindow
         RestedXpCheck.IsEnabled = enabled;
         SetPhase56Enabled(enabled);
         SetEndgameEnabled(enabled);
+        foreach (var c in BugReportControls()) c.IsEnabled = enabled;
+        if (!enabled) BugReportsLine("AdminToken not configured (Guest mode)", LogLevel.Warn);
         TuningReloadButton.IsEnabled = enabled;
         TuningApplyButton.IsEnabled = enabled;
         BackupLabelBox.IsEnabled = enabled;
@@ -163,15 +165,18 @@ public partial class MainWindow
         bool world = TabWorld.IsChecked == true;
         bool guests = TabGuests.IsChecked == true;
         bool endgame = TabEndgame.IsChecked == true;
+        bool bugs = TabBugReports.IsChecked == true;
         TuningPanel.Visibility = tuning ? Visibility.Visible : Visibility.Collapsed;
         BackupsPanel.Visibility = backups ? Visibility.Visible : Visibility.Collapsed;
         WorldPanel.Visibility = world ? Visibility.Visible : Visibility.Collapsed;
         GuestsPanel.Visibility = guests ? Visibility.Visible : Visibility.Collapsed;
         EndgamePanel.Visibility = endgame ? Visibility.Visible : Visibility.Collapsed;
+        BugReportsPanel.Visibility = bugs ? Visibility.Visible : Visibility.Collapsed;
         if (backups) _ = LoadBackupsAsync();
         if (world) _ = LoadWorldAsync();
         if (guests) _ = LoadGuestsAsync();
         if (endgame) _ = LoadEndgameAsync();
+        if (bugs) _ = LoadBugReportsAsync();
     }
 
     private void TuningExpander_RefreshAdmin()

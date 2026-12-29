@@ -1,3 +1,5 @@
+#include <cmath>
+#include <algorithm>
 // Phase 14A tests: side/story quest support.
 //
 //   P14A1  Multi-tag POI: the runtime place check (PoiData::inside) passes in a shaped tag of the three CrowsNest tags of
@@ -1803,7 +1805,8 @@ void phase15_support_manifest(const Options&) {
             }
         }
     }
-    check(msqSup == 325 && msqTot == 358, "P15D: MainStoryQuest exact 325 / 358 (Phase 16 Quest_18030)");
+    // Phase 18D Herihor stand-in: +1 (challengingpharaoh chain)
+    check(msqSup == 326 && msqTot == 358, "P15D: MainStoryQuest exact 326 / 358 (Phase 16 Quest_18030)");
     check(mountUnlockSup == 14 && mountUnlockTot == 14, "P15D: MountUnlock exact 14 / 14");
     check(pvpSup >= 125, "P15D: Phase 17A open-world PvP Faction Missions supported (>= 125)");
     check(devSup == 0, "P15D: developer supported count stays 0");
@@ -1953,7 +1956,8 @@ void phase15_faction_r5_stand_ins(const Options&) {
     check(covSup == 16, "P15R5: FactionStory_Covenant 16 / 19");
     check(marSup == 15, "P15R5: FactionStory_Marauders 15 / 18");
     check(synSup == 15, "P15R5: FactionStory_Syndicate 15 / 18");
-    check(msqSup == 325 && msqTot == 358, "P15R5: MainStoryQuest exact 325 / 358 (Phase 16 Quest_18030)");
+    // Phase 18D Herihor stand-in: +1 (challengingpharaoh chain)
+    check(msqSup == 326 && msqTot == 358, "P15R5: MainStoryQuest exact 326 / 358 (Phase 16 Quest_18030)");
     const json* kim = row_of(manifest, "09A_M6_FindKim");
     check(kim != nullptr && !kim->value("supported", false), "P15R5: MSQ 09A_M6_FindKim stays blocked");
     check(mountUnlockSup == 14 && mountUnlockTot == 14, "P15R5: MountUnlock exact 14 / 14");
@@ -2262,7 +2266,8 @@ void phase16_full_catalog_zero_stranded(const Options&) {
         }
     }
     check(unbridgedStranded == 0, "P16C: 0 supported quests stranded behind unbridged blocked-only prerequisites");
-    check(msqSup == 325 && msqTot == 358, "P16C: MainStoryQuest exact 325 / 358");
+    // Phase 18D Herihor stand-in: +1 (challengingpharaoh chain)
+    check(msqSup == 326 && msqTot == 358, "P16C: MainStoryQuest exact 326 / 358");
     check(mountUnlockSup == 14 && mountUnlockTot == 14, "P16C: MountUnlock exact 14 / 14");
     check(pvpSup >= 125, "P16C: Phase 17A open-world PvP Faction Missions supported (>= 125)");
     check(devSup == 0, "P16C: developer supported count stays 0");
@@ -2531,7 +2536,8 @@ void phase17a_full_catalog_invariants(const Options&) {
     check(totalSup >= 1874, "P17A4: total supported quests >= 1,874 (got " + std::to_string(totalSup) + ")");
     check(pvpSup >= 125, "P17A4: open-world PvP Faction Missions supported >= 125 (got " + std::to_string(pvpSup) + ")");
     check(controlPointSup >= 3, "P17A4: Fort Control Point (taskcontrolpoint) PvP missions unlocked in Phase 17B");
-    check(msqSup == 325 && msqTot == 358, "P17A4: MainStoryQuest untouched (325 / 358)");
+    // Phase 18D Herihor stand-in: +1 (challengingpharaoh chain)
+    check(msqSup == 326 && msqTot == 358, "P17A4: MainStoryQuest untouched (326 / 358)");
     check(mountSup == 14 && mountTot == 14, "P17A4: MountUnlock untouched (14 / 14)");
     check(devSup == 0, "P17A4: developer supported count stays 0");
     const json* ftue = row_of(manifest, "01_SoleSurvivor2");
@@ -2849,7 +2855,8 @@ void phase17b_full_catalog_invariants(const Options&) {
         }
         return n;
     }();
-    check(msqSup == 325, "P17B4: MainStoryQuest untouched (325)");
+    // Phase 18D Herihor stand-in: +1 (challengingpharaoh chain)
+    check(msqSup == 326, "P17B4: MainStoryQuest untouched (326)");
     const json* ftue = row_of(manifest, "01_SoleSurvivor2");
     const json* cap = task_of(ftue, "01_SoleSurvivor2_KillCaptain");
     check(cap != nullptr && !cap->value("supported", false), "P17B4: Damned_Commander_FTUE stays blocked");
@@ -3040,6 +3047,60 @@ void phase17c_war_solo_practice_and_clean_leave(const Options&) {
     check(!a->gameModeMembership.has_value(), "P17C3: GameModeMembership cleared after leave");
 }
 
+void phase18e_war_spawns_at_brightwood_fortress(const Options&) {
+    if (!have_files({"poi-data.json"})) {
+        note("P18E1: no game data: the case checks nothing");
+        return;
+    }
+    P17CPvpFixture fx("soulwarden-p18e1.sqlite");
+    world::Entity* a = fx.spawn_player("p18e-war-a", 501, 1, {9300.0F, 3300.0F, 50.0F});
+    world::Entity* b = fx.spawn_player("p18e-war-b", 502, 2, {9305.0F, 3300.0F, 50.0F});
+    if (a == nullptr || b == nullptr) {
+        return;
+    }
+    world::PvpMatchOptions opts;
+    opts.minPlayers = 2;
+    (void)fx.world().instances().queue_pvp_mode(a->characterId, "War", opts);
+    const world::PvpQueueResult launch = fx.world().instances().queue_pvp_mode(b->characterId, "War", opts);
+    check(launch.ok() && launch.launched, "P18E1: War launches with two players");
+    const world::Instance* war = fx.world().instances().instance_of(a->characterId);
+    const gamedata::Poi* fort = nullptr;
+    for (const gamedata::Poi& poi : fx.live.pois.pois()) {
+        if (poi.id == 40352) {
+            fort = &poi;
+        }
+    }
+    check(fort != nullptr && fort->territory == 2
+              && std::find(fort->tags.begin(), fort->tags.end(), "brightwood_settlement_01") != fort->tags.end(),
+          "P18E1: live POI 40352 is the Brightwood settlement that holds Brightwood Fortress");
+    check(war != nullptr, "P18E1: the War instance exists");
+    if (war == nullptr || fort == nullptr) {
+        return;
+    }
+    const auto& sp = war->pvpMatch.teamSpawns;
+    for (std::size_t i = 0; i < sp.size(); ++i) {
+        const float distance = std::hypot(sp[i].x - fort->center[0], sp[i].y - fort->center[1]);
+        check(fort->contains(sp[i].x, sp[i].y), "P18E1: War team " + std::to_string(i + 1) + " spawns inside the Brightwood Fortress POI");
+        check(distance >= 40.0F && distance <= 60.0F,
+              "P18E1: War team " + std::to_string(i + 1) + " spawns 40 to 60 m from the fort center (got " + std::to_string(distance) + ")");
+        check(std::fabs(sp[i].z - 252.0F) < 5.0F, "P18E1: War team " + std::to_string(i + 1) + " spawns at the ground height of the fort");
+    }
+    const float dot = (sp[0].x - fort->center[0]) * (sp[1].x - fort->center[0])
+                      + (sp[0].y - fort->center[1]) * (sp[1].y - fort->center[1]);
+    check(dot < 0.0F, "P18E1: the two War teams spawn on opposite sides of the fort");
+    const auto at = [](const world::Entity* e, const state::WorldPosition& p) {
+        return std::hypot(e->position.x - p.x, e->position.y - p.y) < 0.1F && std::fabs(e->position.z - p.z) < 0.1F;
+    };
+    a = fx.world().find_character("p18e-war-a");
+    b = fx.world().find_character("p18e-war-b");
+    check(a != nullptr && b != nullptr && at(a, sp[0]) && at(b, sp[1]), "P18E1: both players are at their War team spawns");
+    check(war->pvpMatch.objectives.size() == 3, "P18E1: War has 3 capture points");
+    for (const world::PvpCapturePoint& point : war->pvpMatch.objectives) {
+        check(fort->contains(point.position.x, point.position.y) && std::fabs(point.position.z - 252.0F) < 5.0F,
+              "P18E1: War capture point " + point.name + " is inside the Brightwood Fortress POI at ground height");
+    }
+}
+
 void phase17c_solo_immunity_and_status(const Options&) {
     P17CPvpFixture fx("soulwarden-p17c.sqlite");
     world::Entity* solo = fx.spawn_player("p17c-solo", 401, 1, {9400.0F, 3400.0F, 50.0F});
@@ -3120,7 +3181,8 @@ void phase17c_full_catalog_invariants(const Options&) {
         }
     }
     check(devSup == 0, "P17C5: developer supported count stays 0");
-    check(msqSup == 325, "P17C5: MainStoryQuest untouched (325)");
+    // Phase 18D Herihor stand-in: +1 (challengingpharaoh chain)
+    check(msqSup == 326, "P17C5: MainStoryQuest untouched (326)");
     check(mountSup == 14, "P17C5: MountUnlock untouched (14)");
     const json* ftue = row_of(manifest, "01_SoleSurvivor2");
     const json* cap = task_of(ftue, "01_SoleSurvivor2_KillCaptain");
@@ -3224,6 +3286,7 @@ std::vector<Case> phase17c_cases() {
         {"P17C2", "Outpost Rush & CaptureTheFlag queue, launch, outpost/flag scoring, auto-respawn, completion rewards & clean return", phase17c_opr_and_ctf_lifecycle},
         {"P17C3", "War solo/practice mode (minPlayers=1), pvpMode membership & clean leave restoring return place and pre-match PvP flag", phase17c_war_solo_practice_and_clean_leave},
         {"P17C4", "Open-world unflagged solo PvE immunity before/during/after instanced PvP matches & pvp_mode_status accuracy", phase17c_solo_immunity_and_status},
+        {"P18E1", "Phase 18E: War team spawns and capture points are inside the Brightwood Fortress POI on opposite sides", phase18e_war_spawns_at_brightwood_fortress},
         {"P17C5", "Phase 17C full-catalog QuestSupport invariants: 0430_0101_Arena, 15 PvP Artifacts, Set3 CTF/Arena perks, 0 PvE lost", phase17c_full_catalog_invariants},
     };
 }

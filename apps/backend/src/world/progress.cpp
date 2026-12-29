@@ -118,9 +118,14 @@ Vitals Progress::vitals_of(const Sheet& sheet, const Vitals& old) const {
         return vitals;
     }
     const gamedata::ProgressionData& data = tables()->data();
+    // Phase 18B: a level that the loaded table does not have (for example a test table of fewer levels) keeps the vitals as they are.
+    const gamedata::LevelRow* levelRow = tables()->level(sheet.progression.level);
+    if (levelRow == nullptr) {
+        return vitals;
+    }
     // The health of the perks and the effects (stage 1.3b, world/gear.h): a part of the health of the base, the level,
     // and the constitution (a rule of this project: "of the base value" of the tooltip of the client).
-    const std::uint32_t plain = data.baseHealth + tables()->level(sheet.progression.level)->health
+    const std::uint32_t plain = data.baseHealth + levelRow->health
                                 + tables()->constitution_health(sheet.attributes.value(attribute::kConstitution));
     const auto health = static_cast<std::uint32_t>(std::lround(static_cast<float>(plain) * std::max(1.0F + sheet.healthPart, 0.0F)));
     // The amount keeps its part of the maximum: full health stays full health.

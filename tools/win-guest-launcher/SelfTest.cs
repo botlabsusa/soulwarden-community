@@ -164,6 +164,79 @@ public static class SelfTest
             uiThread.Start();
             uiThread.Join();
             Check(uiError == null, "case8m redesigned window loads without error" + (uiError == null ? "" : ": " + uiError.GetType().Name + " " + uiError.Message));
+            // 9. Phase 18C PvP Match panel and guest PvP status formatting.
+            Check(GuestApiClient.FormatPvpStatus("{\"state\":\"notInWorld\",\"queues\":{\"Arena3v3\":1,\"OutpostRush\":0,\"War\":2,\"CaptureTheFlag\":0}}")
+                  == "Not in the game world. Log into the game world to join a match.  ·  Queued players: Arena 3v3 1, Outpost Rush 0, War 2, Capture the Flag 0",
+                  "case9a notInWorld status line with queue counts");
+            Check(GuestApiClient.FormatPvpStatus("{\"state\":\"queued\",\"mode\":\"OutpostRush\",\"queuedSeconds\":12,\"queues\":{\"Arena3v3\":0}}").StartsWith("Queued for Outpost Rush (12 s).", StringComparison.Ordinal),
+                  "case9b queued status line");
+            Check(GuestApiClient.FormatPvpStatus("{\"state\":\"inMatch\",\"mode\":\"Arena3v3\",\"team\":2,\"scores\":[3,1],\"timeLeftSeconds\":125}").StartsWith("In match: Arena 3v3 · team 2 · score 3–1 · 2:05 left", StringComparison.Ordinal),
+                  "case9c in-match status line");
+            Check(new PvpGuestResult(false, 409, "", "").FriendlyMessage() == "Log into the game world first.", "case9d 409 friendly message");
+            Check(new PvpGuestResult(false, 401, "", "").FriendlyMessage().Contains("sign in again"), "case9e 401 friendly message");
+            Check(new PvpGuestResult(false, 429, "", "").FriendlyMessage().Contains("10 seconds"), "case9f 429 friendly message");
+            Exception? pvpUiError = null;
+            var pvpThread = new Thread(() =>
+            {
+                try
+                {
+                    var w = new MainWindow();
+                    foreach (string name in new[] { "PvpPanel", "PvpArenaRadio", "PvpOprRadio", "PvpWarRadio", "PvpCtfRadio", "PvpJoinButton", "PvpLeaveButton", "PvpStatusText" })
+                        Check(w.FindName(name) != null, "case9g PvP control present: " + name);
+                    Check(w.FindName("PvpJoinButton") is System.Windows.Controls.Button jb && !jb.IsEnabled, "case9h Join match disabled until guest sign-in");
+                    Check(w.FindName("PvpArenaRadio") is System.Windows.Controls.RadioButton ar && ar.IsChecked == true, "case9i Arena 3v3 preselected");
+                }
+                catch (Exception ex) { pvpUiError = ex; }
+            });
+            pvpThread.SetApartmentState(ApartmentState.STA);
+            pvpThread.Start();
+            pvpThread.Join();
+            Check(pvpUiError == null, "case9j PvP panel loads without error" + (pvpUiError == null ? "" : ": " + pvpUiError.Message));
+            // 10. Phase 19B bug reports: body building, size capping, no paths, status handling.
+            byte[] tinyJpeg = { 0xFF, 0xD8, 0xFF, 0xD9 };
+            string body = BugReportCore.BuildBody("quest", "  Door stuck  ", tinyJpeg);
+            using (var bd = System.Text.Json.JsonDocument.Parse(body))
+            {
+                var root = bd.RootElement;
+                var keys = root.EnumerateObject().Select(p => p.Name).OrderBy(n => n).ToArray();
+                Check(keys.SequenceEqual(new[] { "category", "client", "description", "screenshot" }), "case10a body has exactly category, description, screenshot, client");
+                Check(root.GetProperty("category").GetString() == "quest" && root.GetProperty("description").GetString() == "Door stuck", "case10b category and trimmed description");
+                var shot = root.GetProperty("screenshot");
+                Check(shot.GetProperty("mime").GetString() == "image/jpeg" && shot.GetProperty("data").GetString() == Convert.ToBase64String(tinyJpeg), "case10c screenshot mime and base64 data");
+                var client = root.GetProperty("client");
+                Check(client.GetProperty("launcherKind").GetString() == "windows-guest" && client.GetProperty("clientBuild").GetString() == "22469132"
+                      && client.EnumerateObject().Count() == 3, "case10d client context fields");
+            }
+            Check(BugReportCore.BuildBody("nope", "x", tinyJpeg).Contains("\"category\":\"other\""), "case10e unknown category becomes other");
+            string longDesc = new string('a', 4500);
+            using (var ld = System.Text.Json.JsonDocument.Parse(BugReportCore.BuildBody("bug", longDesc, tinyJpeg)))
+                Check(ld.RootElement.GetProperty("description").GetString()!.Length == 4000, "case10f description capped at 4000");
+            Check(!BugReportCore.LooksLikePath(body), "case10g body contains no file path");
+            Check(BugReportCore.LooksLikePath("see C:\\Games\\x") && BugReportCore.LooksLikePath("\\\\server\\share") && !BugReportCore.LooksLikePath("ratio 3:4 ok"), "case10h path detection");
+
+            // Size capping: noisy 3840x2160 image must end at most 2560 wide and under 2.5 MiB.
+            var noisy = new System.Windows.Media.Imaging.WriteableBitmap(3840, 2160, 96, 96, System.Windows.Media.PixelFormats.Bgr32, null);
+            var pixels = new byte[3840 * 2160 * 4];
+            new Random(19).NextBytes(pixels);
+            noisy.WritePixels(new System.Windows.Int32Rect(0, 0, 3840, 2160), pixels, 3840 * 4, 0);
+            var fitted = BugReportCore.FitJpeg(noisy);
+            Check(fitted.Width <= 2560 && fitted.Jpeg.Length <= BugReportCore.TargetImageBytes, $"case10i 4K noise capped: {fitted.Width}x{fitted.Height} q{fitted.Quality} {fitted.Jpeg.Length} bytes");
+            Check(fitted.Jpeg.Length > 3 && fitted.Jpeg[0] == 0xFF && fitted.Jpeg[1] == 0xD8, "case10j encoded bytes are JPEG");
+            var small = new System.Windows.Media.Imaging.WriteableBitmap(1280, 720, 96, 96, System.Windows.Media.PixelFormats.Bgr32, null);
+            var fittedSmall = BugReportCore.FitJpeg(small);
+            Check(fittedSmall.Width == 1280 && fittedSmall.Quality == 85, "case10k small capture keeps size and quality 85");
+            var forced = BugReportCore.FitJpeg(noisy, 300 * 1024);
+            Check(forced.Jpeg.Length <= 300 * 1024, $"case10l lower target forces smaller image: {forced.Width} px q{forced.Quality} {forced.Jpeg.Length} bytes");
+
+            Check(BugReportCore.InterpretReply(201, "{\"ok\":true,\"id\":\"20261229-010203-abc123\"}", null) is { Ok: true } r201 && r201.Message.Contains("20261229-010203-abc123"), "case10m 201 shows report id");
+            Check(BugReportCore.InterpretReply(401, "", null).Message.Contains("sign in again"), "case10n 401 asks to sign in again");
+            Check(BugReportCore.InterpretReply(413, "", null).Message.Contains("too large"), "case10o 413 too large");
+            var r429 = BugReportCore.InterpretReply(429, "", "125");
+            Check(r429.Message.Contains("3 minutes") && r429.RetryAfterSeconds == 125, "case10p 429 shows wait time from Retry-After");
+            Check(BugReportCore.InterpretReply(507, "", null).Message.Contains("storage"), "case10q 507 storage full");
+            Check(BugReportCore.NormalizeKey("f9") == "F9" && BugReportCore.NormalizeKey("F11") == "F12" && BugReportCore.NormalizeKey(null) == "F12", "case10r key setting normalized, F11 not allowed");
+            Check(BugReportCore.VirtualKey("F12") == 0x7B && BugReportCore.VirtualKey("F10") == 0x79, "case10s virtual key codes");
+
         }
         catch (Exception ex)
         {

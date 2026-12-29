@@ -254,6 +254,8 @@ public sealed class GuestSettings
     public string GameDir = "";
     public bool FolderExpanded = false;
     public string LastUsername = "";
+    /// <summary>Phase 19B: key that opens the bug report form while the game runs.</summary>
+    public string BugReportKey = "F12";
 
     public static GuestSettings FromIni(IniDocument doc)
     {
@@ -268,6 +270,7 @@ public sealed class GuestSettings
         s.SteamId = doc.Get("SteamId")?.Trim() ?? "";
         s.FolderExpanded = string.Equals(doc.Get("GuestFolderExpanded")?.Trim(), "true", StringComparison.OrdinalIgnoreCase);
         s.LastUsername = doc.Get("GuestUsername")?.Trim() ?? "";
+        s.BugReportKey = BugReportCore.NormalizeKey(doc.Get("BugReportKey"));
         return s;
     }
 }
@@ -393,6 +396,7 @@ public static class GuestConfig
             doc.Set("GameDir", s.GameDir.Trim());
             doc.Set("GuestFolderExpanded", s.FolderExpanded ? "true" : "false");
             if (!string.IsNullOrWhiteSpace(s.LastUsername)) doc.Set("GuestUsername", s.LastUsername.Trim());
+            doc.Set("BugReportKey", BugReportCore.NormalizeKey(s.BugReportKey));
         }
         doc.StripPrivileged();
         return doc.SaveIfChanged();

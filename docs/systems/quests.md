@@ -1451,6 +1451,21 @@ not end) and passes after the correction; R9 is a correction of case QF1 [agent 
 - QR8E-R9: case QF1 counts each LootTracker fragment of B in the window, of each interest; a tree that sends the bytes of the observer
   record of A to B fails QF1 (the mutation of the review: `logs/r9-leak-mutation.log` of the evidence of stage 1.8f).
 
+## Community Edition stand-ins
+
+- Phase 18D: Herihor stands in for Imhotep in Challenging Pharaoh (1625_0701_challengingpharaoh) task 38, 1625_0701_d_03_01_Kill_1_Imhotep.
+  The kill target Imhotep is an encounter entry of the level data that the backend does not spawn, so the task, the quest, and the chain
+  after it were not supported. While a character has task 38 Active and is 60 m or less (horizontal) from the task position
+  (4808.187, 9364.142, 360.940) in Imhotep's chamber, the world keeps one copy of Herihor (AnubianGuardian_Reaver_Named_00) for that
+  character, 15 m from the task position at the task height (world/ce_stand_in.cpp). The copy carries the character id of its owner
+  (Creature::ceStandInOwner). Its kill counts as imhotep for the owner only, and only when the owner did damage to it; other damagers
+  get no quest credit from it, and it gives no loot and no quest drops (Rewards::killed). An ordinary Herihor does not credit task 38.
+  The copy goes when task 38 is no longer Active (complete, reset, failure), when the owner is more than 80 m from the task position
+  (hysteresis), or when the owner leaves the world; a dead copy goes at the next tick. Coming back while task 38 is Active spawns exactly
+  one copy again. Quest support counts imhotep as a supplied kill category (QuestSupport::build). Cases P18D1 to P18D5.
+- Phase 15 R5: the drop-only quest-item stand-ins of the 3 Rank-5 Faction Story finales are in apps/backend/src/gamedata/loot_tables.cpp
+  (kCeStandInDropAliases; case P15R5).
+
 ## Commands
 
 ```sh

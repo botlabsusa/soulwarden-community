@@ -197,6 +197,8 @@ void register_guest_routes(Router& router, const Services& services) {
     router.add("GET", "", "/v1/auth/me", "auth.me", bind(get_auth_me));
     router.add("GET", "", "/v1/client/manifest.json", "client.manifest", bind(get_client_manifest));
     router.add("GET", "", "/v1/client/files/{name}", "client.file", bind(get_client_file));
+    register_guest_pvp_routes(router, services);
+    register_bug_report_guest_routes(router, services);
 }
 
 } // namespace soulwarden::backend::server::http

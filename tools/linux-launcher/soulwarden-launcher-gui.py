@@ -6,6 +6,12 @@ runtime and launch logic is delegated to play-soulwarden-linux.sh so the GUI
 and CLI behave identically.
 
 Toolkit: Tkinter when available (python-tk), otherwise GTK 3 via PyGObject.
+
+Bug reports: press F12 while the game is running (the hotkey can be changed in
+the Bug Report card), or use the Report a bug button. You can also bind
+    python3 /path/to/soulwarden-launcher-gui.py --bug-report
+to a desktop shortcut key. It opens the form in the running launcher, or a
+standalone form when no launcher is running.
 """
 from __future__ import annotations
 
@@ -432,6 +438,2126 @@ def install_prereqs(log) -> None:
 
 
 # --------------------------------------------------------------------------- Tk
+# ------------------------------------------------------------- guest PvP matches
+# Phase 18C: friend-safe guest PvP. The session token lives only in this process's memory:
+# it is never written to disk, logged, or passed on the command line.
+import json as _json
+import time as _time
+import urllib.error as _urlerror
+import urllib.request as _urlrequest
+
+PVP_MODES = (
+    ("Arena3v3", "Arena 3v3"),
+    ("OutpostRush", "Outpost Rush"),
+    ("War", "War"),
+    ("CaptureTheFlag", "Capture the Flag"),
+)
+PVP_POLL_MS = 5000
+PVP_SIGNED_OUT = "Sign in to use PvP matches. Your session is kept in memory only."
+
+
+def pvp_mode_label(mode: str) -> str:
+    return dict(PVP_MODES).get(mode, mode)
+
+
+def build_pvp_request(base: str, action: str, token: str = "", mode: str = "",
+                      username: str = "", password: str = ""):
+    """Build a urllib Request for login, join, leave or status. Returns None for invalid input."""
+    if not base or not base.startswith(("http://", "https://")):
+        return None
+    base = base.rstrip("/")
+    headers = {"Accept": "application/json"}
+    data = None
+    if action == "login":
+        method, path = "POST", "/v1/auth/login"
+        data = _json.dumps({"username": username.strip(), "password": password},
+                           separators=(",", ":")).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    elif action in ("join", "leave", "status"):
+        if not token:
+            return None
+        headers["X-Soulwarden-Session"] = token
+        if action == "join":
+            if mode not in dict(PVP_MODES):
+                return None
+            method, path = "POST", "/v1/pvp/join"
+            data = _json.dumps({"mode": mode}, separators=(",", ":")).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        elif action == "leave":
+            method, path = "POST", "/v1/pvp/leave"
+            data = b""
+        else:
+            method, path = "GET", "/v1/pvp/status"
+    else:
+        return None
+    return _urlrequest.Request(base + path, data=data, headers=headers, method=method)
+
+
+def parse_pvp_response(code: int, body: str, detail: str = "") -> dict:
+    """Return {"ok", "code", "data", "message"}; message is friendly text for failures."""
+    try:
+        data = _json.loads(body) if body else {}
+    except (ValueError, TypeError):
+        data = None
+    valid = isinstance(data, dict)
+    if 200 <= code < 300:
+        if not valid:
+            return {"ok": False, "code": code, "data": {}, "message": "Unexpected PvP status reply."}
+        return {"ok": True, "code": code, "data": data, "message": ""}
+    data = data if valid else {}
+    server_msg = data.get("message") or data.get("error") or ""
+    if not isinstance(server_msg, str):
+        server_msg = ""
+    if code == 0:
+        message = f"Could not reach the Soulwarden server ({detail or 'connection failed'})."
+    elif code == 401:
+        message = "Your sign-in has expired. Please sign in again."
+    elif code == 403:
+        message = "The server refused this request."
+    elif code == 409:
+        message = "Log into the game world first."
+    elif code == 429:
+        message = "Too many PvP requests. Wait 10 seconds and try again."
+    else:
+        message = server_msg or f"PvP request failed (HTTP {code})."
+    return {"ok": False, "code": code, "data": {}, "message": message}
+
+
+class _PvpNoRedirect(_urlrequest.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None  # never forward credentials or the session header to another address
+
+
+def send_pvp_request(req, timeout: float = 8.0) -> dict:
+    try:
+        opener = _urlrequest.build_opener(_urlrequest.ProxyHandler({}), _PvpNoRedirect())
+        with opener.open(req, timeout=timeout) as resp:
+            return parse_pvp_response(resp.status, resp.read().decode("utf-8", errors="replace"))
+    except _urlerror.HTTPError as ex:
+        try:
+            body = ex.read().decode("utf-8", errors="replace")
+        except Exception:  # noqa: BLE001
+            body = ""
+        finally:
+            ex.close()
+        return parse_pvp_response(ex.code, body)
+    except Exception as ex:  # noqa: BLE001
+        if isinstance(ex, TimeoutError) or isinstance(getattr(ex, "reason", None), TimeoutError):
+            return parse_pvp_response(0, "", "timed out")
+        return parse_pvp_response(0, "", "connection failed")
+
+
+def _pvp_int(obj, key: str) -> int:
+    v = obj.get(key) if isinstance(obj, dict) else None
+    return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0
+
+
+def format_pvp_status(data, prefix: str = "") -> str:
+    if not isinstance(data, dict):
+        return "Unexpected PvP status reply."
+    state = data.get("state") if isinstance(data.get("state"), str) else ""
+    mode = pvp_mode_label(data.get("mode") if isinstance(data.get("mode"), str) else "")
+    if state == "notInWorld":
+        head = "Not in the game world. Log into the game world to join a match."
+    elif state == "queued":
+        head = f"Queued for {mode} ({_pvp_int(data, 'queuedSeconds')} s)."
+    elif state in ("inMatch", "finished"):
+        head = ("Match finished: " if state == "finished" else "In match: ") + mode
+        team = _pvp_int(data, "team")
+        if team > 0:
+            head += f" · team {team}"
+        scores = data.get("scores")
+        if isinstance(scores, list) and len(scores) == 2:
+            vals = [str(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else "0" for v in scores]
+            head += f" · score {vals[0]}–{vals[1]}"
+        left = _pvp_int(data, "timeLeftSeconds")
+        if state != "finished" and left > 0:
+            head += f" · {left // 60}:{left % 60:02d} left"
+    else:
+        head = "Not queued and not in a match."
+    queues = data.get("queues")
+    tail = ""
+    if isinstance(queues, dict):
+        tail = "  ·  Queued players: " + ", ".join(
+            f"{label} {_pvp_int(queues, key)}" for key, label in PVP_MODES)
+    return (prefix + " " if prefix else "") + head + tail
+
+
+class PvpController:
+    """Shared state for the Tk and GTK PvP panels. All UI callbacks run on the main thread."""
+
+    def __init__(self, get_server, render, is_visible, transport=None, threaded: bool = True):
+        self.get_server = get_server
+        self.render = render
+        self.is_visible = is_visible
+        self.transport = transport or send_pvp_request
+        self.threaded = threaded
+        self._token = ""
+        self._base = ""
+        self.username = ""
+        self.status = PVP_SIGNED_OUT
+        self.busy = False
+        self.closed = False
+        self._generation = 0
+        self._backoff_until = 0.0
+        self._last_request = 0.0
+        self._events: queue.Queue = queue.Queue()
+
+    def __repr__(self) -> str:
+        return f"<PvpController signed_in={self.signed_in}>"
+
+    @property
+    def signed_in(self) -> bool:
+        return bool(self._token)
+
+    def _clear_session(self, message: str) -> None:
+        self._token = ""
+        self._base = ""
+        self.username = ""
+        self._generation += 1
+        self.busy = False
+        self.status = message
+
+    def _check_server(self) -> bool:
+        if self.signed_in and self.get_server() != self._base:
+            self._clear_session("The server address changed. Please sign in again.")
+            self.render()
+            return False
+        return True
+
+    def _start(self, action: str, req, base: str, mode: str = "", username: str = "") -> None:
+        self.busy = True
+        self._last_request = _time.monotonic()
+        gen = self._generation
+
+        def work():
+            try:
+                res = self.transport(req)
+            except Exception:  # noqa: BLE001
+                res = parse_pvp_response(0, "")
+            self._events.put((gen, action, base, mode, username, res))
+
+        if self.threaded:
+            threading.Thread(target=work, daemon=True).start()
+        else:
+            work()
+        self.render()
+
+    def _limited(self, show: bool) -> bool:
+        if _time.monotonic() < self._backoff_until:
+            if show:
+                self.status = "Too many PvP requests. Wait 10 seconds and try again."
+                self.render()
+            return True
+        return False
+
+    def login(self, username: str, password: str) -> bool:
+        if self.closed or self.busy:
+            return False
+        if not username.strip() or not password:
+            self.status = "Enter both username and password."
+            self.render()
+            return False
+        base = self.get_server()
+        req = build_pvp_request(base, "login", username=username, password=password)
+        if req is None:
+            self.status = "Set a valid server address first."
+            self.render()
+            return False
+        self.status = "Signing in…"
+        self._start("login", req, base, username=username.strip())
+        return True
+
+    def logout(self) -> None:
+        self._clear_session(PVP_SIGNED_OUT)
+        self.render()
+
+    def request(self, action: str, mode: str = "", background: bool = False) -> bool:
+        if self.closed or not self._check_server():
+            return False
+        if not self.signed_in:
+            if not background:
+                self.status = PVP_SIGNED_OUT
+                self.render()
+            return False
+        if self.busy or self._limited(show=not background):
+            return False
+        req = build_pvp_request(self._base, action, token=self._token, mode=mode)
+        if req is None:
+            self.status = "Pick a PvP mode first."
+            self.render()
+            return False
+        if action == "join":
+            self.status = f"Joining {pvp_mode_label(mode)}…"
+        elif action == "leave":
+            self.status = "Leaving…"
+        self._start(action, req, self._base, mode=mode)
+        return True
+
+    def poll(self) -> bool:
+        if self.closed or not self._check_server() or not self.signed_in:
+            return False
+        try:
+            visible = bool(self.is_visible())
+        except Exception:  # noqa: BLE001
+            visible = False
+        if not visible:
+            return False
+        # Avoid stacking a poll right after a manual request.
+        if _time.monotonic() - self._last_request < 2.0:
+            return False
+        return self.request("status", background=True)
+
+    def pump(self) -> None:
+        changed = False
+        refresh = False
+        while True:
+            try:
+                gen, action, base, mode, username, res = self._events.get_nowait()
+            except queue.Empty:
+                break
+            if self.closed or gen != self._generation:
+                continue
+            self.busy = False
+            changed = True
+            data = res.get("data") or {}
+            if action == "login":
+                if not res["ok"]:
+                    if res["code"] == 401:
+                        self.status = "Invalid username or password. Please sign in again."
+                    elif res["code"] == 403:
+                        self.status = "Sign-in was refused. This guest account may be disabled."
+                    else:
+                        self.status = res["message"]
+                    continue
+                token = data.get("sessionToken")
+                if not isinstance(token, str) or not token:
+                    self.status = "Server returned an incomplete login response."
+                    continue
+                if self.get_server() != base:
+                    self.status = "The server address changed. Please sign in again."
+                    continue
+                self._token = token
+                self._base = base
+                name = data.get("displayName") or data.get("username") or username
+                self.username = name if isinstance(name, str) else username
+                self.status = "Checking PvP status…"
+                refresh = True
+                continue
+            if not res["ok"]:
+                if res["code"] == 401:
+                    self._clear_session(res["message"])
+                elif res["code"] == 429:
+                    self._backoff_until = _time.monotonic() + 10.0
+                    self.status = res["message"]
+                else:
+                    self.status = res["message"]
+                continue
+            prefix = ""
+            if action == "join":
+                prefix = (f"{pvp_mode_label(mode)} match started." if data.get("message") == "launched"
+                          else f"Joined the {pvp_mode_label(mode)} queue.")
+            elif action == "leave":
+                prefix = ("Left the PvP queue or match." if data.get("leftQueue") is True or data.get("leftMatch") is True
+                          else "You were not queued or in a match.")
+            self.status = format_pvp_status(data, prefix)
+        if changed and not self.closed:
+            self.render()
+        if refresh and not self.closed:
+            try:
+                visible = bool(self.is_visible())
+            except Exception:  # noqa: BLE001
+                visible = False
+            if visible:
+                self.request("status", background=True)
+                if not self._events.empty():
+                    self.pump()
+
+    def close(self) -> None:
+        self._clear_session(PVP_SIGNED_OUT)
+        self.closed = True
+
+
+def pvp_selftest() -> list[str]:
+    """Offline checks of PvP request building, response parsing and polling. No network is used."""
+    failures: list[str] = []
+
+    def check(cond, name: str) -> None:
+        print(("PASS" if cond else "FAIL") + " pvp " + name)
+        if not cond:
+            failures.append(name)
+
+    def hdr(req, name: str):
+        return {k.lower(): v for k, v in req.header_items()}.get(name.lower())
+
+    base = "http://127.0.0.1:32200"
+    secret = "selftest-session"
+    login = build_pvp_request(base, "login", username=" friend ", password="pw")
+    check(login is not None and login.get_method() == "POST" and login.full_url == base + "/v1/auth/login"
+          and _json.loads(login.data) == {"username": "friend", "password": "pw"}
+          and hdr(login, "X-Soulwarden-Session") is None, "login request")
+    for mode, _label in PVP_MODES:
+        req = build_pvp_request(base, "join", token=secret, mode=mode)
+        check(req is not None and req.get_method() == "POST" and req.full_url == base + "/v1/pvp/join"
+              and req.data == ('{"mode":"' + mode + '"}').encode()
+              and hdr(req, "X-Soulwarden-Session") == secret, "join request " + mode)
+    check(build_pvp_request(base, "join", token=secret, mode="Unknown") is None, "unknown mode rejected")
+    check(build_pvp_request(base, "status") is None, "status requires a session")
+    leave = build_pvp_request(base, "leave", token=secret)
+    check(leave is not None and leave.get_method() == "POST" and leave.full_url == base + "/v1/pvp/leave"
+          and leave.data == b"" and hdr(leave, "X-Soulwarden-Session") == secret, "leave request")
+    status = build_pvp_request(base, "status", token=secret)
+    check(status is not None and status.get_method() == "GET" and status.full_url == base + "/v1/pvp/status"
+          and status.data is None and hdr(status, "X-Soulwarden-Session") == secret, "status request")
+
+    check(parse_pvp_response(409, '{"error":"not_in_world"}')["message"] == "Log into the game world first.", "409 message")
+    check(parse_pvp_response(401, "")["message"] == "Your sign-in has expired. Please sign in again.", "401 message")
+    check(parse_pvp_response(429, "")["message"] == "Too many PvP requests. Wait 10 seconds and try again.", "429 message")
+    check(not parse_pvp_response(200, "not json")["ok"], "invalid JSON rejected")
+    outside = parse_pvp_response(200, _json.dumps({"state": "notInWorld", "queues": {
+        "Arena3v3": 1, "OutpostRush": 0, "War": 2, "CaptureTheFlag": 0}}))
+    check(format_pvp_status(outside["data"]) == "Not in the game world. Log into the game world to join a match."
+          "  ·  Queued players: Arena 3v3 1, Outpost Rush 0, War 2, Capture the Flag 0", "not in world with queue counts")
+    check(format_pvp_status({"state": "queued", "mode": "OutpostRush", "queuedSeconds": 12})
+          == "Queued for Outpost Rush (12 s).", "queued status")
+    check(format_pvp_status({"state": "inMatch", "mode": "Arena3v3", "team": 2, "scores": [3, 1],
+                             "timeLeftSeconds": 125}) == "In match: Arena 3v3 · team 2 · score 3–1 · 2:05 left",
+          "in-match status")
+
+    sent: list = []
+    reply = {"code": 200, "body": {"state": "none", "queues": {}}}
+
+    def fake(req):
+        sent.append(req)
+        if req.full_url.endswith("/v1/auth/login"):
+            return parse_pvp_response(200, _json.dumps({"sessionToken": secret, "username": "friend"}))
+        return parse_pvp_response(reply["code"], _json.dumps(reply["body"]))
+
+    view = {"visible": True}
+    server = {"base": base}
+    c = PvpController(lambda: server["base"], lambda: None, lambda: view["visible"], transport=fake, threaded=False)
+    check(not c.poll() and not sent, "no polling when signed out")
+    c.login("friend", "pw")
+    c.pump()
+    check(c.signed_in and secret not in repr(c) and secret not in c.status, "login keeps session in memory")
+    check(c.status == "Not queued and not in a match.  ·  Queued players: Arena 3v3 0, Outpost Rush 0, War 0, Capture the Flag 0",
+          "status after login")
+    view["visible"] = False
+    n = len(sent)
+    c._last_request = 0.0
+    check(not c.poll() and len(sent) == n, "no polling when window hidden")
+    view["visible"] = True
+    check(c.poll() and len(sent) == n + 1, "polling when signed in and visible")
+    c.pump()
+    reply.update(code=409, body={})
+    c.request("join", "War")
+    c.pump()
+    check(c.status == "Log into the game world first.", "join outside world")
+    reply.update(code=429, body={})
+    c.request("leave")
+    c.pump()
+    n = len(sent)
+    c._last_request = 0.0
+    check(not c.poll() and len(sent) == n, "429 pauses polling")
+    c._backoff_until = 0.0
+    reply.update(code=401, body={})
+    c.request("status")
+    c.pump()
+    check(not c.signed_in and not c.poll() and c.status == "Your sign-in has expired. Please sign in again.",
+          "401 clears session and stops polling")
+    c.login("friend", "pw")
+    c.pump()
+    server["base"] = "http://127.0.0.1:32201"
+    n = len(sent)
+    check(not c.poll() and not c.signed_in and len(sent) == n, "server change clears session")
+    c.close()
+    return failures
+
+
+
+# ------------------------------------------------------------- bug reports (Phase 19C)
+# The guest session token is only read from the in-memory PvP sign-in (or a sign-in made in the form);
+# it is never written to disk, logged, or passed on the command line.
+import base64 as _b64
+import socket as _socket
+import struct as _struct
+import tempfile as _tempfile
+import zlib as _zlib
+
+BUG_CATEGORIES = (("bug", "Bug"), ("quest", "Quest"), ("pvp", "PvP"), ("crash", "Crash"), ("other", "Other"))
+BUG_KEYS = ("F12", "F10", "F9", "F8", "F7", "F6", "ScrollLock", "Pause")
+BUG_KEYSYMS = {"F6": 0xFFC3, "F7": 0xFFC4, "F8": 0xFFC5, "F9": 0xFFC6, "F10": 0xFFC7, "F12": 0xFFC9,
+               "ScrollLock": 0xFF14, "Pause": 0xFF13}
+BUG_MAX_DESCRIPTION = 4000
+BUG_TARGET_BYTES = 5 * 1024 * 1024 // 2  # 2.5 MiB, below the server's 3 MiB image cap
+BUG_MAX_WIDTH = 2560
+BUG_LAUNCHER_VERSION = "1.0.0"
+BUG_LAUNCHER_KIND = "linux-guest"
+BUG_CLIENT_BUILD = "22469132"
+BUG_NO_SCREENSHOT = "No screenshot could be taken, and the server requires one. Install grim, scrot, or ImageMagick, then try again."
+
+
+def bug_key_file() -> Path:
+    return CONFIG_FILE.parent / "linux-launcher-bugkey"
+
+
+def read_bug_key() -> str:
+    try:
+        value = bug_key_file().read_text(encoding="utf-8").strip()
+    except OSError:
+        value = ""
+    for k in BUG_KEYS:
+        if k.lower() == value.lower():
+            return k
+    return "F12"
+
+
+def write_bug_key(key: str) -> None:
+    # Kept beside the launcher settings: play-soulwarden-linux.sh rewrites the main settings file.
+    try:
+        path = bug_key_file()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(key + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def find_game_processes(proc_root: str = "/proc") -> list[int]:
+    """PIDs whose command line contains NewWorld.exe (the game runs under Proton/Wine)."""
+    pids: list[int] = []
+    try:
+        entries = os.listdir(proc_root)
+    except OSError:
+        return pids
+    me = os.getpid()
+    for name in entries:
+        if not name.isdigit() or int(name) == me:
+            continue
+        try:
+            with open(os.path.join(proc_root, name, "cmdline"), "rb") as f:
+                cmd = f.read()
+        except OSError:
+            continue
+        if b"NewWorld.exe" in cmd:
+            pids.append(int(name))
+    return pids
+
+
+def game_running(proc_root: str = "/proc") -> bool:
+    return bool(find_game_processes(proc_root))
+
+
+# ---------------------------------------------------------------- X11 hotkey
+class X11Hotkey:
+    """Grabs the bug report key on the X11 root window with XGrabKey (works on X11 and XWayland)."""
+
+    LockMask, Mod2Mask, Mod5Mask = 2, 16, 128
+    GrabModeAsync = 1
+    KeyPress = 2
+
+    def __init__(self):
+        self.x11 = None
+        self.dpy = None
+        self.root = 0
+        self.keycode = 0
+        self.grabbed = False
+        self.mods: list[int] = []
+        self.error = ""
+        self._handler = None
+        self._grab_failed = False
+
+    def open(self) -> bool:
+        if self.dpy:
+            return True
+        if not os.environ.get("DISPLAY"):
+            self.error = "no X11 display (DISPLAY is not set)"
+            return False
+        try:
+            import ctypes
+            x11 = ctypes.cdll.LoadLibrary("libX11.so.6")
+        except Exception:  # noqa: BLE001
+            self.error = "libX11 is not available"
+            return False
+        x11.XOpenDisplay.restype = ctypes.c_void_p
+        x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+        dpy = x11.XOpenDisplay(None)
+        if not dpy:
+            self.error = "could not open the X11 display"
+            return False
+        self.x11 = x11
+        self.dpy = ctypes.c_void_p(dpy)
+        x11.XDefaultRootWindow.restype = ctypes.c_ulong
+        x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+        self.root = x11.XDefaultRootWindow(self.dpy)
+        handler_type = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
+
+        def on_error(_dpy, _ev):
+            self._grab_failed = True
+            return 0
+
+        self._handler = handler_type(on_error)
+        return True
+
+    def grab(self, key: str) -> bool:
+        import ctypes
+        self.ungrab()
+        if not self.open():
+            return False
+        x11 = self.x11
+        x11.XKeysymToKeycode.restype = ctypes.c_ubyte
+        x11.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        self.keycode = x11.XKeysymToKeycode(self.dpy, BUG_KEYSYMS.get(key, BUG_KEYSYMS["F12"]))
+        if not self.keycode:
+            self.error = f"the {key} key is not available on this keyboard"
+            return False
+        x11.XSetErrorHandler.restype = ctypes.c_void_p
+        x11.XSetErrorHandler.argtypes = [ctypes.c_void_p]
+        previous = x11.XSetErrorHandler(ctypes.cast(self._handler, ctypes.c_void_p))
+        self._grab_failed = False
+        combos = []
+        for lock in (0, self.LockMask):
+            for num in (0, self.Mod2Mask):
+                for scroll in (0, self.Mod5Mask):
+                    combos.append(lock | num | scroll)
+        done = []
+        for mods in combos:
+            x11.XGrabKey(self.dpy, self.keycode, mods, self.root, True, self.GrabModeAsync, self.GrabModeAsync)
+            done.append(mods)
+        x11.XSync(self.dpy, False)
+        x11.XSetErrorHandler(previous)
+        if self._grab_failed:
+            for mods in done:
+                x11.XUngrabKey(self.dpy, self.keycode, mods, self.root)
+            x11.XSync(self.dpy, False)
+            self.error = f"{key} is already grabbed by another program"
+            return False
+        self.mods = done
+        self.grabbed = True
+        self.error = ""
+        return True
+
+    def ungrab(self) -> None:
+        if self.grabbed and self.x11 and self.dpy:
+            for mods in self.mods:
+                self.x11.XUngrabKey(self.dpy, self.keycode, mods, self.root)
+            self.x11.XSync(self.dpy, False)
+        self.grabbed = False
+        self.mods = []
+
+    def pressed(self) -> bool:
+        """True when the grabbed key was pressed since the last check."""
+        if not self.grabbed:
+            return False
+        import ctypes
+        hit = False
+        buf = ctypes.create_string_buffer(256)
+        while self.x11.XPending(self.dpy) > 0:
+            self.x11.XNextEvent(self.dpy, buf)
+            etype = _struct.unpack_from("i", buf.raw, 0)[0]
+            keycode = _struct.unpack_from("I", buf.raw, 84)[0]
+            if etype == self.KeyPress and keycode == self.keycode:
+                hit = True
+        return hit
+
+    def close(self) -> None:
+        self.ungrab()
+        if self.dpy and self.x11:
+            self.x11.XCloseDisplay(self.dpy)
+        self.dpy = None
+
+
+class BugHotkeyMonitor:
+    """Keeps the key grabbed only while the game runs. tick() returns True when the key was pressed."""
+
+    def __init__(self, key: str, hotkey=None, game_check=None):
+        self.key = key
+        self.hotkey = hotkey if hotkey is not None else X11Hotkey()
+        self.game_check = game_check or game_running
+        self.game = False
+        self.active = False
+        self.failed = False
+
+    def set_key(self, key: str) -> None:
+        self.key = key
+        if self.active:
+            self.active = self.hotkey.grab(key)
+            self.failed = not self.active
+
+    def tick(self) -> bool:
+        running = self.game_check()
+        if running and not self.active and not self.failed:
+            self.active = self.hotkey.grab(self.key)
+            self.failed = not self.active
+        if not running:
+            if self.active:
+                self.hotkey.ungrab()
+            self.active = False
+            self.failed = False  # retry the grab next time the game starts
+        self.game = running
+        if self.active and self.hotkey.pressed():
+            return running
+        return False
+
+    def describe(self) -> str:
+        if not self.game:
+            return f"{self.key} bug report: waiting for the game to start."
+        if self.active:
+            return f"{self.key} bug report: active (X11 XGrabKey)."
+        why = getattr(self.hotkey, "error", "") or "hotkey unavailable"
+        return (f"{self.key} hotkey unavailable: {why}. Use the Report a bug button, or bind "
+                "soulwarden-launcher-gui.py --bug-report to a desktop shortcut key.")
+
+    def close(self) -> None:
+        self.hotkey.close()
+
+
+# ---------------------------------------------------------------- screenshots
+def bug_temp_dir() -> str:
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "")
+    if runtime and os.path.isdir(runtime) and os.access(runtime, os.W_OK):
+        return runtime
+    return _tempfile.gettempdir()
+
+
+def screenshot_tools(which=None) -> list[str]:
+    which = which or shutil.which
+    order = []
+    for name, exe in (("grim", "grim"), ("gnome-screenshot", "gnome-screenshot"), ("spectacle", "spectacle"),
+                      ("scrot", "scrot"), ("import", "import")):
+        if which(exe):
+            order.append(name)
+    order.append("xgetimage")
+    return order
+
+
+def _png_chunk(kind: bytes, data: bytes) -> bytes:
+    return _struct.pack(">I", len(data)) + kind + data + _struct.pack(">I", _zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+
+def encode_png_rgb(width: int, height: int, rows: list[bytes]) -> bytes:
+    raw = b"".join(b"\x00" + r for r in rows)
+    return (b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", _struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + _png_chunk(b"IDAT", _zlib.compress(raw, 6)) + _png_chunk(b"IEND", b""))
+
+
+def xgetimage_png(window: int = 0) -> bytes | None:
+    """Capture an X11 window (0 = root window) with XGetImage and return PNG bytes."""
+    if not os.environ.get("DISPLAY"):
+        return None
+    try:
+        import ctypes
+        x11 = ctypes.cdll.LoadLibrary("libX11.so.6")
+    except Exception:  # noqa: BLE001
+        return None
+
+    class XImage(ctypes.Structure):
+        _fields_ = [("width", ctypes.c_int), ("height", ctypes.c_int), ("xoffset", ctypes.c_int),
+                    ("format", ctypes.c_int), ("data", ctypes.c_void_p), ("byte_order", ctypes.c_int),
+                    ("bitmap_unit", ctypes.c_int), ("bitmap_bit_order", ctypes.c_int),
+                    ("bitmap_pad", ctypes.c_int), ("depth", ctypes.c_int), ("bytes_per_line", ctypes.c_int),
+                    ("bits_per_pixel", ctypes.c_int), ("red_mask", ctypes.c_ulong),
+                    ("green_mask", ctypes.c_ulong), ("blue_mask", ctypes.c_ulong)]
+
+    class XWindowAttributes(ctypes.Structure):
+        _fields_ = [("x", ctypes.c_int), ("y", ctypes.c_int), ("width", ctypes.c_int), ("height", ctypes.c_int),
+                    ("border_width", ctypes.c_int), ("depth", ctypes.c_int), ("visual", ctypes.c_void_p),
+                    ("root", ctypes.c_ulong), ("class_", ctypes.c_int), ("bit_gravity", ctypes.c_int),
+                    ("win_gravity", ctypes.c_int), ("backing_store", ctypes.c_int),
+                    ("backing_planes", ctypes.c_ulong), ("backing_pixel", ctypes.c_ulong),
+                    ("save_under", ctypes.c_int), ("colormap", ctypes.c_ulong), ("map_installed", ctypes.c_int),
+                    ("map_state", ctypes.c_int), ("all_event_masks", ctypes.c_long),
+                    ("your_event_mask", ctypes.c_long), ("do_not_propagate_mask", ctypes.c_long),
+                    ("override_redirect", ctypes.c_int), ("screen", ctypes.c_void_p)]
+
+    x11.XOpenDisplay.restype = ctypes.c_void_p
+    dpy = x11.XOpenDisplay(None)
+    if not dpy:
+        return None
+    dpy = ctypes.c_void_p(dpy)
+    try:
+        x11.XDefaultRootWindow.restype = ctypes.c_ulong
+        target = window or x11.XDefaultRootWindow(dpy)
+        attrs = XWindowAttributes()
+        x11.XGetWindowAttributes.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(XWindowAttributes)]
+        if not x11.XGetWindowAttributes(dpy, target, ctypes.byref(attrs)) or attrs.width <= 0 or attrs.height <= 0:
+            return None
+        x11.XGetImage.restype = ctypes.POINTER(XImage)
+        x11.XGetImage.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int, ctypes.c_uint,
+                                  ctypes.c_uint, ctypes.c_ulong, ctypes.c_int]
+        img_p = x11.XGetImage(dpy, target, 0, 0, attrs.width, attrs.height, 0xFFFFFFFF, 2)  # ZPixmap
+        if not img_p:
+            return None
+        img = img_p.contents
+        try:
+            bpp = img.bits_per_pixel
+            if bpp not in (16, 24, 32) or img.depth < 15:
+                return None
+            nbytes = bpp // 8
+            data = ctypes.string_at(img.data, img.bytes_per_line * img.height)
+            masks = (img.red_mask, img.green_mask, img.blue_mask)
+            shifts, widths = [], []
+            for m in masks:
+                s = 0
+                while m and not (m >> s) & 1:
+                    s += 1
+                bits = 0
+                while (m >> (s + bits)) & 1:
+                    bits += 1
+                shifts.append(s)
+                widths.append(max(bits, 1))
+            little = img.byte_order == 0
+            rows = []
+            step = max(1, img.width // BUG_MAX_WIDTH + (1 if img.width % BUG_MAX_WIDTH else 0)) if img.width > BUG_MAX_WIDTH else 1
+            for y in range(0, img.height, step):
+                base = y * img.bytes_per_line
+                row = bytearray()
+                for x in range(0, img.width, step):
+                    off = base + x * nbytes
+                    px = int.from_bytes(data[off:off + nbytes], "little" if little else "big")
+                    for m, s, bits in zip(masks, shifts, widths):
+                        v = (px & m) >> s
+                        row.append((v * 255) // ((1 << bits) - 1) if bits < 8 else v)
+                rows.append(bytes(row))
+            return encode_png_rgb(len(rows[0]) // 3 if rows else 0, len(rows), rows)
+        finally:
+            x11.XDestroyImage.argtypes = [ctypes.POINTER(XImage)]
+            x11.XDestroyImage(img_p)
+    except Exception:  # noqa: BLE001
+        return None
+    finally:
+        x11.XCloseDisplay(dpy)
+
+
+def find_game_window() -> tuple[int, tuple[int, int, int, int] | None]:
+    """X11 window id and root-relative geometry of the game window, via _NET_WM_PID. (0, None) if unknown."""
+    pids = set(find_game_processes())
+    if not pids or not os.environ.get("DISPLAY"):
+        return 0, None
+    try:
+        import ctypes
+        x11 = ctypes.cdll.LoadLibrary("libX11.so.6")
+        x11.XOpenDisplay.restype = ctypes.c_void_p
+        dpy = x11.XOpenDisplay(None)
+        if not dpy:
+            return 0, None
+        dpy = ctypes.c_void_p(dpy)
+    except Exception:  # noqa: BLE001
+        return 0, None
+    try:
+        x11.XDefaultRootWindow.restype = ctypes.c_ulong
+        root = x11.XDefaultRootWindow(dpy)
+        x11.XInternAtom.restype = ctypes.c_ulong
+        x11.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+
+        def prop(win, name):
+            atom = x11.XInternAtom(dpy, name, True)
+            if not atom:
+                return []
+            actual_type = ctypes.c_ulong()
+            actual_format = ctypes.c_int()
+            nitems = ctypes.c_ulong()
+            after = ctypes.c_ulong()
+            data = ctypes.c_void_p()
+            x11.XGetWindowProperty.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_long,
+                                               ctypes.c_long, ctypes.c_int, ctypes.c_ulong,
+                                               ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_int),
+                                               ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_ulong),
+                                               ctypes.POINTER(ctypes.c_void_p)]
+            if x11.XGetWindowProperty(dpy, win, atom, 0, 4096, False, 0, ctypes.byref(actual_type),
+                                      ctypes.byref(actual_format), ctypes.byref(nitems), ctypes.byref(after),
+                                      ctypes.byref(data)) != 0 or not data.value:
+                return []
+            try:
+                if actual_format.value != 32:
+                    return []
+                arr = (ctypes.c_ulong * nitems.value).from_address(data.value)
+                return [int(v) for v in arr]
+            finally:
+                x11.XFree(data)
+
+        windows = prop(root, b"_NET_CLIENT_LIST")
+        for w in windows:
+            pid = prop(w, b"_NET_WM_PID")
+            if not pid or pid[0] not in pids:
+                continue
+            rx, ry = ctypes.c_int(), ctypes.c_int()
+            child = ctypes.c_ulong()
+            attrs_ok = True
+            x11.XTranslateCoordinates.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_int,
+                                                  ctypes.c_int, ctypes.POINTER(ctypes.c_int),
+                                                  ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_ulong)]
+            x11.XTranslateCoordinates(dpy, w, root, 0, 0, ctypes.byref(rx), ctypes.byref(ry), ctypes.byref(child))
+            geo = ctypes.c_uint(), ctypes.c_uint()
+            x11.XGetGeometry.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong),
+                                         ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+                                         ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint),
+                                         ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint)]
+            gx, gy, bw, depth = ctypes.c_int(), ctypes.c_int(), ctypes.c_uint(), ctypes.c_uint()
+            dummy = ctypes.c_ulong()
+            if not x11.XGetGeometry(dpy, w, ctypes.byref(dummy), ctypes.byref(gx), ctypes.byref(gy),
+                                    ctypes.byref(geo[0]), ctypes.byref(geo[1]), ctypes.byref(bw), ctypes.byref(depth)):
+                attrs_ok = False
+            if attrs_ok and geo[0].value > 0 and geo[1].value > 0:
+                return int(w), (rx.value, ry.value, int(geo[0].value), int(geo[1].value))
+            return int(w), None
+        return 0, None
+    except Exception:  # noqa: BLE001
+        return 0, None
+    finally:
+        x11.XCloseDisplay(dpy)
+
+
+def _run_capture(cmd: list[str], out: str, timeout: float = 15.0) -> bool:
+    try:
+        subprocess.run(cmd, timeout=timeout, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    except Exception:  # noqa: BLE001
+        return False
+    try:
+        return os.path.getsize(out) > 0
+    except OSError:
+        return False
+
+
+def capture_screenshot(tools: list[str] | None = None, runner=None, xget=None, game_window=None,
+                       from_hotkey: bool = False) -> tuple[bytes | None, str]:
+    """Try screenshot tools in order. Returns (image bytes, tool name) or (None, "")."""
+    runner = runner or _run_capture
+    xget = xget or xgetimage_png
+    tools = tools if tools is not None else screenshot_tools()
+    wid, geo = (game_window or find_game_window)()
+    tmpdir = _tempfile.mkdtemp(prefix="soulwarden-bug-", dir=bug_temp_dir())
+    try:
+        for tool in tools:
+            out = os.path.join(tmpdir, tool + ".png")
+            ok = False
+            if tool == "grim":
+                if geo:
+                    ok = runner(["grim", "-g", f"{geo[0]},{geo[1]} {geo[2]}x{geo[3]}", out], out)
+                if not ok:
+                    ok = runner(["grim", out], out)
+            elif tool == "gnome-screenshot":
+                ok = runner(["gnome-screenshot", "-f", out], out)
+            elif tool == "spectacle":
+                ok = runner(["spectacle", "-b", "-n", "-o", out], out)
+            elif tool == "scrot":
+                if from_hotkey:
+                    # Only the in-game hotkey targets the focused window; the button and --bug-report
+                    # may be used while the launcher itself has focus.
+                    ok = runner(["scrot", "-o", "-u", out], out)
+                elif wid and geo:
+                    x, y, w, h = geo
+                    ok = runner(["scrot", "-o", "-a", f"{x},{y},{w},{h}", out], out)
+                elif wid:
+                    data = xget(wid)
+                    if data:
+                        return data, "xgetimage"
+                if not ok:
+                    ok = runner(["scrot", "-o", out], out)
+            elif tool == "import":
+                if wid:
+                    ok = runner(["import", "-window", hex(wid), out], out)
+                if not ok:
+                    ok = runner(["import", "-window", "root", out], out)
+            elif tool == "xgetimage":
+                data = xget(wid) if wid else None
+                if not data:
+                    data = xget(0)
+                if data:
+                    return data, tool
+                continue
+            if ok:
+                try:
+                    with open(out, "rb") as f:
+                        return f.read(), tool
+                except OSError:
+                    continue
+        return None, ""
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+# ---------------------------------------------------------------- image format and size
+def image_kind(data: bytes) -> str:
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "png"
+    if data[:2] == b"\xff\xd8":
+        return "jpeg"
+    return ""
+
+
+def png_size(data: bytes) -> tuple[int, int]:
+    if image_kind(data) != "png" or len(data) < 24:
+        return 0, 0
+    return _struct.unpack(">II", data[16:24])
+
+
+def _paeth(a: int, b: int, c: int) -> int:
+    p = a + b - c
+    pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+    return a if pa <= pb and pa <= pc else (b if pb <= pc else c)
+
+
+def decode_png(data: bytes):
+    """Decode an 8-bit non-interlaced PNG to (width, height, rows of RGB bytes). None if unsupported."""
+    if image_kind(data) != "png":
+        return None
+    pos = 8
+    width = height = 0
+    ctype = 0
+    idat = bytearray()
+    palette = b""
+    trns = b""
+    while pos + 8 <= len(data):
+        length, kind = _struct.unpack(">I4s", data[pos:pos + 8])
+        chunk = data[pos + 8:pos + 8 + length]
+        pos += 12 + length
+        if kind == b"IHDR":
+            width, height, depth, ctype, _comp, _filt, interlace = _struct.unpack(">IIBBBBB", chunk)
+            if depth != 8 or interlace != 0 or ctype not in (0, 2, 3, 4, 6):
+                return None
+        elif kind == b"PLTE":
+            palette = chunk
+        elif kind == b"tRNS":
+            trns = chunk
+        elif kind == b"IDAT":
+            idat += chunk
+        elif kind == b"IEND":
+            break
+    if not width or not height or width * height > 80_000_000:
+        return None
+    channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[ctype]
+    try:
+        raw = _zlib.decompress(bytes(idat))
+    except _zlib.error:
+        return None
+    stride = width * channels
+    if len(raw) < (stride + 1) * height:
+        return None
+    rows = []
+    prev = bytearray(stride)
+    p = 0
+    for _y in range(height):
+        ft = raw[p]
+        line = bytearray(raw[p + 1:p + 1 + stride])
+        p += 1 + stride
+        for i in range(stride):
+            a = line[i - channels] if i >= channels else 0
+            b = prev[i]
+            c = prev[i - channels] if i >= channels else 0
+            if ft == 1:
+                line[i] = (line[i] + a) & 0xFF
+            elif ft == 2:
+                line[i] = (line[i] + b) & 0xFF
+            elif ft == 3:
+                line[i] = (line[i] + (a + b) // 2) & 0xFF
+            elif ft == 4:
+                line[i] = (line[i] + _paeth(a, b, c)) & 0xFF
+        prev = line
+        if ctype == 2:
+            rows.append(bytes(line))
+        else:
+            row = bytearray()
+            for x in range(width):
+                px = line[x * channels:(x + 1) * channels]
+                if ctype == 0:
+                    row += bytes((px[0], px[0], px[0]))
+                elif ctype == 4:
+                    row += bytes((px[0], px[0], px[0]))
+                elif ctype == 6:
+                    row += px[:3]
+                elif ctype == 3:
+                    i = px[0] * 3
+                    row += palette[i:i + 3] if i + 3 <= len(palette) else b"\x00\x00\x00"
+            rows.append(bytes(row))
+    return width, height, rows
+
+
+def downscale_rows(width: int, height: int, rows: list[bytes], new_width: int):
+    if new_width >= width:
+        return width, height, rows
+    new_height = max(1, round(height * new_width / width))
+    out = []
+    for y in range(new_height):
+        src = rows[min(height - 1, y * height // new_height)]
+        row = bytearray()
+        for x in range(new_width):
+            sx = min(width - 1, x * width // new_width) * 3
+            row += src[sx:sx + 3]
+        out.append(bytes(row))
+    return new_width, new_height, out
+
+
+def _magick_convert(data: bytes, width: int, quality: int, which=None) -> bytes | None:
+    which = which or shutil.which
+    exe = which("magick") or which("convert")
+    if not exe:
+        return None
+    tmpdir = _tempfile.mkdtemp(prefix="soulwarden-bug-", dir=bug_temp_dir())
+    try:
+        src = os.path.join(tmpdir, "in.img")
+        dst = os.path.join(tmpdir, "out.jpg")
+        with open(src, "wb") as f:
+            f.write(data)
+        cmd = [exe, src, "-resize", f"{width}x>", "-quality", str(quality), dst]
+        try:
+            subprocess.run(cmd, timeout=30, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            with open(dst, "rb") as f:
+                out = f.read()
+            return out if image_kind(out) == "jpeg" else None
+        except Exception:  # noqa: BLE001
+            return None
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def fit_screenshot(data: bytes, target: int = BUG_TARGET_BYTES, convert=None) -> tuple[bytes, str] | None:
+    """Return (image, mime) at most BUG_MAX_WIDTH wide and at most target bytes, or None."""
+    convert = convert or _magick_convert
+    kind = image_kind(data)
+    if not kind:
+        return None
+    w, _h = png_size(data) if kind == "png" else (0, 0)
+    if len(data) <= target and (kind == "jpeg" or w <= BUG_MAX_WIDTH):
+        return data, "image/png" if kind == "png" else "image/jpeg"
+    for width in (BUG_MAX_WIDTH, 1920, 1600, 1280, 1024, 800):
+        for quality in (85, 75, 65, 55):
+            out = convert(data, width, quality)
+            if out and len(out) <= target:
+                return out, "image/jpeg"
+    decoded = decode_png(data) if kind == "png" else None
+    if decoded:
+        width, height, rows = decoded
+        for new_width in (BUG_MAX_WIDTH, 1920, 1280, 960, 640):
+            nw, nh, nrows = downscale_rows(width, height, rows, min(new_width, width))
+            out = encode_png_rgb(nw, nh, nrows)
+            if len(out) <= target:
+                return out, "image/png"
+    return None
+
+
+# ---------------------------------------------------------------- request body and replies
+def bug_looks_like_path(text: str) -> bool:
+    if "\\\\" in text or "../" in text or "..\\" in text or "file://" in text.lower():
+        return True
+    for i in range(len(text) - 2):
+        boundary = i == 0 or not text[i - 1].isalnum()
+        if boundary and text[i].isascii() and text[i].isalpha() and text[i + 1] == ":" and text[i + 2] in "\\/":
+            return True
+    return False
+
+
+def build_bug_report_body(category: str, description: str, image: bytes, mime: str) -> bytes:
+    cat = category if category in dict(BUG_CATEGORIES) else "other"
+    desc = (description or "").strip()[:BUG_MAX_DESCRIPTION]
+    body = {
+        "category": cat,
+        "description": desc,
+        "screenshot": {"mime": mime, "data": _b64.b64encode(image).decode("ascii")},
+        "client": {"launcherVersion": BUG_LAUNCHER_VERSION, "launcherKind": BUG_LAUNCHER_KIND,
+                   "clientBuild": BUG_CLIENT_BUILD},
+    }
+    return _json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def build_bug_report_request(base: str, token: str, body: bytes):
+    if not base or not base.startswith(("http://", "https://")) or not token:
+        return None
+    return _urlrequest.Request(base.rstrip("/") + "/v1/bugreports", data=body, method="POST", headers={
+        "Content-Type": "application/json", "Accept": "application/json", "X-Soulwarden-Session": token})
+
+
+def _bug_wait_text(seconds: int) -> str:
+    if seconds < 60:
+        return f"{seconds} second" + ("" if seconds == 1 else "s")
+    m = (seconds + 59) // 60
+    return f"{m} minute" + ("" if m == 1 else "s")
+
+
+def parse_bug_report_response(code: int, body: str, retry_after: str = "") -> dict:
+    try:
+        data = _json.loads(body) if body else {}
+    except ValueError:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    server_msg = data.get("message") if isinstance(data.get("message"), str) else ""
+    if code in (200, 201):
+        rid = data.get("id") if isinstance(data.get("id"), str) else ""
+        return {"ok": True, "code": code, "id": rid,
+                "message": ("Report sent. Report id: " + rid) if rid else "Report sent."}
+    try:
+        wait = int(retry_after)
+    except (TypeError, ValueError):
+        wait = 0
+    if code == 0:
+        msg = "Could not reach the Soulwarden server."
+    elif code == 400:
+        msg = "The server did not accept this report." + (f" {server_msg}" if server_msg else "")
+    elif code == 401:
+        msg = "Your sign-in has expired. Please sign in again."
+    elif code == 403:
+        msg = "The server refused this report."
+    elif code == 413:
+        msg = "The screenshot is too large to send."
+    elif code == 429:
+        msg = "Too many bug reports (at most 3 in 10 minutes). " + (
+            f"Try again in {_bug_wait_text(wait)}." if wait > 0 else "Please wait a few minutes and try again.")
+    elif code == 507:
+        msg = "Bug report storage on the server is full. Ask the server admin to delete old reports."
+    else:
+        msg = f"Sending the report failed (HTTP {code})."
+    return {"ok": False, "code": code, "id": "", "message": msg}
+
+
+def send_bug_report(req, timeout: float = 60.0) -> dict:
+    try:
+        opener = _urlrequest.build_opener(_urlrequest.ProxyHandler({}), _PvpNoRedirect())
+        with opener.open(req, timeout=timeout) as resp:
+            return parse_bug_report_response(resp.status, resp.read().decode("utf-8", errors="replace"))
+    except _urlerror.HTTPError as ex:
+        try:
+            body = ex.read().decode("utf-8", errors="replace")
+        except Exception:  # noqa: BLE001
+            body = ""
+        retry = ex.headers.get("Retry-After", "") if ex.headers else ""
+        ex.close()
+        return parse_bug_report_response(ex.code, body, retry)
+    except Exception:  # noqa: BLE001
+        return parse_bug_report_response(0, "")
+
+
+def prepare_bug_screenshot(capture=None, from_hotkey: bool = False) -> tuple[tuple[bytes, str] | None, str]:
+    """Capture and fit a screenshot. Returns ((image, mime) or None, note)."""
+    if capture is not None:
+        data, tool = capture()
+    else:
+        data, tool = capture_screenshot(from_hotkey=from_hotkey)
+    if not data:
+        return None, BUG_NO_SCREENSHOT
+    fitted = fit_screenshot(data)
+    if not fitted:
+        return None, "The screenshot could not be made small enough to send (limit 2.5 MB)."
+    return fitted, f"Screenshot attached ({tool}, {fitted[1].split('/')[1].upper()}, {len(fitted[0]) // 1024} KB)."
+
+
+# ---------------------------------------------------------------- local IPC for --bug-report
+def bug_ipc_path() -> str:
+    return os.path.join(bug_temp_dir(), f"soulwarden-bug-report-{os.getuid()}.sock")
+
+
+class BugIpcServer:
+    """Listens on a user-only Unix socket so --bug-report can open the form in the running launcher."""
+
+    def __init__(self, path: str | None = None):
+        self.path = path or bug_ipc_path()
+        self.sock = None
+        self.pending = 0
+        self._lock = threading.Lock()
+
+    def start(self) -> bool:
+        try:
+            probe = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+            try:
+                probe.settimeout(0.5)
+                probe.connect(self.path)
+                probe.close()
+                return False  # another launcher instance already listens
+            except OSError:
+                probe.close()
+            try:
+                os.unlink(self.path)
+            except OSError:
+                pass
+            s = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+            old = os.umask(0o077)
+            try:
+                s.bind(self.path)
+            finally:
+                os.umask(old)
+            os.chmod(self.path, 0o600)
+            s.listen(4)
+            s.settimeout(0.5)
+            self.sock = s
+            threading.Thread(target=self._serve, daemon=True).start()
+            return True
+        except OSError:
+            return False
+
+    def _serve(self) -> None:
+        while self.sock is not None:
+            try:
+                conn, _ = self.sock.accept()
+            except _socket.timeout:
+                continue
+            except OSError:
+                break
+            try:
+                conn.settimeout(1.0)
+                msg = conn.recv(64)
+                if msg.strip() == b"report":
+                    with self._lock:
+                        self.pending += 1
+                    conn.sendall(b"ok\n")
+                else:
+                    conn.sendall(b"unknown\n")
+            except OSError:
+                pass
+            finally:
+                conn.close()
+
+    def take(self) -> bool:
+        with self._lock:
+            if self.pending:
+                self.pending -= 1
+                return True
+        return False
+
+    def close(self) -> None:
+        s, self.sock = self.sock, None
+        if s is not None:
+            try:
+                s.close()
+            except OSError:
+                pass
+            try:
+                os.unlink(self.path)
+            except OSError:
+                pass
+
+
+def bug_ipc_notify(path: str | None = None) -> bool:
+    path = path or bug_ipc_path()
+    try:
+        c = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+        c.settimeout(2.0)
+        c.connect(path)
+        c.sendall(b"report\n")
+        reply = c.recv(16)
+        c.close()
+        return reply.strip() == b"ok"
+    except OSError:
+        return False
+
+
+class BugFormModel:
+    """Shared behaviour of the Tk and GTK bug report forms. UI callbacks run on the main thread."""
+
+    def __init__(self, get_server, get_session, default_username: str = "", transport=None, threaded: bool = True):
+        self.get_server = get_server
+        self.get_session = get_session  # () -> (token, base) from the launcher's in-memory PvP sign-in
+        self.default_username = default_username
+        self.transport = transport or send_bug_report
+        self.login_transport = send_pvp_request
+        self.threaded = threaded
+        self._own_token = ""
+        self._own_base = ""
+        self.shot: tuple[bytes, str] | None = None
+        self.shot_note = "Taking screenshot…"
+        self.status = ""
+        self.busy = False
+        self.sent = False
+        self.capture_done = False
+        self.needs_signin = False
+        self._events: queue.Queue = queue.Queue()
+        self.render = lambda: None
+
+    def __repr__(self) -> str:
+        return "<BugFormModel>"
+
+    def session(self) -> str:
+        if self._own_token and self._own_base == self.get_server():
+            return self._own_token
+        token, base = self.get_session()
+        if token and base == self.get_server():
+            return token
+        return ""
+
+    @property
+    def signed_in(self) -> bool:
+        return bool(self.session()) and not self.needs_signin
+
+    def _run(self, fn) -> None:
+        if self.threaded:
+            threading.Thread(target=fn, daemon=True).start()
+        else:
+            fn()
+
+    def capture(self, prepare=None, from_hotkey: bool = False) -> None:
+        def work():
+            try:
+                shot, note = prepare_bug_screenshot(prepare, from_hotkey=from_hotkey)
+            except Exception:  # noqa: BLE001
+                shot, note = None, BUG_NO_SCREENSHOT
+            self._events.put(("capture", shot, note))
+        self._run(work)
+
+    def signin(self, username: str, password: str) -> None:
+        if self.busy:
+            return
+        if not username.strip() or not password:
+            self.status = "Enter both username and password."
+            self.render()
+            return
+        base = self.get_server()
+        req = build_pvp_request(base, "login", username=username, password=password)
+        if req is None:
+            self.status = "Set a valid server address first."
+            self.render()
+            return
+        self.busy = True
+        self.status = "Signing in…"
+        self.render()
+
+        def work():
+            res = self.login_transport(req)
+            self._events.put(("login", base, res))
+        self._run(work)
+
+    def send(self, category: str, description: str) -> None:
+        if self.busy or self.sent:
+            return
+        token = self.session()
+        if not token or self.needs_signin:
+            self.needs_signin = True
+            self.status = "Sign in with your guest account first."
+            self.render()
+            return
+        if not (description or "").strip():
+            self.status = "Describe the problem before sending."
+            self.render()
+            return
+        if not self.shot:
+            self.status = self.shot_note if self.shot_note != "Taking screenshot…" else "Wait for the screenshot."
+            self.render()
+            return
+        body = build_bug_report_body(category, description, self.shot[0], self.shot[1])
+        req = build_bug_report_request(self.get_server(), token, body)
+        if req is None:
+            self.status = "Set a valid server address first."
+            self.render()
+            return
+        self.busy = True
+        self.status = "Sending report…"
+        self.render()
+
+        def work():
+            self._events.put(("send", None, self.transport(req)))
+        self._run(work)
+
+    def pump(self) -> None:
+        changed = False
+        while True:
+            try:
+                ev = self._events.get_nowait()
+            except queue.Empty:
+                break
+            changed = True
+            if ev[0] == "capture":
+                self.shot, self.shot_note = ev[1], ev[2]
+                self.capture_done = True
+            elif ev[0] == "login":
+                self.busy = False
+                res = ev[2]
+                if res["ok"]:
+                    tok = (res.get("data") or {}).get("sessionToken")
+                    if isinstance(tok, str) and tok:
+                        self._own_token, self._own_base = tok, ev[1]
+                        self.needs_signin = False
+                        self.status = "Signed in."
+                    else:
+                        self.status = "Server returned an incomplete login response."
+                elif res["code"] == 401:
+                    self.status = "Invalid username or password."
+                else:
+                    self.status = res["message"]
+            elif ev[0] == "send":
+                self.busy = False
+                res = ev[2]
+                self.status = res["message"] + ("  Thank you!" if res["ok"] else "")
+                if res["ok"]:
+                    self.sent = True
+                    self.shot = None
+                elif res["code"] == 401:
+                    self.needs_signin = True
+                    self._own_token = ""
+        if changed:
+            self.render()
+
+
+def _bug_context_text() -> str:
+    return (f"Attached: launcher version {BUG_LAUNCHER_VERSION} (Linux guest) · client build {BUG_CLIENT_BUILD}.\n"
+            "The server adds your character, zone and the time.")
+
+
+def open_bug_form_tk(parent, get_server, get_session, default_username: str = "", from_hotkey: bool = False):
+    import tkinter as tk
+    from tkinter import ttk
+
+    model = BugFormModel(get_server, get_session, default_username)
+    win = tk.Toplevel(parent) if parent is not None else tk.Tk()
+    win.title("Soulwarden Bug Report")
+    win.configure(bg=BG)
+    win.attributes("-topmost", True)
+    win.resizable(False, False)
+    frame = tk.Frame(win, bg=CARD, padx=16, pady=14)
+    frame.pack(fill="both", expand=True)
+
+    top = tk.Frame(frame, bg=CARD)
+    top.pack(fill="x")
+    thumb = tk.Label(top, bg=CARD2, fg=MUTED, text="…", width=30, height=8)
+    thumb.pack(side="left", padx=(0, 12))
+    info = tk.Frame(top, bg=CARD)
+    info.pack(side="left", fill="x", expand=True)
+    tk.Label(info, text="Report a problem", bg=CARD, fg=GOLD_HI, font=("Noto Sans", 14, "bold")).pack(anchor="w")
+    shot_note = tk.Label(info, text=model.shot_note, bg=CARD, fg=MUTED, wraplength=280, justify="left")
+    shot_note.pack(anchor="w", pady=(4, 0))
+    tk.Label(info, text=_bug_context_text(), bg=CARD, fg=MUTED, wraplength=280, justify="left").pack(anchor="w", pady=(4, 0))
+
+    signin = tk.Frame(frame, bg=CARD)
+    tk.Label(signin, text="Sign in with your guest account to send a report:", bg=CARD, fg=WARN).pack(anchor="w")
+    srow = tk.Frame(signin, bg=CARD)
+    srow.pack(fill="x", pady=(4, 0))
+    user_var = tk.StringVar(value=default_username)
+    pass_var = tk.StringVar(value="")
+    tk.Label(srow, text="Username", bg=CARD, fg=MUTED).pack(side="left")
+    ttk.Entry(srow, textvariable=user_var, width=14).pack(side="left", padx=(4, 8))
+    tk.Label(srow, text="Password", bg=CARD, fg=MUTED).pack(side="left")
+    pass_entry = ttk.Entry(srow, textvariable=pass_var, show="•", width=14)
+    pass_entry.pack(side="left", padx=(4, 8))
+
+    def do_signin(_event=None):
+        model.signin(user_var.get(), pass_var.get())
+        pass_var.set("")
+
+    ttk.Button(srow, text="Sign In", command=do_signin).pack(side="left")
+    pass_entry.bind("<Return>", do_signin)
+
+    crow = tk.Frame(frame, bg=CARD)
+    crow.pack(fill="x", pady=(10, 6))
+    tk.Label(crow, text="Category", bg=CARD, fg=TEXT).pack(side="left", padx=(0, 8))
+    cat = ttk.Combobox(crow, state="readonly", width=16, values=[label for _k, label in BUG_CATEGORIES])
+    cat.current(0)
+    cat.pack(side="left")
+    tk.Label(frame, text="What happened?", bg=CARD, fg=TEXT).pack(anchor="w")
+    desc = tk.Text(frame, width=60, height=7, wrap="word", bg=CARD2, fg=TEXT, insertbackground=GOLD)
+    desc.pack(fill="x")
+    counter = tk.Label(frame, text=f"0 / {BUG_MAX_DESCRIPTION}", bg=CARD, fg=MUTED)
+    counter.pack(anchor="e")
+    status = tk.Label(frame, text="", bg=CARD, fg=TEXT, wraplength=500, justify="left")
+    status.pack(anchor="w", pady=(4, 6))
+    brow = tk.Frame(frame, bg=CARD)
+    brow.pack(anchor="e")
+    send_btn = ttk.Button(brow, text="Send")
+    send_btn.pack(side="left", padx=(0, 8))
+    cancel_btn = ttk.Button(brow, text="Cancel", command=win.destroy)
+    cancel_btn.pack(side="left")
+
+    def on_desc(_event=None):
+        if not desc.edit_modified():
+            return
+        desc.edit_modified(False)
+        text = desc.get("1.0", "end-1c")
+        if len(text) > BUG_MAX_DESCRIPTION:
+            desc.delete(f"1.0+{BUG_MAX_DESCRIPTION}c", "end-1c")
+            text = text[:BUG_MAX_DESCRIPTION]
+        counter.configure(text=f"{len(text)} / {BUG_MAX_DESCRIPTION}")
+
+    desc.bind("<<Modified>>", on_desc)
+
+    def render():
+        shot_note.configure(text=model.shot_note)
+        status.configure(text=model.status, fg=OK if model.sent else TEXT)
+        if model.signed_in:
+            signin.pack_forget()
+        elif not signin.winfo_ismapped():
+            signin.pack(fill="x", pady=(10, 0), after=top)
+        if model.shot and not getattr(thumb, "image", None):
+            try:
+                if model.shot[1] == "image/png":
+                    img = tk.PhotoImage(data=_b64.b64encode(model.shot[0]).decode("ascii"))
+                    factor = max(1, img.width() // 220)
+                    if factor > 1:
+                        img = img.subsample(factor, factor)
+                    thumb.configure(image=img, text="", width=img.width(), height=img.height())
+                    thumb.image = img
+                else:
+                    thumb.configure(text="Screenshot\nattached")
+            except tk.TclError:
+                thumb.configure(text="Screenshot\nattached")
+        if model.sent:
+            send_btn.configure(state="disabled")
+            cancel_btn.configure(text="Close")
+            desc.configure(state="disabled")
+        else:
+            send_btn.configure(state="normal" if model.signed_in and not model.busy and model.shot else "disabled")
+
+    model.render = render
+    send_btn.configure(command=lambda: model.send(BUG_CATEGORIES[max(0, cat.current())][0], desc.get("1.0", "end-1c")))
+
+    alive = {"on": True}
+
+    def pump():
+        if not alive["on"]:
+            return
+        model.pump()
+        win.after(150, pump)
+
+    def closed(event):
+        if event.widget is win:
+            alive["on"] = False
+            model.shot = None
+
+    win.bind("<Destroy>", closed, add="+")
+    win.bind("<Escape>", lambda _e: win.destroy())
+    win.withdraw()
+    render()
+
+    def render_capture(initial=render):
+        initial()
+        if alive["on"] and model.capture_done and not revealed["on"]:
+            revealed["on"] = True
+            win.deiconify()
+            win.attributes("-topmost", True)
+            win.lift()
+            desc.focus_set()
+
+    revealed = {"on": False}
+    model.render = render_capture
+    model.capture(from_hotkey=from_hotkey)
+    win.after(150, pump)
+    return win, model
+
+
+def open_bug_form_gtk(parent, get_server, get_session, default_username: str = "", from_hotkey: bool = False):
+    import gi
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("GdkPixbuf", "2.0")
+    from gi.repository import Gtk, GdkPixbuf, GLib
+
+    model = BugFormModel(get_server, get_session, default_username)
+    win = Gtk.Window(title="Soulwarden Bug Report")
+    win.set_keep_above(True)
+    win.set_resizable(False)
+    win.set_position(Gtk.WindowPosition.CENTER)
+    if parent is not None:
+        win.set_transient_for(parent)
+    frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=14)
+    win.add(frame)
+    top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+    thumb = Gtk.Image()
+    thumb.set_size_request(220, 124)
+    top.pack_start(thumb, False, False, 0)
+    info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+    title = Gtk.Label(xalign=0)
+    title.set_markup('<span size="large" weight="bold">Report a problem</span>')
+    shot_note = Gtk.Label(label=model.shot_note, xalign=0)
+    shot_note.set_line_wrap(True)
+    ctx = Gtk.Label(label=_bug_context_text(), xalign=0)
+    for w in (title, shot_note, ctx):
+        info.pack_start(w, False, False, 0)
+    top.pack_start(info, True, True, 0)
+    frame.pack_start(top, False, False, 0)
+
+    signin = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+    signin.pack_start(Gtk.Label(label="Sign in with your guest account to send a report:", xalign=0), False, False, 0)
+    srow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+    user_entry = Gtk.Entry()
+    user_entry.set_placeholder_text("Username")
+    user_entry.set_text(default_username)
+    pass_entry = Gtk.Entry()
+    pass_entry.set_placeholder_text("Password")
+    pass_entry.set_visibility(False)
+    signin_btn = Gtk.Button(label="Sign In")
+    for w in (user_entry, pass_entry, signin_btn):
+        srow.pack_start(w, False, False, 0)
+    signin.pack_start(srow, False, False, 0)
+    frame.pack_start(signin, False, False, 0)
+
+    def do_signin(*_):
+        model.signin(user_entry.get_text(), pass_entry.get_text())
+        pass_entry.set_text("")
+
+    signin_btn.connect("clicked", do_signin)
+    pass_entry.connect("activate", do_signin)
+
+    crow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+    crow.pack_start(Gtk.Label(label="Category"), False, False, 0)
+    cat = Gtk.ComboBoxText()
+    for key, label in BUG_CATEGORIES:
+        cat.append(key, label)
+    cat.set_active(0)
+    crow.pack_start(cat, False, False, 0)
+    frame.pack_start(crow, False, False, 0)
+    frame.pack_start(Gtk.Label(label="What happened?", xalign=0), False, False, 0)
+    scroll = Gtk.ScrolledWindow()
+    scroll.set_min_content_height(120)
+    scroll.set_min_content_width(520)
+    view = Gtk.TextView()
+    view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+    scroll.add(view)
+    frame.pack_start(scroll, True, True, 0)
+    buf = view.get_buffer()
+    counter = Gtk.Label(label=f"0 / {BUG_MAX_DESCRIPTION}", xalign=1)
+    frame.pack_start(counter, False, False, 0)
+    status = Gtk.Label(label="", xalign=0)
+    status.set_line_wrap(True)
+    frame.pack_start(status, False, False, 0)
+    brow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+    send_btn = Gtk.Button(label="Send")
+    cancel_btn = Gtk.Button(label="Cancel")
+    brow.pack_end(cancel_btn, False, False, 0)
+    brow.pack_end(send_btn, False, False, 0)
+    frame.pack_start(brow, False, False, 0)
+
+    def on_changed(_buf):
+        start, end = buf.get_bounds()
+        text = buf.get_text(start, end, True)
+        if len(text) > BUG_MAX_DESCRIPTION:
+            buf.set_text(text[:BUG_MAX_DESCRIPTION])
+            text = text[:BUG_MAX_DESCRIPTION]
+        counter.set_text(f"{len(text)} / {BUG_MAX_DESCRIPTION}")
+
+    buf.connect("changed", on_changed)
+    shown = {"thumb": False}
+
+    def render():
+        shot_note.set_text(model.shot_note)
+        status.set_text(model.status)
+        signin.set_visible(not model.signed_in)
+        signin.set_no_show_all(model.signed_in)
+        if model.shot and not shown["thumb"]:
+            try:
+                loader = GdkPixbuf.PixbufLoader()
+                loader.write(model.shot[0])
+                loader.close()
+                pb = loader.get_pixbuf()
+                scale = min(220 / pb.get_width(), 124 / pb.get_height(), 1.0)
+                thumb.set_from_pixbuf(pb.scale_simple(max(1, int(pb.get_width() * scale)),
+                                                      max(1, int(pb.get_height() * scale)),
+                                                      GdkPixbuf.InterpType.BILINEAR))
+                shown["thumb"] = True
+            except Exception:  # noqa: BLE001
+                pass
+        if model.sent:
+            send_btn.set_sensitive(False)
+            cancel_btn.set_label("Close")
+            view.set_editable(False)
+        else:
+            send_btn.set_sensitive(model.signed_in and not model.busy and bool(model.shot))
+
+    model.render = render
+
+    def do_send(*_):
+        start, end = buf.get_bounds()
+        model.send(cat.get_active_id() or "bug", buf.get_text(start, end, True))
+
+    send_btn.connect("clicked", do_send)
+    cancel_btn.connect("clicked", lambda *_: win.destroy())
+    alive = {"on": True}
+
+    def pump():
+        if not alive["on"]:
+            return False
+        model.pump()
+        return True
+
+    def destroyed(*_):
+        alive["on"] = False
+        model.shot = None
+
+    win.connect("destroy", destroyed)
+    render()
+    revealed = {"on": False}
+
+    def render_capture(initial=render):
+        initial()
+        if alive["on"] and model.capture_done and not revealed["on"]:
+            revealed["on"] = True
+            win.show_all()
+            signin.set_visible(not model.signed_in)
+            win.set_keep_above(True)
+            win.present()
+
+    model.render = render_capture
+    model.capture(from_hotkey=from_hotkey)
+    GLib.timeout_add(150, pump)
+    return win, model
+
+
+class BugLauncherLink:
+    """Connects the launcher window (Tk or GTK) to the hotkey monitor, the IPC socket and the bug form."""
+
+    def __init__(self, toolkit: str, window, schedule, get_server, pvp, default_username: str = ""):
+        self.toolkit = toolkit
+        self.window = window
+        self.schedule = schedule  # schedule(ms, fn): call fn on the UI thread after ms
+        self.get_server = get_server
+        self.pvp = pvp
+        self.default_username = default_username
+        self.monitor = BugHotkeyMonitor(read_bug_key())
+        self.ipc = BugIpcServer()
+        self.ipc_ok = self.ipc.start()
+        self.form = None
+        self.status_label = None
+        self.closed = False
+        self.open_on_start = False
+
+    def session(self):
+        ctl = self.pvp
+        if ctl is not None and getattr(ctl, "_token", ""):
+            return ctl._token, ctl._base
+        return "", ""
+
+    def set_status(self, widget) -> None:
+        self.status_label = widget
+        self.refresh_status()
+
+    def _set_text(self, text: str) -> None:
+        if self.status_label is None:
+            return
+        if self.toolkit == "tk":
+            self.status_label.configure(text=text)
+        else:
+            self.status_label.set_text(text)
+
+    def refresh_status(self) -> None:
+        self._set_text(self.monitor.describe())
+
+    def set_key(self, key: str) -> None:
+        if key in BUG_KEYS:
+            write_bug_key(key)
+            self.monitor.set_key(key)
+            self.refresh_status()
+
+    def open_form(self, *, from_hotkey: bool = False) -> None:
+        if self.form is not None:
+            try:
+                if self.toolkit == "tk":
+                    if self.form.winfo_exists():
+                        self.form.lift()
+                        self.form.attributes("-topmost", True)
+                        return
+                else:
+                    self.form.present()
+                    return
+            except Exception:  # noqa: BLE001
+                pass
+            self.form = None
+        try:
+            if self.toolkit == "tk":
+                win, _model = open_bug_form_tk(self.window, self.get_server, self.session, self.default_username,
+                                         from_hotkey=from_hotkey)
+            else:
+                win, _model = open_bug_form_gtk(self.window, self.get_server, self.session, self.default_username,
+                                         from_hotkey=from_hotkey)
+        except Exception:  # noqa: BLE001
+            return
+        self.form = win
+
+        def gone(*args):
+            if args and self.toolkit == "tk" and args[0].widget is not win:
+                return
+            if self.form is win:
+                self.form = None
+
+        if self.toolkit == "tk":
+            win.bind("<Destroy>", gone, add="+")
+        else:
+            win.connect("destroy", gone)
+
+    def tick(self) -> None:
+        if self.closed:
+            return
+        try:
+            if self.monitor.tick():
+                self.open_form(from_hotkey=True)
+            while self.ipc.take():
+                self.open_form()
+            self.refresh_status()
+        except Exception:  # noqa: BLE001
+            pass
+        self.schedule(700, self.tick)
+
+    def start(self) -> None:
+        self.schedule(700, self.tick)
+        if self.open_on_start:
+            self.schedule(300, self.open_form)
+
+    def close(self) -> None:
+        self.closed = True
+        self.monitor.close()
+        self.ipc.close()
+
+
+def run_bug_report_command() -> int:
+    """--bug-report: ask the running launcher to open the form, otherwise open a standalone form."""
+    if bug_ipc_notify():
+        return 0
+    server = configured_server_base()
+    username = read_config().get("USERNAME", "")
+    try:
+        import tkinter  # noqa: F401
+        win, _model = open_bug_form_tk(None, lambda: server, lambda: ("", ""), username)
+        win.mainloop()
+        return 0
+    except ImportError:
+        pass
+    try:
+        import gi
+        gi.require_version("Gtk", "3.0")
+        from gi.repository import Gtk
+        win, _model = open_bug_form_gtk(None, lambda: server, lambda: ("", ""), username)
+        win.connect("destroy", lambda *_: Gtk.main_quit())
+        Gtk.main()
+        return 0
+    except Exception as ex:  # noqa: BLE001
+        print(f"Cannot open the bug report form: {ex}", file=sys.stderr)
+        return 1
+
+
+def bug_selftest() -> list[str]:
+    """Offline checks for bug reports: body, size cap, paths, replies, IPC, screenshot tool choice."""
+    failures: list[str] = []
+
+    def check(cond, name: str) -> None:
+        print(("PASS" if cond else "FAIL") + " bug " + name)
+        if not cond:
+            failures.append(name)
+
+    png = encode_png_rgb(4, 3, [bytes([255, 0, 0] * 4)] * 3)
+    body = build_bug_report_body("quest", "  Door stuck  ", png, "image/png")
+    doc = _json.loads(body)
+    check(sorted(doc) == ["category", "client", "description", "screenshot"], "body has exactly the accepted keys")
+    check(doc["category"] == "quest" and doc["description"] == "Door stuck", "category and trimmed description")
+    check(doc["screenshot"] == {"mime": "image/png", "data": _b64.b64encode(png).decode("ascii")}, "screenshot mime and base64")
+    check(doc["client"] == {"launcherVersion": "1.0.0", "launcherKind": "linux-guest", "clientBuild": "22469132"},
+          "client context with launcherKind linux-guest")
+    check(_json.loads(build_bug_report_body("nope", "x", png, "image/png"))["category"] == "other", "unknown category becomes other")
+    check(len(_json.loads(build_bug_report_body("bug", "a" * 4500, png, "image/png"))["description"]) == 4000,
+          "description capped at 4000")
+    check(not bug_looks_like_path(body.decode("utf-8")), "body contains no file path")
+    check(bug_looks_like_path("see C:\\Games\\x") and bug_looks_like_path("\\\\srv\\share") and not bug_looks_like_path("ratio 3:4"),
+          "path detection")
+    req = build_bug_report_request("http://127.0.0.1:32200", "tok", body)
+    hdrs = {k.lower(): v for k, v in req.header_items()} if req else {}
+    check(req is not None and req.get_method() == "POST" and req.full_url.endswith("/v1/bugreports")
+          and hdrs.get("x-soulwarden-session") == "tok", "request uses POST /v1/bugreports with the session header")
+    check(build_bug_report_request("http://127.0.0.1:32200", "", body) is None, "no request without a session")
+
+    # Size cap.
+    small = fit_screenshot(png)
+    check(small is not None and small[0] == png and small[1] == "image/png", "small PNG kept as is")
+    import random
+    rnd = random.Random(19)
+    w, h = 3840, 2160
+    rows = [bytes(rnd.getrandbits(8) for _ in range(w * 3)) for _ in range(h)]
+    big = encode_png_rgb(w, h, rows)
+    check(len(big) > BUG_TARGET_BYTES, "test 4K noise PNG is over 2.5 MiB")
+    fitted = fit_screenshot(big, convert=lambda *a: None)
+    dec = decode_png(fitted[0]) if fitted else None
+    check(fitted is not None and len(fitted[0]) <= BUG_TARGET_BYTES and dec is not None and dec[0] <= BUG_MAX_WIDTH,
+          f"4K noise capped without ImageMagick: {dec[0] if dec else '?'} px, {len(fitted[0]) if fitted else '?'} bytes")
+    calls = []
+
+    def fake_convert(data, width, quality):
+        calls.append((width, quality))
+        return b"\xff\xd8" + b"j" * (3_000_000 if quality > 75 else 900_000)
+
+    fitted2 = fit_screenshot(big, convert=fake_convert)
+    check(fitted2 is not None and fitted2[1] == "image/jpeg" and len(fitted2[0]) <= BUG_TARGET_BYTES
+          and calls[:2] == [(2560, 85), (2560, 75)], "ImageMagick path lowers quality from 85 until under the cap")
+    check(decode_png(png) == (4, 3, [bytes([255, 0, 0] * 4)] * 3), "PNG decoder round trip")
+
+    # Replies.
+    r = parse_bug_report_response(201, '{"ok":true,"id":"20261229-010203-abc123"}')
+    check(r["ok"] and "20261229-010203-abc123" in r["message"], "201 shows report id")
+    check("sign in again" in parse_bug_report_response(401, "")["message"], "401 asks to sign in again")
+    check("too large" in parse_bug_report_response(413, "")["message"], "413 too large")
+    check("3 minutes" in parse_bug_report_response(429, "", "125")["message"], "429 shows wait time from Retry-After")
+    check("storage" in parse_bug_report_response(507, "")["message"], "507 storage full")
+    shot, note = prepare_bug_screenshot(capture=lambda: (None, ""))
+    check(shot is None and "requires one" in note, "no screenshot: clear message (server requires one)")
+
+    # Screenshot tool selection (mocked).
+    check(screenshot_tools(which=lambda n: "/usr/bin/" + n if n in ("scrot", "import") else None)
+          == ["scrot", "import", "xgetimage"], "tool order keeps grim first when present, XGetImage last")
+    check(screenshot_tools(which=lambda n: None) == ["xgetimage"], "XGetImage fallback when no tool is installed")
+    tried = []
+
+    def runner(cmd, out):
+        tried.append(cmd[0])
+        if cmd[0] == "scrot":
+            with open(out, "wb") as f:
+                f.write(png)
+            return True
+        return False
+
+    data, tool = capture_screenshot(tools=["grim", "scrot", "xgetimage"], runner=runner,
+                                    xget=lambda w: None, game_window=lambda: (0, None))
+    check(data == png and tool == "scrot" and tried == ["grim", "scrot"], "falls through failing tools to the next")
+    data, tool = capture_screenshot(tools=["grim", "xgetimage"], runner=lambda c, o: False,
+                                    xget=lambda w: png, game_window=lambda: (0, None))
+    check(data == png and tool == "xgetimage", "XGetImage used when tools fail")
+    data, tool = capture_screenshot(tools=["grim"], runner=lambda c, o: False, xget=lambda w: None,
+                                    game_window=lambda: (0, None))
+    check(data is None, "no capture returns nothing")
+    def scrot_commands(hotkey, window, fail_targeted=False):
+        cmds = []
+
+        def record(cmd, out):
+            cmds.append(cmd[:-1])
+            if fail_targeted and cmd[:-1] != ["scrot", "-o"]:
+                return False
+            with open(out, "wb") as f:
+                f.write(png)
+            return True
+
+        g = globals()
+        original = g["capture_screenshot"]
+
+        def mocked(from_hotkey=False):
+            return original(tools=["scrot"], runner=record, xget=lambda w: None, game_window=lambda: window,
+                            from_hotkey=from_hotkey)
+
+        g["capture_screenshot"] = mocked
+        try:
+            model = BugFormModel(lambda: "", lambda: ("", ""), threaded=False)
+            if hotkey:
+                model.capture(from_hotkey=True)
+            else:
+                model.capture()
+        finally:
+            g["capture_screenshot"] = original
+        return cmds
+
+    game = (12345, (10, 20, 640, 480))
+    full = [["scrot", "-o"]]
+    check(scrot_commands(True, game) == [["scrot", "-o", "-u"]], "hotkey capture uses scrot -u (focused window)")
+    check(scrot_commands(False, game) == [["scrot", "-o", "-a", "10,20,640,480"]],
+          "button and --bug-report capture the matched game window, never the focused launcher")
+    check(scrot_commands(False, (0, None)) == full and scrot_commands(False, (12345, None)) == full
+          and scrot_commands(False, game, fail_targeted=True)[-1] == full[0],
+          "button and --bug-report fall back to full screen without using the focused window")
+
+    triggers = []
+
+    class FakeMonitor:
+        def tick(self):
+            return True
+
+    class FakeIpc:
+        def __init__(self):
+            self.pending = 0
+
+        def take(self):
+            if self.pending:
+                self.pending = 0
+                return True
+            return False
+
+    g = globals()
+    opened = []
+    saved = {name: g[name] for name in ("open_bug_form_tk", "open_bug_form_gtk")}
+
+    class FakeWindow:
+        def bind(self, *_a, **_k):
+            pass
+
+        def connect(self, *_a, **_k):
+            pass
+
+    def fake_open(*_a, **kw):
+        opened.append(kw.get("from_hotkey", False))
+        return FakeWindow(), None
+
+    try:
+        for toolkit in ("tk", "gtk"):
+            g["open_bug_form_tk"] = g["open_bug_form_gtk"] = fake_open
+            link = BugLauncherLink.__new__(BugLauncherLink)
+            link.toolkit = toolkit
+            link.closed = False
+            link.form = None
+            link.window = None
+            link.get_server = lambda: ""
+            link.pvp = None
+            link.default_username = ""
+            link.monitor = FakeMonitor()
+            link.ipc = FakeIpc()
+            link.schedule = lambda *_a: None
+            link.refresh_status = lambda: None
+            opened.clear()
+            link.tick()
+            link.form = None
+            link.open_form()
+            link.form = None
+            link.monitor = type("NoKey", (), {"tick": lambda self: False})()
+            link.ipc.pending = 1
+            link.tick()
+            triggers.append(list(opened))
+    finally:
+        g.update(saved)
+    check(triggers == [[True, False, False], [True, False, False]],
+          "Tk and GTK mark only the hotkey capture as hotkey-triggered (button and IPC do not)")
+    leftovers = [n for n in os.listdir(bug_temp_dir()) if n.startswith("soulwarden-bug-")]
+    check(not leftovers, "temporary capture folders deleted")
+
+    # Game detection from a fake /proc.
+    with _tempfile.TemporaryDirectory() as proc:
+        for pid, cmd in (("101", b"Z:\\games\\Bin64\\NewWorld.exe\x00-foo"), ("102", b"/usr/bin/bash\x00"), ("abc", b"x")):
+            os.makedirs(os.path.join(proc, pid))
+            with open(os.path.join(proc, pid, "cmdline"), "wb") as f:
+                f.write(cmd)
+        check(find_game_processes(proc) == [101], "game detected by NewWorld.exe in /proc cmdline")
+
+    # Hotkey monitor grabs only while the game runs.
+    class FakeHotkey:
+        error = ""
+        def __init__(self, ok=True):
+            self.ok, self.grabbed, self.press = ok, False, False
+        def grab(self, key):
+            self.grabbed = self.ok
+            return self.ok
+        def ungrab(self):
+            self.grabbed = False
+        def pressed(self):
+            p, self.press = self.press, False
+            return p
+        def close(self):
+            self.grabbed = False
+
+    state = {"game": False}
+    fk = FakeHotkey()
+    mon = BugHotkeyMonitor("F12", hotkey=fk, game_check=lambda: state["game"])
+    mon.tick()
+    check(not fk.grabbed, "no grab while the game is not running")
+    state["game"] = True
+    mon.tick()
+    fk.press = True
+    check(fk.grabbed and mon.tick(), "grab while the game runs, key press reported")
+    state["game"] = False
+    mon.tick()
+    check(not fk.grabbed, "ungrab when the game exits")
+    bad = BugHotkeyMonitor("F12", hotkey=FakeHotkey(ok=False), game_check=lambda: True)
+    bad.tick()
+    check(bad.failed and "unavailable" in bad.describe() and "--bug-report" in bad.describe(), "failed grab shows fallback hint")
+
+    # IPC for --bug-report.
+    with _tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "bug.sock")
+        srv = BugIpcServer(path)
+        started = srv.start()
+        mode = os.stat(path).st_mode & 0o777 if started else 0
+        notified = bug_ipc_notify(path)
+        _time.sleep(0.2)
+        check(started and notified and srv.take() and not srv.take(), "IPC delivers --bug-report to the running launcher")
+        check(mode == 0o600, "IPC socket is user-only (0600)")
+        second = BugIpcServer(path)
+        check(not second.start(), "second launcher does not take over the IPC socket")
+        srv.close()
+        check(not os.path.exists(path) and not bug_ipc_notify(path), "IPC socket removed on close; notify fails when none runs")
+    return failures
+
+
 def run_tk() -> None:
     import tkinter as tk
     from tkinter import filedialog, ttk
@@ -608,6 +2734,92 @@ def run_tk() -> None:
     nrow = ttk.Frame(c_acct, style="Card.TFrame"); nrow.pack(fill="x", pady=(px(4), 0))
     ttk.Label(nrow, text="Display name", style="Muted.TLabel").pack(anchor="w")
     ttk.Entry(nrow, textvariable=name_var).pack(fill="x")
+
+    # PvP Match (Phase 18C)
+    c_pvp = card("PVP MATCH")
+    pvp_row = ttk.Frame(c_pvp, style="Card.TFrame")
+    pvp_row.pack(fill="x")
+    pvp_user = tk.StringVar(value=cfg.get("USERNAME", ""))
+    pvp_pass = tk.StringVar(value="")
+    pvp_mode = tk.StringVar(value=PVP_MODES[0][1])
+    ttk.Label(pvp_row, text="Username", style="Muted.TLabel").pack(side="left", padx=(0, px(6)))
+    pvp_user_entry = ttk.Entry(pvp_row, textvariable=pvp_user, width=16)
+    pvp_user_entry.pack(side="left", padx=(0, px(10)))
+    ttk.Label(pvp_row, text="Password", style="Muted.TLabel").pack(side="left", padx=(0, px(6)))
+    pvp_pass_entry = ttk.Entry(pvp_row, textvariable=pvp_pass, show="•", width=16)
+    pvp_pass_entry.pack(side="left", padx=(0, px(10)))
+    pvp_signin = ttk.Button(pvp_row, text="Sign In", style="Ghost.TButton", command=lambda: pvp_toggle_signin())
+    pvp_signin.pack(side="left", padx=(0, px(10)))
+    pvp_account = ttk.Label(pvp_row, text="", style="Muted.TLabel")
+    pvp_account.pack(side="left")
+
+    pvp_actions = ttk.Frame(c_pvp, style="Card.TFrame")
+    pvp_actions.pack(fill="x", pady=(px(8), 0))
+    ttk.Label(pvp_actions, text="Mode", style="Muted.TLabel").pack(side="left", padx=(0, px(6)))
+    pvp_mode_combo = ttk.Combobox(pvp_actions, textvariable=pvp_mode, state="readonly", width=20,
+                                  values=[label for _key, label in PVP_MODES])
+    pvp_mode_combo.current(0)
+    pvp_mode_combo.pack(side="left", padx=(0, px(10)))
+    pvp_join = ttk.Button(pvp_actions, text="Join match", style="Ghost.TButton",
+                          command=lambda: pvp_ctl.request("join", PVP_MODES[max(0, pvp_mode_combo.current())][0]))
+    pvp_join.pack(side="left", padx=(0, px(8)))
+    pvp_leave = ttk.Button(pvp_actions, text="Leave", style="Ghost.TButton",
+                           command=lambda: pvp_ctl.request("leave"))
+    pvp_leave.pack(side="left")
+    pvp_status = ttk.Label(c_pvp, text=PVP_SIGNED_OUT, style="TLabel", wraplength=px(740), justify="left")
+    pvp_status.pack(anchor="w", fill="x", pady=(px(8), 0))
+
+    def pvp_render():
+        signed = pvp_ctl.signed_in
+        pvp_status.configure(text=pvp_ctl.status)
+        pvp_account.configure(text=("Signed in as " + pvp_ctl.username) if signed else "")
+        pvp_signin.configure(text="Sign Out" if signed else "Sign In",
+                             state="normal" if signed or not pvp_ctl.busy else "disabled")
+        for entry in (pvp_user_entry, pvp_pass_entry):
+            entry.configure(state="disabled" if signed else "normal")
+        for b in (pvp_join, pvp_leave):
+            b.configure(state="normal" if signed and not pvp_ctl.busy else "disabled")
+
+    def pvp_tk_visible() -> bool:
+        return (root.state() not in ("iconic", "withdrawn") and bool(root.winfo_viewable())
+                and bool(c_pvp.winfo_viewable()))
+
+    pvp_ctl = PvpController(lambda: server_base_from(mode_var.get(), custom_var.get()), pvp_render, pvp_tk_visible)
+
+    def pvp_toggle_signin():
+        if pvp_ctl.signed_in:
+            pvp_ctl.logout()
+            return
+        username = pvp_user.get().strip() or user_var.get().strip()
+        if username and not pvp_user.get().strip():
+            pvp_user.set(username)
+        password = pvp_pass.get()
+        if pvp_ctl.login(username, password):
+            pvp_pass.set("")
+
+    pvp_render()
+
+    # Bug report (Phase 19C)
+    c_bug = card("BUG REPORT")
+    bug_row = ttk.Frame(c_bug, style="Card.TFrame")
+    bug_row.pack(fill="x")
+    ttk.Button(bug_row, text="Report a bug", style="Ghost.TButton",
+               command=lambda: bug_link_tk.open_form()).pack(side="left", padx=(0, px(12)))
+    ttk.Label(bug_row, text="Hotkey", style="Muted.TLabel").pack(side="left", padx=(0, px(6)))
+    bug_key_var = tk.StringVar(value=read_bug_key())
+    bug_key_combo = ttk.Combobox(bug_row, textvariable=bug_key_var, state="readonly", width=10, values=list(BUG_KEYS))
+    bug_key_combo.pack(side="left")
+    bug_status = ttk.Label(c_bug, text="", style="TLabel", wraplength=px(740), justify="left")
+    bug_status.pack(anchor="w", fill="x", pady=(px(6), 0))
+    ttk.Label(c_bug, text="The hotkey works while the game is running. If it is unavailable, use Report a bug, or bind "
+              "\"python3 soulwarden-launcher-gui.py --bug-report\" to a desktop shortcut key.",
+              style="Muted.TLabel", wraplength=px(740), justify="left").pack(anchor="w", fill="x")
+    bug_link_tk = BugLauncherLink("tk", root, lambda ms, fn: root.after(ms, fn),
+                                  lambda: server_base_from(mode_var.get(), custom_var.get()), pvp_ctl,
+                                  cfg.get("USERNAME", ""))
+    bug_link_tk.set_status(bug_status)
+    bug_link_tk.open_on_start = "--bug-report" in sys.argv
+    bug_key_combo.bind("<<ComboboxSelected>>", lambda _e: bug_link_tk.set_key(bug_key_var.get()))
 
     # Game folder
     c_game = card("GAME FOLDER")
@@ -847,6 +3059,8 @@ def run_tk() -> None:
         "acct": canvas.create_window(0, 0, window=c_acct, anchor="nw"),
         "game": canvas.create_window(0, 0, window=c_game, anchor="nw"),
         "rt": canvas.create_window(0, 0, window=c_rt, anchor="nw"),
+        "pvp": canvas.create_window(0, 0, window=c_pvp, anchor="nw"),
+        "bug": canvas.create_window(0, 0, window=c_bug, anchor="nw"),
         "actions": canvas.create_window(0, 0, window=actions, anchor="nw"),
         "log": canvas.create_window(0, 0, window=log_frame, anchor="nw"),
     }
@@ -885,6 +3099,20 @@ def run_tk() -> None:
         canvas.coords(placed["rt"], x0 + col_w + gap, y)
         canvas.itemconfigure(placed["rt"], width=col_w, height=row2_h)
         y += row2_h + gap
+
+        c_pvp.update_idletasks()
+        pvp_status.configure(wraplength=max(px(300), content_w - px(32)))
+        canvas.coords(placed["pvp"], x0, y)
+        pvp_h = c_pvp.winfo_reqheight()
+        canvas.itemconfigure(placed["pvp"], width=content_w, height=pvp_h)
+        y += pvp_h + gap
+
+        c_bug.update_idletasks()
+        bug_status.configure(wraplength=max(px(300), content_w - px(32)))
+        canvas.coords(placed["bug"], x0, y)
+        bug_h = c_bug.winfo_reqheight()
+        canvas.itemconfigure(placed["bug"], width=content_w, height=bug_h)
+        y += bug_h + gap
 
         canvas.coords(placed["actions"], x0, y)
         canvas.itemconfigure(placed["actions"], width=content_w, height=act_h)
@@ -927,6 +3155,29 @@ def run_tk() -> None:
     drain()
     root.after(300, check_server)
     root.after(900, lambda: auto_update("startup"))
+    def pvp_pump_tk():
+        if pvp_ctl.closed:
+            return
+        pvp_ctl.pump()
+        root.after(150, pvp_pump_tk)
+
+    def pvp_poll_tk():
+        if pvp_ctl.closed:
+            return
+        pvp_ctl.poll()
+        root.after(PVP_POLL_MS, pvp_poll_tk)
+
+    def pvp_destroyed_tk(event):
+        if event.widget is root:
+            pvp_pass.set("")
+            pvp_ctl.close()
+            bug_link_tk.close()
+
+    root.bind("<Destroy>", pvp_destroyed_tk, add="+")
+    root.after(150, pvp_pump_tk)
+    root.after(PVP_POLL_MS, pvp_poll_tk)
+    bug_link_tk.start()
+
     root.mainloop()
 
 
@@ -1119,6 +3370,61 @@ def run_gtk() -> None:
         opt_box.pack_start(c, False, False, 0)
     c_rt.pack_start(opt_box, False, False, 0)
     grid.attach(c_rt, 1, 1, 1, 1)
+
+    # PvP Match (Phase 18C)
+    c_pvp = make_card("PVP MATCH")
+    pvp_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+    pvp_user = Gtk.Entry()
+    pvp_user.set_placeholder_text("Username")
+    pvp_user.set_text(cfg.get("USERNAME", ""))
+    pvp_pass = Gtk.Entry()
+    pvp_pass.set_placeholder_text("Password")
+    pvp_pass.set_visibility(False)
+    pvp_pass.set_input_purpose(Gtk.InputPurpose.PASSWORD)
+    pvp_signin = Gtk.Button(label="Sign In")
+    pvp_account = Gtk.Label(label="", xalign=0)
+    pvp_account.get_style_context().add_class("muted")
+    for w in (pvp_user, pvp_pass, pvp_signin, pvp_account):
+        pvp_row.pack_start(w, False, False, 0)
+    c_pvp.pack_start(pvp_row, False, False, 0)
+
+    pvp_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+    pvp_actions.pack_start(Gtk.Label(label="Mode", xalign=0), False, False, 0)
+    pvp_mode_combo = Gtk.ComboBoxText()
+    for pvp_key, pvp_label in PVP_MODES:
+        pvp_mode_combo.append(pvp_key, pvp_label)
+    pvp_mode_combo.set_active(0)
+    pvp_join = Gtk.Button(label="Join match")
+    pvp_leave = Gtk.Button(label="Leave")
+    for w in (pvp_mode_combo, pvp_join, pvp_leave):
+        pvp_actions.pack_start(w, False, False, 0)
+    c_pvp.pack_start(pvp_actions, False, False, 0)
+    pvp_status = Gtk.Label(label=PVP_SIGNED_OUT, xalign=0)
+    pvp_status.set_line_wrap(True)
+    c_pvp.pack_start(pvp_status, False, False, 0)
+    grid.attach(c_pvp, 0, 2, 2, 1)
+
+    # Bug report (Phase 19C)
+    c_bug = make_card("BUG REPORT")
+    bug_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+    bug_report_btn = Gtk.Button(label="Report a bug")
+    bug_key_combo = Gtk.ComboBoxText()
+    for bug_key in BUG_KEYS:
+        bug_key_combo.append(bug_key, bug_key)
+    bug_key_combo.set_active_id(read_bug_key())
+    bug_row.pack_start(bug_report_btn, False, False, 0)
+    bug_row.pack_start(Gtk.Label(label="Hotkey"), False, False, 0)
+    bug_row.pack_start(bug_key_combo, False, False, 0)
+    c_bug.pack_start(bug_row, False, False, 0)
+    bug_status = Gtk.Label(label="", xalign=0)
+    bug_status.set_line_wrap(True)
+    c_bug.pack_start(bug_status, False, False, 0)
+    bug_hint = Gtk.Label(label="The hotkey works while the game is running. If it is unavailable, use Report a bug, or bind "
+                         "\"python3 soulwarden-launcher-gui.py --bug-report\" to a desktop shortcut key.", xalign=0)
+    bug_hint.set_line_wrap(True)
+    bug_hint.get_style_context().add_class("muted")
+    c_bug.pack_start(bug_hint, False, False, 0)
+    grid.attach(c_bug, 0, 3, 2, 1)
 
     actions = Gtk.Box(spacing=10)
     btn_launch = Gtk.Button(label="Launch Soulwarden")
@@ -1351,6 +3657,71 @@ def run_gtk() -> None:
                 GLib.idle_add(offer_restart)
         threading.Thread(target=work, daemon=True).start()
 
+    def pvp_gtk_render():
+        signed = pvp_gtk.signed_in
+        pvp_status.set_text(pvp_gtk.status)
+        pvp_account.set_text(("Signed in as " + pvp_gtk.username) if signed else "")
+        pvp_signin.set_label("Sign Out" if signed else "Sign In")
+        pvp_signin.set_sensitive(signed or not pvp_gtk.busy)
+        pvp_user.set_sensitive(not signed)
+        pvp_pass.set_sensitive(not signed)
+        pvp_join.set_sensitive(signed and not pvp_gtk.busy)
+        pvp_leave.set_sensitive(signed and not pvp_gtk.busy)
+
+    def pvp_gtk_visible() -> bool:
+        if not win.get_visible() or not win.get_mapped() or not c_pvp.get_mapped():
+            return False
+        gdk_win = win.get_window()
+        if gdk_win is None:
+            return False
+        return not bool(gdk_win.get_state() & (Gdk.WindowState.ICONIFIED | Gdk.WindowState.WITHDRAWN))
+
+    pvp_gtk = PvpController(lambda: server_base_from(mode_value(), custom_entry.get_text()),
+                            pvp_gtk_render, pvp_gtk_visible)
+    bug_link_gtk = BugLauncherLink("gtk", win, lambda ms, fn: GLib.timeout_add(ms, lambda: (fn(), False)[1]),
+                                   lambda: server_base_from(mode_value(), custom_entry.get_text()), pvp_gtk,
+                                   cfg.get("USERNAME", ""))
+    bug_link_gtk.set_status(bug_status)
+    bug_link_gtk.open_on_start = "--bug-report" in sys.argv
+    bug_report_btn.connect("clicked", lambda *_: bug_link_gtk.open_form())
+    bug_key_combo.connect("changed", lambda combo: bug_link_gtk.set_key(combo.get_active_id() or "F12"))
+
+    def pvp_gtk_toggle_signin(*_):
+        if pvp_gtk.signed_in:
+            pvp_gtk.logout()
+            return
+        username = pvp_user.get_text().strip() or user_entry.get_text().strip()
+        if username and not pvp_user.get_text().strip():
+            pvp_user.set_text(username)
+        if pvp_gtk.login(username, pvp_pass.get_text()):
+            pvp_pass.set_text("")
+
+    def pvp_gtk_pump():
+        if pvp_gtk.closed:
+            return False
+        pvp_gtk.pump()
+        return True
+
+    def pvp_gtk_poll():
+        if pvp_gtk.closed:
+            return False
+        pvp_gtk.poll()
+        return True
+
+    def pvp_gtk_destroyed(*_):
+        pvp_pass.set_text("")
+        pvp_gtk.close()
+        bug_link_gtk.close()
+
+    pvp_signin.connect("clicked", pvp_gtk_toggle_signin)
+    pvp_join.connect("clicked", lambda *_: pvp_gtk.request("join", pvp_mode_combo.get_active_id() or ""))
+    pvp_leave.connect("clicked", lambda *_: pvp_gtk.request("leave"))
+    win.connect("destroy", pvp_gtk_destroyed)
+    pvp_gtk_render()
+    GLib.timeout_add(150, pvp_gtk_pump)
+    GLib.timeout_add(PVP_POLL_MS, pvp_gtk_poll)
+    bug_link_gtk.start()
+
     log("Soulwarden Linux launcher ready. Settings: " + str(CONFIG_FILE))
     win.show_all()
     GLib.idle_add(lambda: (check_server(), False)[1])
@@ -1390,6 +3761,8 @@ def main() -> int:
         if res["gui_updated"]:
             print("GUI_UPDATED=1")
         return 0
+    if "--bug-report" in sys.argv and bug_ipc_notify():
+        return 0
     if "--selftest" in sys.argv:
         rts = detect_runtimes()
         print(f"engine={ENGINE}")
@@ -1409,8 +3782,13 @@ def main() -> int:
         except Exception:
             print("gtk3=no")
         print("auto_update_files=" + ",".join(("steam_api64.dll",) + LINUX_UPDATE_FILES))
+        if pvp_selftest() or bug_selftest():
+            print("selftest=failed")
+            return 1
         print("selftest=ok")
         return 0
+    if "--bug-report" in sys.argv:
+        return run_bug_report_command()
     try:
         import tkinter  # noqa: F401
         run_tk()

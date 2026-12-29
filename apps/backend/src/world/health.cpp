@@ -151,6 +151,13 @@ void Health::status_damage(Entity& target, float amount, const gamedata::StatusR
                    row.id.c_str(), static_cast<double>(amount));
         return;
     }
+    // Phase 18A: a damage-over-time status from another player follows the same PvP rule as the direct damage paths
+    // (Combat::strike_amount): both players flagged and hostile, and neither inside a settlement. Creature and self sources are unchanged.
+    if (const Entity* source_entity = source.attacker != 0 ? m_world.find(source.attacker) : nullptr;
+        source_entity != nullptr && source_entity->kind == EntityKind::player && source_entity->id != target.id
+        && !m_world.factions().can_attack_player(*source_entity, target)) {
+        return;
+    }
     const HealthResult result = apply(target, amount);
     if (result.error != HealthError::none) {
         return;

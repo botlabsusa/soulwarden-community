@@ -1306,6 +1306,11 @@ struct Creature {
      */
     std::optional<std::pair<std::uint32_t, std::uint64_t>> encounter;
     /**
+     * Phase 18D: the character id of the owner of a Community Edition stand-in copy (the Herihor copy for Challenging Pharaoh task 38,
+     * world/ce_stand_in.cpp). Empty: an ordinary creature.
+     */
+    std::string ceStandInOwner;
+    /**
      * Stage QG5c5: the patrol path of a member (a part of a group member with a path in the data: the boat landings, the portal waves), in
      * world coordinates. A member has no spawn point, so the behavior takes this route (Behavior::route_of). Null: no route.
      */

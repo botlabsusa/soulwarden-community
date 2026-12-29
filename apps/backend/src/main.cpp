@@ -53,6 +53,7 @@
 #include "server/http/request_handler.h"
 #include "server/http/router.h"
 #include "server/http/routes.h"
+#include "service/bug_reports.h"
 #include "service/dtls_server.h"
 #include "service/guest_auth.h"
 #include "service/http_server.h"
@@ -289,6 +290,7 @@ int main(int argc, char** argv) {
     }
     const std::filesystem::path dataDirectory = options.dataDirectory;
     std::filesystem::create_directories(dataDirectory / "logs");
+    service::bug_report_store().open(dataDirectory / "bugreports");  // Phase 19A
     log::open((dataDirectory / "logs" / "backend.log").string());
     if (options.capture) {
         capture::enable((dataDirectory / "captures" / "http").string());
@@ -1099,6 +1101,7 @@ int main(int argc, char** argv) {
     log::write("%s", adminAccessMessage.c_str());
     if (adminAccess.enabled()) {
         server::http::register_admin_routes(router, services, adminAccess);
+        server::http::register_bug_report_admin_routes(router, services, adminAccess);  // Phase 19A
     }
 
     service::HttpServer httpServer;
