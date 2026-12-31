@@ -17,8 +17,13 @@ public sealed record ProbeResult(bool HealthOk, bool CaOk, string Detail)
 public static class LaunchEngine
 {
     public const string ExpectedExeHash = "8654F01D324636D9F74F1C793B0CC4A417C3C5FA9847D9913C358CA29E0FDC8E";
+#if SOULWARDEN_PUBLIC
     public const string LanHost = "127.0.0.1";
-    public const string TailscaleHost = "";
+    public const string TailscaleHost = "server.example.invalid";
+#else
+    public const string LanHost = "127.0.0.1";
+    public const string TailscaleHost = "server.example.invalid";
+#endif
 
     private static readonly HttpClient Http = new(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false })
     {
@@ -185,7 +190,7 @@ public static class LaunchEngine
         var probe = await ProbeAsync(cfg.BackendHost, cfg.HttpPort);
         if (!probe.CaOk)
         {
-            log($"ERROR: Could not reach Soulwarden backend at {caUrl} ({probe.Detail}). Check that soulwarden-backend is running on the server.", LogLevel.Error);
+            log($"ERROR: Could not reach Soulwarden backend at {caUrl} ({probe.Detail}). Check that soulwarden-backend is running on the configured server.", LogLevel.Error);
             return null;
         }
         log("Backend reachable and TLS CA verified.", LogLevel.Ok);

@@ -101,13 +101,14 @@ public partial class MainWindow
         try
         {
             var shotSource = AdminBugReportClient.Capture(hwnd);
+            BugScreenshot? shot = null;
             if (shotSource == null)
             {
-                SetStatus("Bug report: could not capture a screenshot.", LogLevel.Warn);
-                BugReportStatusText.Text = "Could not capture a screenshot.";
-                return;
+                SetStatus("Bug report: could not capture a screenshot. Opening a text-only report.", LogLevel.Warn);
+                BugReportStatusText.Text = "Could not capture a screenshot. The report can be sent as text only.";
             }
-            var shot = BugReportCore.FitJpeg(shotSource);
+            else
+                shot = BugReportCore.FitJpeg(shotSource);
             var form = new AdminBugReportWindow(shot, AdminBugReportTarget, LoadBugReportCharactersAsync,
                                                 () => _endgameCharacter, OnAdminBugReportFiled, hwnd);
             form.Closed += (_, _) => { if (ReferenceEquals(_bugForm, form)) _bugForm = null; };

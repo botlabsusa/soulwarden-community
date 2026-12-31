@@ -590,6 +590,7 @@ public partial class MainWindow
     private async void P9Respec_Click(object sender, RoutedEventArgs e)
     {
         if (P9WeaponCombo.SelectedItem is not ChoiceItem weapon) { SetLine(P9Status, P9Dot, "Select a weapon mastery first.", LogLevel.Warn); return; }
+        if (MessageBox.Show(this, $"Respec weapon mastery '{weapon.Label}'?\n\nThis resets allocated mastery points for this weapon.", "Confirm Mastery Respec", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         await P9ActionAsync(JsonBody(w =>
         {
             w.WriteString("characterId", _endgameCharacter);

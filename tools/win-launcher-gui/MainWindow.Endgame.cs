@@ -133,7 +133,7 @@ public partial class MainWindow
     // ---------- enable / load ----------
     private void SetEndgameEnabled(bool enabled)
     {
-        if (EndgamePanel == null) return;
+        if (PlayersSection == null) return;
         foreach (var c in EndgameControls()) c.IsEnabled = enabled;
         if (!enabled)
         {
@@ -502,6 +502,7 @@ public partial class MainWindow
             EndgameLine("salvage", "Quantity must be a whole number 1 or higher.", LogLevel.Warn);
             return;
         }
+        if (MessageBox.Show(this, $"Salvage {qty} item(s) from bag slot {slot}?\n\nThis destroys the item(s) in exchange for repair parts.", "Confirm Salvage", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         await SalvageActionAsync(JsonBody(w =>
         {
             w.WriteString("characterId", _endgameCharacter);
@@ -781,7 +782,9 @@ public partial class MainWindow
 
     private async void MutReset_Click(object sender, RoutedEventArgs e)
     {
+        if (MessageBox.Show(this, "Reset the Mutated Expeditions rotation back to server defaults?", "Confirm Mutator Reset", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         await PostMutatorsAsync("{\"reset\":true}", "Defaults restored");
         MutRotationCombo.SelectedIndex = 0;
     }
 }
+

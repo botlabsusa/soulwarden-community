@@ -218,11 +218,19 @@ public sealed class IniDocument
 
 public sealed class LauncherSettings
 {
-    public string BackendHost = "127.0.0.1";
+#if SOULWARDEN_PUBLIC
+    public string BackendHost = "";
     public string HttpPort = "32200";
     public string DtlsPort = "32210";
     public string SteamId = "";
     public string SteamName = "Adventurer";
+#else
+    public string BackendHost = "";
+    public string HttpPort = "32200";
+    public string DtlsPort = "32210";
+    public string SteamId = "";
+    public string SteamName = "Adventurer";
+#endif
     public string AdminToken = "";
     public string GameDir = "";
     public bool EnableAdminOverlay = true;

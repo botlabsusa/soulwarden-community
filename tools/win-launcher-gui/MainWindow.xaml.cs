@@ -26,6 +26,8 @@ public partial class MainWindow : Window
         _saveDebounce.Tick += (_, _) => { _saveDebounce.Stop(); SaveSettings(); };
         InitTuning();
         InitBugReport();
+        InitRedesign();
+        InitRedesign();
     }
 
     private void MainWindow_Loaded(object sender, RoutedEventArgs e)
@@ -36,6 +38,8 @@ public partial class MainWindow : Window
         _ = ProbeAsync();
         TuningExpander_RefreshAdmin();
         _ = LoadTuningAsync();
+        _ = LoadDashboardStateAsync();
+        _ = LoadDashboardStateAsync();
     }
 
     private void LoadSettings()
@@ -52,7 +56,7 @@ public partial class MainWindow : Window
         }
         string host = _cfg.BackendHost;
         if (string.Equals(host, LaunchEngine.LanHost, StringComparison.OrdinalIgnoreCase)) LanRadio.IsChecked = true;
-        else if (!string.IsNullOrEmpty(LaunchEngine.TailscaleHost) && string.Equals(host, LaunchEngine.TailscaleHost, StringComparison.OrdinalIgnoreCase)) TsRadio.IsChecked = true;
+        else if (string.Equals(host, LaunchEngine.TailscaleHost, StringComparison.OrdinalIgnoreCase)) TsRadio.IsChecked = true;
         else CustomRadio.IsChecked = true;
         HostBox.Text = host;
         HttpPortBox.Text = _cfg.HttpPort;
@@ -60,8 +64,8 @@ public partial class MainWindow : Window
         NameBox.Text = _cfg.SteamName;
         SteamIdBox.Text = string.IsNullOrEmpty(_cfg.SteamId) ? "(built-in default)" : _cfg.SteamId;
         OverlayCheck.IsChecked = _cfg.EnableAdminOverlay;
-        OptionsExpander.IsExpanded = _cfg.OptionsExpanded;
-        TuningExpander.IsExpanded = _cfg.SoloTuningExpanded;
+        PopulateTokenEditor();
+        ApplyFirstRunPublicCheck();
         UpdateHostEditable();
         UpdateFooter();
     }
@@ -71,12 +75,16 @@ public partial class MainWindow : Window
         string? gameDir = LaunchEngine.ResolveGameDir(LaunchEngine.LauncherDir, _cfg.GameDir);
         string game = gameDir == null ? "game folder not found" : "game: " + gameDir;
         string token = string.IsNullOrEmpty(_cfg.AdminToken) ? "AdminToken: not set" : "AdminToken: set";
-        FooterInfo.Text = $"{game}   ·   config: {_iniPath}   ·   {token}   ·   CLI fallback: Play-Soulwarden.bat";
+        #if SOULWARDEN_PUBLIC
+        FooterInfo.Text = $"{game}   ·   config: {_iniPath}   ·   {token}";
+#else
+                FooterInfo.Text = $"{game}   ·   config: {_iniPath}   ·   {token}";
+#endif
     }
 
     private void UpdateHostEditable()
     {
-        bool custom = CustomRadio.IsChecked == true || (TsRadio.IsChecked == true && string.IsNullOrEmpty(LaunchEngine.TailscaleHost));
+        bool custom = CustomRadio.IsChecked == true;
         HostBox.IsReadOnly = !custom;
         HostBox.Opacity = custom ? 1.0 : 0.75;
     }
@@ -85,9 +93,9 @@ public partial class MainWindow : Window
     {
         if (_loading) return;
         if (LanRadio.IsChecked == true) HostBox.Text = LaunchEngine.LanHost;
-        else if (TsRadio.IsChecked == true && !string.IsNullOrEmpty(LaunchEngine.TailscaleHost)) HostBox.Text = LaunchEngine.TailscaleHost;
+        else if (TsRadio.IsChecked == true) HostBox.Text = LaunchEngine.TailscaleHost;
         UpdateHostEditable();
-        if (CustomRadio.IsChecked == true || (TsRadio.IsChecked == true && string.IsNullOrEmpty(LaunchEngine.TailscaleHost))) HostBox.Focus();
+        if (CustomRadio.IsChecked == true) HostBox.Focus();
         ScheduleSave();
         _ = ProbeAsync();
         _tuningEdited = false;
@@ -149,8 +157,6 @@ public partial class MainWindow : Window
         _cfg.DtlsPort = DtlsPortBox.Text.Trim();
         _cfg.SteamName = NameBox.Text.Trim();
         _cfg.EnableAdminOverlay = OverlayCheck.IsChecked == true;
-        _cfg.OptionsExpanded = OptionsExpander.IsExpanded;
-        _cfg.SoloTuningExpanded = TuningExpander.IsExpanded;
         return null;
     }
 
@@ -227,6 +233,8 @@ public partial class MainWindow : Window
     {
         _ = ProbeAsync();
         _ = LoadTuningAsync();
+        _ = LoadDashboardStateAsync();
+        _ = LoadDashboardStateAsync();
     }
 
     private async Task ProbeAsync()
@@ -248,7 +256,7 @@ public partial class MainWindow : Window
         catch (OperationCanceledException) { return; }
         if (seq != _probeSeq) return;
         string where = string.Equals(host, LaunchEngine.LanHost) ? "LAN" :
-                       (!string.IsNullOrEmpty(LaunchEngine.TailscaleHost) && string.Equals(host, LaunchEngine.TailscaleHost)) ? "Tailscale" : host;
+                       string.Equals(host, LaunchEngine.TailscaleHost) ? "Tailscale" : host;
         if (r.AllOk) SetBadge($"Server online · {where}", "#4CC38A", "#142A20");
         else if (r.HealthOk || r.CaOk) SetBadge($"Server partial · {where}", "#E0A93B", "#2E2614");
         else SetBadge($"Server offline · {where}", "#D9534F", "#301A1A");

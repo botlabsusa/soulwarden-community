@@ -35,7 +35,7 @@ public static class AdminBugReportClient
         File.WriteAllText(p, BugReportCore.NormalizeKey(key) + "\n");
     }
 
-    public static string BuildBody(string category, string description, byte[] jpeg, string characterId)
+    public static string BuildBody(string category, string description, byte[]? jpeg, string characterId)
     {
         string cat = Array.IndexOf(BugReportCore.Categories, category) >= 0 ? category : "other";
         string desc = (description ?? "").Trim();
@@ -46,10 +46,13 @@ public static class AdminBugReportClient
             w.WriteStartObject();
             w.WriteString("category", cat);
             w.WriteString("description", desc);
-            w.WriteStartObject("screenshot");
-            w.WriteString("mime", "image/jpeg");
-            w.WriteBase64String("data", jpeg);
-            w.WriteEndObject();
+            if (jpeg != null && jpeg.Length > 0)
+            {
+                w.WriteStartObject("screenshot");
+                w.WriteString("mime", "image/jpeg");
+                w.WriteBase64String("data", jpeg);
+                w.WriteEndObject();
+            }
             w.WriteStartObject("client");
             w.WriteString("launcherVersion", BugReportCore.LauncherVersion);
             w.WriteString("launcherKind", "admin");
@@ -222,6 +225,8 @@ public static class AdminBugReportClient
             check(req.Method == HttpMethod.Post && req.RequestUri!.AbsolutePath == "/admin/v1/bugreports", "p19d admin request route");
             check(req.Headers.TryGetValues("X-Soulwarden-Admin", out var v) && v.Single() == token, "p19d admin request token header");
         }
+        using (var d = JsonDocument.Parse(BuildBody("bug", "Door stuck", null, "char-123")))
+            check(!d.RootElement.TryGetProperty("screenshot", out _), "p20a text-only admin body omits screenshot");
         check(!BugReportCore.LooksLikePath(body) && !body.Contains(token) && !body.Contains(dir, StringComparison.OrdinalIgnoreCase),
               "p19d admin body has no paths or token");
 

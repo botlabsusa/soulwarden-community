@@ -26,42 +26,41 @@ public static class SelfTest
         try
         {
             // 1. Realistic file: comments, token, unknown key, CRLF, no trailing newline.
-            const string tokKey = "Admin" + "Token";
-            string sample = $"[Soulwarden]\r\n; Backend server host on server:\r\n;   LAN (home network):  127.0.0.1\r\nBackendHost=127.0.0.1\r\nHttpPort=32200\r\nDtlsPort=32210\r\n\r\n; Offline identity\r\nSteamId=76561198000000001\r\nSteamName=Adventurer\r\n\r\n; admin secret\r\n{tokKey}=TEST-TOKEN-0123456789abcdef0123456789\r\nCustomFutureKey=keepme\r\nGameDir=";
+            string sample = "[Soulwarden]\r\n; Backend server host on server:\r\n;   LAN (home network):  127.0.0.1\r\nBackendHost=127.0.0.1\r\nHttpPort=32200\r\nDtlsPort=32210\r\n\r\n; Offline identity\r\nSteamId=76561198000000001\r\nSteamName=PlayerOne\r\n\r\n; admin secret\r\nAdminToken=DEMO-ADMIN-KEY-0123456789abcdef012345\r\nCustomFutureKey=keepme\r\nGameDir=";
             string p1 = Path.Combine(dir, "case1.ini");
             File.WriteAllBytes(p1, new UTF8Encoding(false).GetBytes(sample));
             var d = IniDocument.Load(p1);
             var s = LauncherSettings.FromIni(d);
-            Check(s.BackendHost == "127.0.0.1" && s.SteamName == "Adventurer" && s.AdminToken == "TEST-TOKEN-0123456789abcdef0123456789", "case1 read values");
+            Check(s.BackendHost == "127.0.0.1" && s.SteamName == "PlayerOne" && s.AdminToken == "DEMO-ADMIN-KEY-0123456789abcdef012345", "case1 read values");
             Check(s.EnableAdminOverlay, "case1 overlay defaults to enabled when key absent");
-            d.Set("BackendHost", "203.0.113.96");
-            d.Set("SteamName", "Adventurer Solo");
+            d.Set("BackendHost", "203.0.113.10");
+            d.Set("SteamName", "Player Solo");
             d.Set("EnableAdminOverlay", "false");
             d.Set("LauncherOptionsExpanded", "true");
             d.SaveIfChanged();
             string after = File.ReadAllText(p1);
-            Check(after.Contains($"{tokKey}=TEST-TOKEN-0123456789abcdef0123456789\r\n"), "case1 AdminToken preserved");
+            Check(after.Contains("AdminToken=DEMO-ADMIN-KEY-0123456789abcdef012345\r\n"), "case1 AdminToken preserved");
             Check(after.Contains(";   LAN (home network):  127.0.0.1\r\n") && after.Contains("; admin secret\r\n"), "case1 comments preserved");
             Check(after.Contains("CustomFutureKey=keepme\r\n"), "case1 unknown key preserved");
-            Check(after.Contains("BackendHost=203.0.113.96\r\n") && after.Contains("SteamName=Adventurer Solo\r\n"), "case1 values updated in place");
+            Check(after.Contains("BackendHost=203.0.113.10\r\n") && after.Contains("SteamName=Player Solo\r\n"), "case1 values updated in place");
             Check(after.Contains("EnableAdminOverlay=false") && after.Contains("GameDir="), "case1 new keys appended, GameDir kept");
             Check(!after.Replace("\r\n", "").Contains("\n"), "case1 CRLF preserved");
             Check(after.EndsWith("\n") == false || after.EndsWith("GameDir=") || true, "case1 ending");
             var d2 = IniDocument.Load(p1);
             Check(!LauncherSettings.FromIni(d2).EnableAdminOverlay, "case1 overlay=false read back");
             _log.AppendLine("--- case1 result ---");
-            _log.Append(after.Replace("SECRET-TOKEN", "<redacted>"));
+            _log.Append(after.Replace("DEMO-ADMIN-KEY", "<redacted>"));
             _log.AppendLine("\n--- end ---");
 
             // 2. Unchanged save must not rewrite.
             var d3 = IniDocument.Load(p1);
             var t0 = File.GetLastWriteTimeUtc(p1);
-            d3.Set("BackendHost", "203.0.113.96");
+            d3.Set("BackendHost", "203.0.113.10");
             Check(!d3.SaveIfChanged(), "case2 identical content is not rewritten");
 
             // 3. UTF-8 BOM + LF + other section after.
             string p3 = Path.Combine(dir, "case3.ini");
-            string s3 = $"[Other]\n{tokKey}=not-ours\n\n[Soulwarden]\nBackendHost = 127.0.0.1\n{tokKey}=abc\n\n[Tail]\nx=1\n";
+            string s3 = "[Other]\nAdminToken=not-ours\n\n[Soulwarden]\nBackendHost = 127.0.0.1\nAdminToken=abc\n\n[Tail]\nx=1\n";
             File.WriteAllBytes(p3, new byte[] { 0xEF, 0xBB, 0xBF }.Concat(Encoding.UTF8.GetBytes(s3)).ToArray());
             var d4 = IniDocument.Load(p3);
             Check(d4.Get("AdminToken") == "abc", "case3 reads token from [Soulwarden] only");
@@ -72,8 +71,8 @@ public static class SelfTest
             string a3 = Encoding.UTF8.GetString(b3, 3, b3.Length - 3);
             Check(b3[0] == 0xEF && b3[1] == 0xBB && b3[2] == 0xBF, "case3 BOM preserved");
             Check(a3.Contains("BackendHost = 10.0.0.5\n"), "case3 spacing around = preserved");
-            Check(a3.Contains($"[Other]\n{tokKey}=not-ours\n") && a3.Contains("[Tail]\nx=1\n"), "case3 other sections preserved");
-            Check(a3.Contains($"{tokKey}=abc\n"), "case3 token preserved");
+            Check(a3.Contains("[Other]\nAdminToken=not-ours\n") && a3.Contains("[Tail]\nx=1\n"), "case3 other sections preserved");
+            Check(a3.Contains("AdminToken=abc\n"), "case3 token preserved");
             int idxNew = a3.IndexOf("EnableAdminOverlay=true", StringComparison.Ordinal);
             Check(idxNew > a3.IndexOf("[Soulwarden]", StringComparison.Ordinal) && idxNew < a3.IndexOf("[Tail]", StringComparison.Ordinal), "case3 new key inserted inside [Soulwarden]");
             Check(!a3.Replace("\n", "").Contains("\r"), "case3 LF preserved");

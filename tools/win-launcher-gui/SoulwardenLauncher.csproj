@@ -5,7 +5,7 @@
     <UseWPF>true</UseWPF>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <AssemblyName>SoulwardenLauncher</AssemblyName>
+    <AssemblyName>SoulwardenAdminLauncher-windows</AssemblyName>
     <RootNamespace>SoulwardenLauncher</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
@@ -15,16 +15,25 @@
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
     <!-- WPF DirectWriteForwarder.dll is mixed-mode C++/CLI; single-file needs all content extracted to load it. -->
     <IncludeAllContentForSelfExtract>true</IncludeAllContentForSelfExtract>
+    <NoWarn>$(NoWarn);NETSDK1244</NoWarn>
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
     <DebugType>embedded</DebugType>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
-    <Version>1.0.0</Version>
-    <DefineConstants>$(DefineConstants);SOULWARDEN_ADMIN</DefineConstants>
-    <Product>Soulwarden Launcher</Product>
-    <Company>Soulwarden (personal)</Company>
+    <Version>1.2.0</Version>
+    <DefineConstants>$(DefineConstants);SOULWARDEN_ADMIN;SOULWARDEN_PUBLIC</DefineConstants>
+    <Product>Soulwarden Community Edition — Admin Launcher</Product>
+    <Company>Soulwarden Community Edition</Company>
     <Description>Solo-offline New World launcher for Soulwarden build 22469132</Description>
-    <Copyright>Personal use</Copyright>
+    <Copyright>MIT License</Copyright>
     <InvariantGlobalization>false</InvariantGlobalization>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(PublicBuild)' == 'true'">
+    <AssemblyName>SoulwardenAdminLauncher-windows</AssemblyName>
+    <DefineConstants>$(DefineConstants);SOULWARDEN_PUBLIC</DefineConstants>
+    <Product>Soulwarden Community Edition — Admin Launcher</Product>
+    <Company>Soulwarden Community Edition</Company>
+    <Description>Soulwarden Community Edition Admin Launcher for Windows</Description>
+    <Copyright>MIT License</Copyright>
   </PropertyGroup>
   <ItemGroup>
     <!-- Phase 19D: the same capture, JPEG encoding and hotkey code as the guest launcher. -->
