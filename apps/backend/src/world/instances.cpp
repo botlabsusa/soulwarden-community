@@ -1844,6 +1844,110 @@ const gamedata::GameMap* Instances::find_pvp_map(PvpModeKind kind, std::string_v
     return nullptr;
 }
 
+
+std::string Instances::offer_pvp_match(std::string_view mode, const std::vector<std::string>& entrants, PvpMatchOptions options) {
+    const PvpModeKind kind = pvp_mode_kind(mode);
+    if (kind == PvpModeKind::none || entrants.empty()) {
+        return {};
+    }
+    const std::string canonical = canonical_pvp_mode(kind);
+    char buf[40];
+    std::snprintf(buf, sizeof(buf), "00000000-0000-4000-8000-%012llx",
+                  static_cast<unsigned long long>(m_nextOfferId++));
+    PendingPvpOffer offer;
+    offer.matchId = buf;
+    offer.kind = kind;
+    offer.mode = canonical;
+    offer.options = std::move(options);
+    offer.entrants = entrants;
+    const std::uint8_t activity = kind == PvpModeKind::outpostRush ? 0U
+                                : (kind == PvpModeKind::arena3v3 ? 2U
+                                : (kind == PvpModeKind::captureTheFlag ? 4U : 0x16U));
+    const std::uint8_t desired = static_cast<std::uint8_t>(std::min<std::size_t>(entrants.size(), 255U));
+    for (const std::string& cid : entrants) {
+        if (Entity* e = m_world.find_character(cid)) {
+            PvpMatchOfferState st;
+            st.activity = activity;
+            st.status = 1U;
+            st.matchId = offer.matchId;
+            st.desiredPlayers = desired;
+            st.acceptedPlayers = 0U;
+            e->pvpMatchOffer = st;
+            e->gameModeKnown = true;
+            m_world.touch(e->id, ComponentKey::gameModeParticipant);
+        }
+    }
+    const std::string id = offer.matchId;
+    m_pvpOffers.emplace(id, std::move(offer));
+    return id;
+}
+
+PvpQueueResult Instances::accept_pvp_match(const std::string& characterId, const std::string& matchId, bool accept) {
+    PvpQueueResult result;
+    const auto it = m_pvpOffers.find(matchId);
+    if (it == m_pvpOffers.end()) {
+        result.error = InstanceError::unknownInstance;
+        return result;
+    }
+    PendingPvpOffer& offer = it->second;
+    if (std::find(offer.entrants.begin(), offer.entrants.end(), characterId) == offer.entrants.end()) {
+        result.error = InstanceError::unknownInstance;
+        return result;
+    }
+    result.mode = offer.mode;
+    if (!accept) {
+        const auto entrants = offer.entrants;
+        m_pvpOffers.erase(it);
+        for (const std::string& cid : entrants) {
+            if (Entity* e = m_world.find_character(cid)) {
+                e->pvpMatchOffer.reset();
+                m_world.touch(e->id, ComponentKey::gameModeParticipant);
+            }
+        }
+        (void)leave_pvp_queue(characterId);
+        return result;
+    }
+    if (std::find(offer.accepted.begin(), offer.accepted.end(), characterId) == offer.accepted.end()) {
+        offer.accepted.push_back(characterId);
+    }
+    const std::uint8_t acceptedCount = static_cast<std::uint8_t>(std::min<std::size_t>(offer.accepted.size(), 255U));
+    for (const std::string& cid : offer.entrants) {
+        if (Entity* e = m_world.find_character(cid); e != nullptr && e->pvpMatchOffer.has_value()) {
+            e->pvpMatchOffer->acceptedPlayers = acceptedCount;
+            m_world.touch(e->id, ComponentKey::gameModeParticipant);
+        }
+    }
+    if (offer.accepted.size() < offer.entrants.size()) {
+        result.queued = true;
+        result.queueSize = offer.accepted.size();
+        return result;
+    }
+    const PendingPvpOffer ready = std::move(offer);
+    m_pvpOffers.erase(it);
+    for (const std::string& cid : ready.entrants) {
+        if (Entity* e = m_world.find_character(cid)) {
+            e->pvpMatchOffer.reset();
+            m_world.touch(e->id, ComponentKey::gameModeParticipant);
+        }
+    }
+    Instance* match = launch_pvp_match(ready.kind, ready.mode, ready.options, ready.entrants);
+    if (match == nullptr) {
+        result.error = InstanceError::storage;
+        return result;
+    }
+    for (const std::string& cid : ready.entrants) {
+        (void)leave_pvp_queue(cid);
+    }
+    result.queued = false;
+    result.launched = true;
+    result.instanceId = match->id;
+    result.map = match->map;
+    if (const auto m = match->members.find(characterId); m != match->members.end()) {
+        result.team = m->second.pvpTeam;
+    }
+    return result;
+}
+
 const PvpQueueEntry* Instances::queued_pvp(const std::string& characterId) const {
     for (const PvpQueueEntry& entry : m_pvpQueue) {
         if (entry.characterId == characterId) {
@@ -1858,7 +1962,16 @@ bool Instances::leave_pvp_queue(const std::string& characterId) {
     m_pvpQueue.erase(std::remove_if(m_pvpQueue.begin(), m_pvpQueue.end(),
                                     [&](const PvpQueueEntry& e) { return e.characterId == characterId; }),
                      m_pvpQueue.end());
-    return m_pvpQueue.size() != before;
+    const bool removed = m_pvpQueue.size() != before;
+    if (removed) {
+        if (Entity* character = m_world.find_character(characterId)) {
+            character->pvpQueueKnown = true;
+            character->pvpQueueEntry.reset();
+            character->gameModeKnown = true;
+            m_world.touch(character->id, ComponentKey::gameModeParticipant);
+        }
+    }
+    return removed;
 }
 
 PvpQueueResult Instances::queue_pvp_mode(const std::string& characterId, std::string_view mode, PvpMatchOptions options) {
@@ -1905,6 +2018,16 @@ PvpQueueResult Instances::queue_pvp_mode(const std::string& characterId, std::st
     entry.queuedAt = m_world.clock().now();
     m_pvpQueue.push_back(entry);
     ++m_counts.pvpQueuesJoined;
+    {
+        PvpQueueWireEntry wire;
+        wire.modeCrc = gamedata::quest_crc(canonical);
+        wire.joinedNs = m_world.clock().wall_time_ns(entry.queuedAt);
+        wire.matchSize = 0;
+        character->pvpQueueKnown = true;
+        character->pvpQueueEntry = wire;
+        character->gameModeKnown = true;
+        m_world.touch(character->id, ComponentKey::gameModeParticipant);
+    }
 
     // Collect eligible queued characters for this mode.
     std::vector<std::string> eligible;
@@ -2016,6 +2139,7 @@ Instance* Instances::launch_pvp_match(PvpModeKind kind, const std::string& modeN
             m.characterId = e->characterId;
             m.returnPlace = e->position;
             m.entered = now;
+            m.joinedAt = now;
             m.savedPvpFlag = e->faction.pvpFlag;
             m.savedFfaFlag = e->faction.ffaFlag;
             m.savedPendingPvpFlag = e->faction.pendingPvpFlag;
@@ -2187,41 +2311,83 @@ void Instances::finish_pvp_match(Instance& instance, std::uint8_t winnerTeam, co
     }
 }
 
-// Phase 18B: reward crates at the end of an Outpost Rush or Arena3v3 match, rolled from the loot data and given through
+// Phase 18B / Phase 20B-2: reward crates at the end of a PvP match, rolled from the loot data and given through
 // Inventory::grant (the partial grant of a kill: what fits goes into the bag, the rest is reported as lost).
-// Outpost Rush uses one fixed tier, T1, for a win (event outpostrush_t1 -> OutpostRushRewardT1) and outpostrush_loss_t1 ->
-// OutpostRushRewardLossT1 for a loss. The real OPR tiers (T2-T4) depend on score or contribution: future work.
 // The event roots of the loot data are not loaded by the backend, so the table of each event is named here as the data maps it.
+// There is no per-player score, so the tier of Outpost Rush and Capture the Flag uses the team result and the presence:
+//   loss: the loss table of the mode (outpostrush_loss_t1, capturetheflag_loss_t1);
+//   win:  T2 by default; T3 if the winning margin is at least 25% of the score cap and the player was present for at least
+//         50% of the match; T4 if the margin is at least 50% of the score cap, with the same presence rule.
+// War: war_t1..war_t4 (and the defender-bonus variants) all map to the one level-based table WarEvent, given to both sides
+// (the data has no separate loser table).
 // Arena3v3: a winner gets arena3v3_win_3_round -> Arena3v3Reward_Win (a DailyArenaCache item); a loser gets nothing extra.
-// A match with no winner (winnerTeam 0) gives no crate. War and Capture the Flag are unchanged.
+// A match with no winner (winnerTeam 0) gives no crate. A finished match returns early, so a crate is granted once per match.
 void Instances::grant_pvp_match_crates(Instance& instance, std::uint8_t winnerTeam) {
     if (winnerTeam != 1 && winnerTeam != 2) {
         return;
     }
-    const bool opr = instance.pvpMatch.kind == PvpModeKind::outpostRush;
-    const bool arena = instance.pvpMatch.kind == PvpModeKind::arena3v3;
-    if (!opr && !arena) {
+    const PvpModeKind kind = instance.pvpMatch.kind;
+    const bool opr = kind == PvpModeKind::outpostRush;
+    const bool ctf = kind == PvpModeKind::captureTheFlag;
+    const bool war = kind == PvpModeKind::war;
+    const bool arena = kind == PvpModeKind::arena3v3;
+    if (!opr && !ctf && !war && !arena) {
         return;
     }
     const gamedata::LootTables* lootTables = m_world.options().lootTables;
     if (lootTables == nullptr || !lootTables->loaded() || !m_world.rewards().has_data()) {
         return;
     }
-    // The ids and teams are copied first: a grant can run quest or inventory hooks that change the members of the instance.
-    std::vector<std::pair<std::string, std::uint8_t>> members;
+    const PvpMatchState& pm = instance.pvpMatch;
+    const WorldClock::time_point endedAt = m_world.clock().now();
+    const WorldClock::time_point::duration matchLength =
+        endedAt > instance.started ? endedAt - instance.started : WorldClock::time_point::duration::zero();
+    const std::uint32_t winnerScore = pm.scores[winnerTeam - 1];
+    const std::uint32_t loserScore = pm.scores[winnerTeam == 1 ? 1 : 0];
+    const std::uint32_t margin = winnerScore > loserScore ? winnerScore - loserScore : 0U;
+    const std::uint32_t cap = pm.targetScore;
+    // The ids, teams, and join times are copied first: a grant can run quest or inventory hooks that change the members.
+    struct RewardMember {
+        std::string cid;
+        std::uint8_t team;
+        WorldClock::time_point joinedAt;
+    };
+    std::vector<RewardMember> members;
     members.reserve(instance.members.size());
     for (const auto& [cid, member] : instance.members) {
-        members.emplace_back(cid, member.pvpTeam);
+        members.push_back(RewardMember{cid, member.pvpTeam, member.joinedAt});
     }
-    for (const auto& [cid, pvpTeam] : members) {
+    for (const RewardMember& rm : members) {
+        const std::string& cid = rm.cid;
         Entity* e = m_world.find_character(cid);
         if (e == nullptr) {
             continue;
         }
-        const bool won = pvpTeam == winnerTeam;
+        const bool won = rm.team == winnerTeam;
+        // Present for at least half of the match: from the join to the end.
+        const WorldClock::time_point joined = rm.joinedAt == WorldClock::time_point{} ? instance.started : rm.joinedAt;
+        const WorldClock::time_point::duration present = endedAt > joined ? endedAt - joined : WorldClock::time_point::duration::zero();
+        const bool presentEnough = present * 2 >= matchLength;
+        const auto marginAtLeast = [&](std::uint32_t percent) {
+            return cap > 0 && static_cast<std::uint64_t>(margin) * 100U >= static_cast<std::uint64_t>(cap) * percent;
+        };
+        int tier = 2;
+        if (presentEnough && marginAtLeast(50)) {
+            tier = 4;
+        } else if (presentEnough && marginAtLeast(25)) {
+            tier = 3;
+        }
         const char* table = nullptr;
-        if (opr) {
-            table = won ? "OutpostRushRewardT1" : "OutpostRushRewardLossT1";
+        if (war) {
+            table = "WarEvent";
+        } else if (opr || ctf) {
+            if (!won) {
+                table = opr ? "OutpostRushRewardLossT1" : "CaptureTheFlagRewardLossT1";
+            } else if (opr) {
+                table = tier == 4 ? "OutpostRushRewardT4" : tier == 3 ? "OutpostRushRewardT3" : "OutpostRushRewardT2";
+            } else {
+                table = tier == 4 ? "CaptureTheFlagRewardT4" : tier == 3 ? "CaptureTheFlagRewardT3" : "CaptureTheFlagRewardT2";
+            }
         } else if (won) {
             table = "Arena3v3Reward_Win";
         }
@@ -2251,8 +2417,9 @@ void Instances::grant_pvp_match_crates(Instance& instance, std::uint8_t winnerTe
         for (const GrantItem& item : items) {
             names += (names.empty() ? "" : ", ") + item.itemId + " x" + std::to_string(item.quantity);
         }
-        log::write("world: PvP %s match reward of %s (%s, %s): %s%s%s", instance.mode.c_str(), cid.c_str(), won ? "win" : "loss", table,
-                   names.c_str(), given.ok() ? "" : " (not given)", lost.empty() ? "" : " (some items lost: the bag is full)");
+        log::write("world: PvP %s match reward of %s (%s, %s, margin %u of %u): %s%s%s", instance.mode.c_str(), cid.c_str(),
+                   won ? "win" : "loss", table, margin, cap, names.c_str(), given.ok() ? "" : " (not given)",
+                   lost.empty() ? "" : " (some items lost: the bag is full)");
         m_world.quests().items_touched(*e);
     }
 }

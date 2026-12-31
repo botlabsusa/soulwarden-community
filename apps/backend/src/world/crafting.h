@@ -376,6 +376,40 @@ struct CraftingView {
  */
 [[nodiscard]] bool quest_recipe_supported(const gamedata::Recipe& recipe);
 
+/**
+ * Phase 20A: recipes the backend can craft: no unsupported cause, or a Gypsum Kiln / temporary quest recipe
+ * whose causes the crafting checks accept (quest recipes only while their quest is active).
+ */
+[[nodiscard]] std::size_t craftable_recipe_count(const gamedata::CraftingData& data);
+
+/**
+ * Phase 20R: @return True for a recipe whose only cause is the unlock or achievement rule and that a player learns or crafts with a
+ * learning item: a recipe with a RequiredAchievementID (a schematic or recipe item, a quest reward, or a salvage event grants it), or a
+ * recipe that takes a pattern item as an ingredient. A recipe with a required achievement also needs that achievement of the character.
+ */
+[[nodiscard]] bool learned_recipe_supported(const gamedata::Recipe& recipe);
+
+/** Phase 20R: @return True for a recipe that is only not known by default and has no learning item: the client treats it as known. */
+[[nodiscard]] bool unteachable_recipe_known(const gamedata::Recipe& recipe);
+
+/** Phase 20R: @return True for a house trophy upgrade (Furniture; causes: a house-item ingredient and the unlock rule). */
+[[nodiscard]] bool trophy_upgrade_supported(const gamedata::Recipe& recipe);
+
+/** Phase 20R: @return True for a rune upgrade (CutStone; cause: the gear score range) whose output has one fixed gear score. */
+[[nodiscard]] bool rune_upgrade_supported(const gamedata::Recipe& recipe, const gamedata::ItemCatalog* catalog);
+
+enum class LearnVerdict : std::uint8_t {
+    learned,
+    /** The item is not a schematic or recipe item that teaches a recipe. */
+    notLearningItem,
+    noEntity,
+    emptySlot,
+    /** The character has the achievement already: the item stays. */
+    alreadyKnown,
+    storage,
+};
+[[nodiscard]] const char* learn_verdict_text(LearnVerdict verdict);
+
 class Crafting {
 public:
     /** @param data The crafting data (game data), or null: each request is refused. */
@@ -448,6 +482,14 @@ public:
      *         category (or the item of `materials` at the index of the ingredient: the selection of the client), and the plan of the
      *         batch on a copy. No change.
      */
+    /**
+     * Phase 20R: the character uses the item of a bag slot. A schematic or recipe item that teaches a recipe (recipe_taught_by) is taken
+     * (one unit) and the character gets the Recipe achievement of the recipe, which the client reads for IsRecipeKnown.
+     */
+    LearnVerdict learn_from_bag(const std::string& characterId, std::uint32_t slot);
+    /** Phase 20R: @return The Recipe achievement that the item teaches (empty: none). */
+    [[nodiscard]] std::string recipe_taught_by(std::string_view itemId) const;
+
     [[nodiscard]] CraftPreview preview(const std::string& characterId, const std::string& recipeId, std::uint32_t quantity,
                                        std::optional<std::uint64_t> seed = std::nullopt, const std::vector<std::string>& perkItems = {},
                                        std::uint32_t upgrade = 0, const std::vector<std::string>& materials = {});

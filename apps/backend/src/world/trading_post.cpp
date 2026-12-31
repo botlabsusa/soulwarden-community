@@ -5,6 +5,9 @@
 #include <cmath>
 #include <unordered_set>
 
+#include "core/logging/log.h"
+#include "gamedata/poi_data.h"
+#include "server/hub/wire.h"
 #include "world/inventory.h"
 #include "world/solo_exchange.h"
 #include "world/storage_shed.h"
@@ -176,8 +179,40 @@ bool is_valid_listing_duration(std::uint32_t durationDays) {
     return durationDays == 1 || durationDays == 3 || durationDays == 7 || durationDays == 14 || durationDays == 28;
 }
 
+namespace {
+
+constexpr const char* kOpenTradingPostOption = "OpenTradingPostOption";
+constexpr std::array<std::uint8_t, 8> kContractIdPrefix = {'S', 'W', 'T', 'P', 'O', 'R', 'D', '1'};
+
+class TradingPostHandler final : public InteractionHandler {
+public:
+    explicit TradingPostHandler(TradingPost& post) : m_post(post) {}
+
+    [[nodiscard]] const char* name() const override { return "trading post"; }
+    [[nodiscard]] InteractionVerdict begin(Entity& character, const InteractionContext& context) override {
+        return m_post.begin_interaction(character, context);
+    }
+    void started(Entity& character, const InteractionContext& context) override {
+        m_post.started_interaction(character, context);
+    }
+    void end(Entity& character, const InteractionContext& context, InteractionEnd cause) override {
+        m_post.ended_interaction(character, context, cause);
+    }
+
+private:
+    TradingPost& m_post;
+};
+
+} // namespace
+
 TradingPost::TradingPost(World& world, state::Store& store, const gamedata::ItemCatalog* itemCatalog)
-    : m_world(world), m_store(store), m_itemCatalog(itemCatalog) {}
+    : m_world(world), m_store(store), m_itemCatalog(itemCatalog), m_handler(std::make_unique<TradingPostHandler>(*this)) {
+    const std::uint32_t optId = gamedata::interaction_option_id(kOpenTradingPostOption);
+    world.interactions().register_handler(gamedata::InteractionKind::tradingPost, optId, *m_handler);
+    world.interactions().register_handler(gamedata::InteractionKind::storage, optId, *m_handler);
+}
+
+TradingPost::~TradingPost() = default;
 
 std::uint64_t TradingPost::now_ns() const {
     const auto now = std::chrono::system_clock::now().time_since_epoch();
@@ -674,6 +709,116 @@ nlohmann::json TradingPost::order_to_json(const state::TradingPostOrderRow& row)
         {"gearScore", row.gearScore},
         {"perks", row.perks},
     };
+}
+
+std::array<std::uint8_t, 16> TradingPost::contract_id_for_order(std::uint64_t orderId) {
+    std::array<std::uint8_t, 16> out{};
+    std::copy(kContractIdPrefix.begin(), kContractIdPrefix.end(), out.begin());
+    for (int i = 0; i < 8; ++i) {
+        out[8 + static_cast<std::size_t>(i)] = static_cast<std::uint8_t>((orderId >> (56 - i * 8)) & 0xFFU);
+    }
+    return out;
+}
+
+std::optional<std::uint64_t> TradingPost::order_id_from_contract(const std::array<std::uint8_t, 16>& contractId) {
+    if (!std::equal(kContractIdPrefix.begin(), kContractIdPrefix.end(), contractId.begin())) {
+        return std::nullopt;
+    }
+    std::uint64_t id = 0;
+    for (int i = 0; i < 8; ++i) {
+        id = (id << 8U) | static_cast<std::uint64_t>(contractId[8 + static_cast<std::size_t>(i)]);
+    }
+    return id == 0 ? std::nullopt : std::optional<std::uint64_t>(id);
+}
+
+std::uint32_t TradingPost::item_id_crc(std::string_view itemId) {
+    const std::string lower = lower_ascii(itemId);
+    return server::hub::crc32(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(lower.data()), lower.size()));
+}
+
+bool TradingPost::has_open_post(const std::string& characterId) const {
+    return m_openPosts.find(characterId) != m_openPosts.end();
+}
+
+std::uint32_t TradingPost::open_settlement(const std::string& characterId) const {
+    const auto it = m_openPosts.find(characterId);
+    return it != m_openPosts.end() ? it->second.settlementId : 12U;
+}
+
+std::optional<std::uint32_t> TradingPost::find_bag_slot_for_sell(const std::string& characterId,
+                                                                 std::uint32_t itemCrc,
+                                                                 const InstanceId& itemInstanceId) const {
+    const auto holdings = m_world.inventory().holdings(characterId);
+    if (!holdings) {
+        return std::nullopt;
+    }
+    const bool hasInst = std::any_of(itemInstanceId.begin(), itemInstanceId.end(), [](std::uint8_t b) { return b != 0; });
+    if (hasInst) {
+        for (std::size_t i = 0; i < holdings->bag.slots.size(); ++i) {
+            const auto& slotOpt = holdings->bag.slots[i].item;
+            if (slotOpt && slotOpt->instance == itemInstanceId) {
+                return static_cast<std::uint32_t>(i);
+            }
+        }
+    }
+    if (itemCrc != 0) {
+        for (std::size_t i = 0; i < holdings->bag.slots.size(); ++i) {
+            const auto& slotOpt = holdings->bag.slots[i].item;
+            if (slotOpt && (slotOpt->flags & kItemLocked) == 0U && item_id_crc(slotOpt->itemId) == itemCrc) {
+                return static_cast<std::uint32_t>(i);
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<state::TradingPostOrderRow> TradingPost::find_order(std::uint64_t orderId) const {
+    return m_store.find_trading_order(orderId);
+}
+
+InteractionVerdict TradingPost::begin_interaction(Entity& character, const InteractionContext& context) {
+    (void)character;
+    if (context.object == nullptr) {
+        return InteractionVerdict::refused;
+    }
+    if (context.object->kind != gamedata::InteractionKind::tradingPost
+        && context.object->kind != gamedata::InteractionKind::storage) {
+        return InteractionVerdict::refused;
+    }
+    return InteractionVerdict::accepted;
+}
+
+void TradingPost::started_interaction(Entity& character, const InteractionContext& context) {
+    if (context.object == nullptr) {
+        return;
+    }
+    std::uint32_t settlementId = 12U;
+    const gamedata::PoiData* pois = m_world.options().poiData;
+    if (pois != nullptr && pois->loaded()) {
+        const std::uint16_t territory = pois->territory_at(context.object->position.x, context.object->position.y);
+        if (StorageShed::find_settlement(territory) != nullptr) {
+            settlementId = static_cast<std::uint32_t>(territory);
+        }
+    } else if (!context.object->region.empty()) {
+        if (const SettlementInfo* info = StorageShed::find_settlement_by_name(context.object->region)) {
+            settlementId = info->id;
+        }
+    }
+    m_openPosts[character.characterId] = OpenTradingPostSession{context.object->actor, settlementId};
+    const std::string mark = log::session_mark(character.owner, character.characterId);
+    const log::Context logContext(mark);
+    log::write("world: trading post: character %s opened settlement %u post", character.characterId.c_str(), settlementId);
+}
+
+void TradingPost::ended_interaction(Entity& character, const InteractionContext& context, InteractionEnd cause) {
+    (void)context;
+    (void)cause;
+    if (m_openPosts.erase(character.characterId) == 0) {
+        return;
+    }
+    const std::string mark = log::session_mark(character.owner, character.characterId);
+    const log::Context logContext(mark);
+    log::write("world: trading post: character %s closed post", character.characterId.c_str());
 }
 
 } // namespace soulwarden::backend::world

@@ -190,9 +190,34 @@ const char* topic_result_text(TopicResult result) {
     return "?";
 }
 
+/**
+ * Phase 20B-1: OpenInnScreen (action 70, option 6cb6b4f9) of an innkeeper. The client sends it after the close of the conversation
+ * (2473) when its player selects the Inn service. The handler accepts the use, as the mission board accepts OpenMissionBoardOption,
+ * so that the client opens its inn screen. It starts no conversation. The inn recall point and the inn check-in have no server
+ * message known for this client build: nothing is stored (docs/systems/persons.md).
+ */
+class InnScreenHandler final : public InteractionHandler {
+public:
+    [[nodiscard]] const char* name() const override {
+        return "inn screen";
+    }
+
+    [[nodiscard]] InteractionVerdict begin(Entity& character, const InteractionContext& context) override {
+        (void)character;
+        if (context.object == nullptr || context.object->kind != gamedata::InteractionKind::npc) {
+            return InteractionVerdict::refused;
+        }
+        return InteractionVerdict::accepted;
+    }
+};
+
+InnScreenHandler g_innScreen;
+
 Persons::Persons(World& world, const gamedata::ConversationData* data) : m_world(world), m_data(data) {
     // The person handler of OpenConversation: the base of stage 2.5a checks the reference, the option, and the range first.
     m_world.interactions().register_handler(gamedata::InteractionKind::npc, gamedata::interaction_option_id("OpenConversation"), *this);
+    // Phase 20B-1: the inn screen of an innkeeper (action 70).
+    m_world.interactions().register_handler(gamedata::InteractionKind::npc, gamedata::interaction_option_id("OpenInnScreen"), g_innScreen);
 }
 
 Revision Persons::selection_revision(const Entity& character) {

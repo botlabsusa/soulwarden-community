@@ -407,7 +407,12 @@ PvpFlagResult Factions::request_pvp_flag(Entity& character, bool enable, bool ff
         result.error = FactionError::notInWorld;
         return fill();
     }
-    const bool sanctuary = forceImmediate || m_world.in_settlement(character);
+    const bool inSettlement = m_world.in_settlement(character);
+    if (character.faction.inSanctuary != inSettlement) {
+        character.faction.inSanctuary = inSettlement;
+        character.faction.sanctuaryChanged = m_world.touch(character.id, ComponentKey::faction);
+    }
+    const bool sanctuary = forceImmediate || inSettlement;
     const std::uint64_t now = now_ns();
     if (enable) {
         if (character.faction.faction == gamedata::kNoFaction && !ffa) {
@@ -461,11 +466,27 @@ PvpFlagResult Factions::request_pvp_flag(Entity& character, bool enable, bool ff
 void Factions::tick() {
     const std::uint64_t now = now_ns();
     std::vector<EntityId> due;
+    std::vector<std::pair<EntityId, bool>> sanctuaryUpdates;
     for (const auto& [id, entity] : m_world.entities()) {
-        if (entity.kind == EntityKind::player && entity.faction.pendingPvpFlag
-            && entity.faction.pendingPvpTimepointNs != 0 && now >= entity.faction.pendingPvpTimepointNs) {
+        if (entity.kind != EntityKind::player) {
+            continue;
+        }
+        const bool inSettlement = m_world.in_settlement(entity);
+        if (entity.faction.inSanctuary != inSettlement) {
+            sanctuaryUpdates.emplace_back(id, inSettlement);
+        }
+        if (entity.faction.pendingPvpFlag && entity.faction.pendingPvpTimepointNs != 0
+            && now >= entity.faction.pendingPvpTimepointNs) {
             due.push_back(id);
         }
+    }
+    for (const auto& [id, inSettlement] : sanctuaryUpdates) {
+        Entity* character = m_world.find(id);
+        if (character == nullptr) {
+            continue;
+        }
+        character->faction.inSanctuary = inSettlement;
+        character->faction.sanctuaryChanged = m_world.touch(character->id, ComponentKey::faction);
     }
     for (const EntityId id : due) {
         Entity* character = m_world.find(id);
@@ -742,6 +763,12 @@ void Factions::tick_forts(std::uint64_t now) {
             if (fort.progress <= 0.0F) {
                 const float overflow = -fort.progress;
                 fort.ownerFaction = 0;
+                for (LandClaim& claim : m_world.world_entity().object.landClaims) {
+                    if (claim.territory == fort.territory && claim.ownerFaction != 0) {
+                        claim.ownerFaction = 0;
+                        m_world.touch(m_world.world_entity().id, ComponentKey::landClaims);
+                    }
+                }
                 fort.capturingFaction = leader.faction;
                 fort.progress = std::min(100.0F, overflow);
             }
@@ -752,6 +779,19 @@ void Factions::tick_forts(std::uint64_t now) {
         if (fort.progress >= 100.0F) {
             const std::uint8_t prevOwner = fort.ownerFaction;
             fort.ownerFaction = leader.faction;
+            // Phase 20B-1: the territory panel reads the owner of the claim of the territory.
+            {
+                Entity& worldEntity = m_world.world_entity();
+                for (LandClaim& claim : worldEntity.object.landClaims) {
+                    if (claim.territory == fort.territory) {
+                        const std::uint8_t owner = fort.ownerFaction >= 1 && fort.ownerFaction <= 3 ? fort.ownerFaction : 0;
+                        if (claim.ownerFaction != owner) {
+                            claim.ownerFaction = owner;
+                            m_world.touch(worldEntity.id, ComponentKey::landClaims);
+                        }
+                    }
+                }
+            }
             fort.capturingFaction = leader.faction;
             fort.progress = 100.0F;
             ++fort.takeovers;

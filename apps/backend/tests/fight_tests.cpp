@@ -166,6 +166,14 @@ std::vector<gamedata::CreatureSlice> test_slices() {
     gamedata::CreatureSlice rabbit = test_slice("slices/test/rabbit.dynamicslice", 0x22, kRabbitSlots);
     rabbit.behavior = test_behavior();
     rabbit.behavior->runSpeed = 0.0F;
+    // Phase 20E: a passive creature has no action that a generic attack can use.
+    for (gamedata::CreatureSlice::Action& action : rabbit.actions) {
+        if (action.name.rfind("Attack", 0) == 0) {
+            action.fragmentIndex = -1;
+            action.fragment.clear();
+        }
+    }
+    rabbit.ranged.clear();
     gamedata::CreatureSlice guard = test_slice("slices/test/guard.dynamicslice", 0x33, kGuardSlots);
     guard.behavior = test_behavior();
     guard.attacks = {bite()};
@@ -386,6 +394,8 @@ void behavior_data_file(const Options& options) {
         {json::array({2, 1.43333, json::array({json::array({0.566667, 2.18, 0.2, 0.0, "Slash", 4, "Physical", "Attack_01_Bite"})})})});
     document["slices"][1]["behavior"] = {{"sight", {65.0, 15.0}}, {"combatSight", {0.0, 0.0}}, {"leash", {75.0, 70.0}},
                                          {"speed", {0.0, 0.0}}};
+    // Phase 20E: the passive rabbit has no action for a generic attack.
+    document["slices"][1]["actions"][2] = {"Graze", "Graze", 7, false};
     document["kinds"][0]["damage"] = 0.85;
     std::filesystem::create_directories(options.workDirectory);
     const auto path = options.workDirectory / "fight-creatures.json";

@@ -767,6 +767,8 @@ private:
     std::unique_ptr<InteractionHandler> m_fixture;
     /** Phase 10A: the bind option of a camp (interactions.cpp, CampBindHandler). */
     std::unique_ptr<InteractionHandler> m_campBind;
+    /** Phase 20B-2: the teleporters (InteractTeleporter, action 82; interactions.cpp, TeleporterHandler). */
+    std::unique_ptr<InteractionHandler> m_teleporter;
     std::map<std::pair<gamedata::InteractionKind, std::uint32_t>, InteractionHandler*> m_handlers;
     std::map<gamedata::InteractionKind, InteractionHandler*> m_kindHandlers;
     /** The level objects whose state differs from the level data, or that have an entity, by their index. */

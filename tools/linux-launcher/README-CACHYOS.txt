@@ -121,3 +121,23 @@ IF SOMETHING GOES WRONG
   <game>/.soulwarden-wineprefix aside, and launch again.
 - Logs: ~/.local/state/soulwarden/logs/
 - Settings: ~/.config/soulwarden/linux-launcher.conf
+
+Bug reports on Wayland
+----------------------
+If the F12 bug report hotkey cannot be captured (pure Wayland with no X11 or
+XWayland key grab), bind this command to a desktop shortcut, replacing the path
+with the location of your launcher:
+    python3 /path/to/soulwarden-launcher-gui.py --bug-report
+The launcher's Bug Report panel shows the exact command for your installation.
+You can also use the Report a bug button. The launcher tries the existing
+screenshot tools in order (grim, gnome-screenshot, spectacle, scrot, import,
+then X11 XGetImage). If no screenshot can be taken, the report can be sent as
+text only. Clear "Include screenshot" to send a text-only report by choice.
+
+Trading Post and storage
+------------------------
+Sign in with the PvP MATCH panel and log into the game world, then click Open
+Trading Post & Storage. The Trading Post tab searches, buys, sells and cancels
+your own orders. The Storage tab shows each settlement, and searches, deposits
+and withdraws items. To sell or deposit, check your in-game bag and enter the
+bag slot number of the item (slots start at 0).

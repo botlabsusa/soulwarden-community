@@ -16,6 +16,7 @@
 
 #include "core/capture/http_capture.h"
 #include "core/logging/log.h"
+#include "server/rep/chat_messages.h"
 #include "gamedata/appearance_tables.h"
 #include "gamedata/combat_tables.h"
 #include "gamedata/ability_data.h"
@@ -61,6 +62,7 @@
 #include "service/rep_server.h"
 #include "state/identity.h"
 #include "state/store.h"
+#include "world/crafting.h"
 #include "world/world.h"
 
 // Standalone local backend for the New World client. It listens on loopback only.
@@ -292,6 +294,9 @@ int main(int argc, char** argv) {
     std::filesystem::create_directories(dataDirectory / "logs");
     service::bug_report_store().open(dataDirectory / "bugreports");  // Phase 19A
     log::open((dataDirectory / "logs" / "backend.log").string());
+    if (server::rep::social_capture_enabled_by_env()) {
+        server::rep::configure_social_capture(dataDirectory / "logs" / "social-capture.log");
+    }
     if (options.capture) {
         capture::enable((dataDirectory / "captures" / "http").string());
     }
@@ -740,10 +745,10 @@ int main(int argc, char** argv) {
         return std::nullopt;
     };
     if (craftingData.load(gameDataDirectory.string()) && craftingData.match_catalog(itemCatalog) && craftingData.match_achievements(progression_bit)) {
-        log::write("backend: crafting data loaded from %s (format %llu: %zu recipes, %zu of them crafted in this stage, %zu station rows, %zu "
+        log::write("backend: crafting data loaded from %s (format %llu: %zu recipes, %zu craftable, %zu station rows, %zu "
                    "ingredient categories; %zu authored station keys with no row)",
                    (gameDataDirectory / gamedata::kCraftingDataFile).string().c_str(), static_cast<unsigned long long>(craftingData.format()),
-                   craftingData.recipes().size(), craftingData.supported_count(), craftingData.stations().size(),
+                   craftingData.recipes().size(), world::craftable_recipe_count(craftingData), craftingData.stations().size(),
                    craftingData.category_count(), craftingData.missing_stations().size());
         if (craftingData.format() < 2) {
             log::write("backend: the crafting data has the format 1 (stage 3.7a): no refining, no reward progress, and no cooldown. Make the "

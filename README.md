@@ -13,7 +13,7 @@ This is an independent community project with no affiliation with Amazon Games. 
 
 ---
 
-## What's Included (Through Phase 19 · Schema v34)
+## What's Included (Through Phase 20 · Schema v35)
 
 ### Combat, Builds & Progression
 - **Caps & Core Progression:** Level 70, Gear Score 800, Trade Skill 250, Rested XP, and Trade Skill Aptitude rollover across all 17 eligible skills (1/3, 2/3, 3/3 reward crates + Emerald Gypsum daily cap).
@@ -33,7 +33,7 @@ This is an independent community project with no affiliation with Amazon Games. 
 - **Soul Trials & Daily Rotation:** MSQ own-level Soul Trials (Motherwell, Liang, Nihilo, Adiana, Isabella, Dracula), 5 seasonal solo trials, and deterministic **Daily Soul Trial rotation** (3 of 19 per UTC day with `DailySoloTrials` rewards).
 - **Solo-Scaled Raids & 10-Player Trials:** **Hive of Gorgons** (`nw_raid_cutlasskeys_00`, Lv 65), **Isle of Night** (`nw_raid_monarchbluff_00`, Lv 70), **The Hatchery** (`TrialSeason01`), and **The Winter Rune Forge** (`TrialSeason04`) with mode-keyed solo latches.
 - **MSQ & Quests:** Temporary quest recipe unlocks, territory/cyclic-puzzle/item-use tasks, slayer-script puzzle tasks, camp bind options, entitlement-only salvage boxes, the Phase 11 `lowermine` POI extraction, the Phase 12 Ghazi `p4` slot alias and Community-Edition POI fallback, and the Phase 13 fishing quest tasks and corruption trail proximity events (**230 / 255** MSQ quests and **770 / 2,147** overall quests completable); and Mounts & Riding.
-- **World & Character Polish (Phase 10A):** TauntAI forces and holds a normal creature's target for 4 seconds (elites and bosses ignore it); Titles unlock from the 14 Title achievements and the equipped title persists (`list_titles` / `equip_title`); camp binds are saved per character. SQLite schema v34 adds `character_titles` and `character_camp_binds`.
+- **World & Character Polish (Phase 10A):** TauntAI forces and holds a normal creature's target for 4 seconds (elites and bosses ignore it); Titles unlock from the 14 Title achievements and the equipped title persists (`list_titles` / `equip_title`); camp binds are saved per character. SQLite schema v35 adds `character_titles` and `character_camp_binds`.
 - **World Polish (Phase 11):** Day/Night fishing bait loot follows the world clock: the `Day` / `Dusk` / `Night` / `Dawn` phase tags of the `DayNightFishBait` and `DayNightFishRareBait` loot buckets match the current `WorldTime` phase, and with `MatchOne` a numeric tag (`MinContLevel`) stays a required gate. The `lowermine` POI (40419, from its sibling row 40438) is extracted by `tools/gamedata/pois.py`. A read-only admin lore view, `GET /admin/v1/characters/{character}/lore`, lists the lore pages a character read. Schema stays v34.
 - **MSQ Push (Phase 12):** `1625_Ghazi_p4` offers and hands in `1625_0202_pastprologue` and `1624_0301_wateringtheseed` on the real Brimstone cave slot of `1625_Ghazi_p6`. The **Community-Edition POI fallback** is a CE approximation for quest tasks whose POI has no shape in `poi-data.json` (and for the two blank-`POITag` main story tasks): arrival counts within 55 m of a real quest pin (`OverrideLocation`) or a verified fit point of the game data. Authentic `poi-data.json` shapes always take precedence, and the fallback applies only when no tag of the task has a shape. Schema stays v34.
 - **Quest Completion (Phase 13):** The fishing quest tasks run from the fishing actions: equip, cast, hook, and reel, and catches of any fish, of a named fish, and by weight or length (`TargetThreshold`), covering the task types 69–72 and 75–78 (+6 quests). The corruption trail proximity placements `17_IQ_CorruptionTrail_01..12` give the game event of their own variant, so the trail tasks of `Quest_28002` are supported (+1 MSQ). End-to-end quest chain tests (`P13C1`–`P13C3`) cover the fishing questline (accept, catches, hand-in and reward), the Ghazi `p4` chain at the slot of `p6` (offer, scroll, hand-in, next offer), and the CE POI fallback of `12A_MSQ_13_StormBeach`. Schema stays v34.
@@ -66,6 +66,15 @@ This is an independent community project with no affiliation with Amazon Games. 
 - **Windows Guest Launcher (`SoulwardenGuestLauncher.exe`):** Sleek **"Soulwarden Community Edition"** maximized launcher with zero admin controls, Guest Sign In, SHA-256 auto-patching, Join match buttons, and F12 bug reporting.
 - **Linux Steam-Free Guest Launcher (`tools/linux-launcher/`):** Maximized Tk/GTK **"Soulwarden Community Edition"** GUI launching directly through GE-Proton 11 + `umu-launcher` with no Steam client required, plus Join match buttons and F12 bug reporting.
 
+
+### Native In-Game Windows, Social & Phase 20 Polish (Schema v35)
+- **Native In-Game Storage & Trading Post (Phases 20N, 20M):** Open settlement Storage Sheds and the Trading Post natively in-game, sharing live state with the Guest Launcher **Trading Post** and **Storage** tabs (Phase 20C, `/v1/market`, `/v1/storage`).
+- **Native PvP Flag & Match Queues (Phase 20P):** Toggle open-world PvP and queue for 3v3 Arena, Outpost Rush, War (Brightwood Fortress), and Capture the Flag natively in-game or from the Guest Launchers, with tiered PvP reward crates across all four modes (Phase 20B-2). Unflagged players remain immune.
+- **Chat, Titles, Achievements & Social Windows (Phase 20F):** **Global** and **Area (100 m)** chat (Phase 20F-1), native **Titles** (Phase 20F-2), native **Achievements** (Phase 20F-3), and solo-offline replies for **Groups** (Phase 20F-4), **Player Trade** (Phase 20F-5), and **Companies** (Phase 20F-6) so none of the social windows hang.
+- **Quests, Combat, Travel & Recipes (Phases 20B, 20D, 20E, 20R):** Quest support expanded to **1,920+ / 2,147** (0 stranded, `09A_M5` unblocked), generic creature attacks and creature special effects (totem healing, Medusa gaze, nest spawns, corruption barbs), fixed world teleporters & Necropolis pads, recipe learning with trophy/rune upgrades and learning-item loot sources, and per-character persisted client settings (**schema v35** `character_client_settings`).
+- **Bug Reports & Wayland Fallback (Phase 20A):** F12 bug reporting with automatic screenshot capture, text-only fallback, and Linux Wayland fallback.
+- **Documentation:** [COMMUNITY-EDITION.md](COMMUNITY-EDITION.md), [Field Guide](docs/SOULWARDEN-CE-FIELD-GUIDE.md), [Roadmap](docs/ROADMAP.md), and system pages under [`docs/systems/`](docs/systems/) ([PvP](docs/systems/pvp.md), [Chat](docs/systems/chat.md), [Storage](docs/systems/storage.md), [Trading Post](docs/systems/trading-post.md), [Bug Reports](docs/systems/bug-reports.md), [Mounts](docs/systems/mounts.md), [Fishing](docs/systems/fishing.md), [Launchers](docs/systems/launchers.md)).
+
 ---
 
 ## Quick Start
@@ -78,7 +87,7 @@ Requirements: Linux x86_64, `clang++` (C++20), `cmake` 3.25+, `ninja`, `python3`
 # Build the backend binary (outputs apps/backend/dist/soulwarden-backend)
 ./tools/build-soulwarden-backend.sh
 
-# Run the backend test suite (1,446 cases, in-memory SQLite)
+# Run the backend test suite (1,532 cases, in-memory SQLite)
 ./tools/test-soulwarden-backend.sh
 ```
 

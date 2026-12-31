@@ -1,7 +1,5 @@
 # Crafting
 
-> **Soulwarden Community status:** The notes below describe the upstream stages. Soulwarden Community adds player housing (215 settlement house plots, Recall to House, and up to 5 trophy buffs, tables `character_houses` and `character_house_items`) and a Global Storage Shed shared across 16 settlements (table `character_storage_items`, `/admin/v1/storage`). The crafting storage search still returns an empty result, and the storage shed window of the client does not show the shed. See [COMMUNITY-EDITION.md](../../COMMUNITY-EDITION.md).
-
 Read this document before a change of the crafting: the craft request of a client at a station or a camp, the recipes and the station
 rows, the plan of the materials and of the output, the craft batch and its jobs, the progress message, the empty storage search of the
 crafting screen, the station variants of decision D1, from stage 3.7b refining, the bonus items of decision D2, the trade skill
@@ -350,6 +348,47 @@ decision of the user, decision of the orchestrator, decision of an agent.
 - Stage 1.8d: the refine of a recipe counts for TaskCraftRecipe too (case QD9) [live F and B1 of stage 1.8d; agent]. The Light Ration of
   06_boarfeast (`Procedural_HealthRecoveryT1`, cooking at the camp) has IsRefining 1 in the data, and its task is TaskCraftRecipe: with
   only the refine event the cooking did not count. A craft does not count for TaskRefineRecipe.
+
+- Phase 20R (recipe learning, trophy and rune upgrades):
+  - Learning: a schematic or recipe item teaches its Recipe achievement. The names follow the data: a furniture schematic or a recipe item
+    is its achievement (`Schematic_House_...`, `Recipe_...`), a weapon schematic drops `Schematic_` (`Schematic_X` -> `X`), and a Hercyne
+    schematic adds `Learn_` (`SchematicHercyne_X` -> `Learn_SchematicHercyne_X`). Using the item (request 2917, when it is not a consumable)
+    or salvaging it (request 1733, when it is not gear and not a loot container) writes the achievement, sends it, and takes one unit of the
+    item. A character that has the achievement already keeps the item.
+  - The craft check accepts a recipe whose only cause is the unlock or achievement rule when the character has its RequiredAchievementID,
+    or when the recipe is not known by default and takes a pattern item as an ingredient. The recipes of the Salvage and BetaRewards
+    categories, of the seasonal-server table, and the Voidbent recipes stay refused. The 8 recipes whose achievement nothing grants
+    (`16_Side_19`, `Lore_unlock_Memorials_Title_01_01`) stay locked. A recipe that is only not known by default and has no learning item
+    is described below.
+  - Trophy upgrades (37, `House_HousingItem_Buff_*`): the previous-tier house trophy is an ingredient of the item catalog, taken from the
+    bag and the quick slots like the other ingredients.
+  - Rune upgrades (27): the output has one fixed gear score (700 to 700), and the new instance gets it.
+  - The craftable count counts these recipes (3,129 after this commit; 2,132 before). Cases P20R1, P20R3, P20R5.
+  - Recipes with no learning item: the 4,523 recipes whose only cause is the unlock rule, that are not known by default, and that have no
+    achievement rule and no pattern ingredient are treated as known. The client's IsRecipeKnown (0x2E5E720) does not read bKnownByDefault.
+    The excluded rows (seasonal-server, Salvage, beta, deprecated) stay refused, and the 8 achievement-only recipes stay locked. The trade
+    skill rank, the station, and the ingredients are still checked. The craftable count is 7,652, including these recipes. Case P20R6.
+
+- Phase 20R (loot sources for learning items): 635 recipes that a schematic, recipe item, or pattern teaches use 503 learning items
+  that have no drop, shop, or quest source in the extracted data (the rows of `no-source.tsv` marked "no drop/shop/quest found").
+  `tools/gamedata/learning_loot_sources.py` generates the mapping `apps/backend/src/world/learning_loot_data.cpp`, and
+  `world/learning_loot.cpp` adds the items to loot. The rule:
+  - Trade skill and source: a Furnishing schematic goes to the furniture chests (`ContainerLootSmallLeveled`, `ContainerLootLarge`);
+    a Cooking recipe goes to the provision chests (`ContainerLootCookingSmall`, `ContainerLootCookingLarge`); a gear pattern or a
+    weapon or Hercyne schematic (Armoring, Weaponsmithing, Engineering, Arcana, Jewelcrafting) goes to creature kills of the master
+    loot table (`CreatureLootMaster`, when the loot gate of the kill passed) and to elite chests (`ChestLootElite`).
+  - Tier: the tier of the item, or, for an item of tier 0, the band of the recipe level (below 50: 1, below 100: 2, below 150: 3,
+    below 200: 4, else 5). The content level of the chest or the level of the creature gives the band 1: 1-19, 2: 20-34, 3: 35-49,
+    4: 50-59, 5: 60 and more. An item drops only in its own band.
+  - Region: a furniture schematic of a style drops in the regions of that style: Settler in Windsward, Monarchs Bluffs, Everfall, and
+    First Light; Pirate in Cutlass Keys; Dynasty in Ebonscale Reach (Dunwood); Legion in Brimstone Sands. A style keeps its region only when a placed furniture chest of that region is in the tier band of the schematic; otherwise the schematic drops in each region of its band. In the placed chests this keeps the region only for the 17 Settler schematics of tier 2: Ebonscale Reach, Brimstone Sands, and Cutlass Keys have furniture chests only at content level 60 and more, and the Settler regions have none in bands 3 and 4. A schematic with no style,
+    and every cooking or gear item, drops in each region. Creature kills have no region in their loot context, so they match tier only.
+  - Rate: one roll of a mapped source adds at most one learning item, with a chance of 1 percent, and the item is chosen uniformly
+    from the items that fit. The existing schematic chances of the chest roots are about 1.5 percent (small leveled chests), 2 percent
+    (small provision chests), 4.4 percent (elite chests), 5 percent (large provision chests), and 9.8 percent (large chests), so the
+    added chance is at or below the smallest of them. The existing drops are not changed: the item is appended after the roll.
+  - Quest rewards, quest drops, gathering, trials, item containers, and the other chest roots are not mapped, so their drops stay as
+    they are. Cases P20R7, P20R8, P20R9.
 
 ## Commands
 

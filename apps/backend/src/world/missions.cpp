@@ -7,6 +7,7 @@
 #include "gamedata/progression_tables.h"
 #include "gamedata/quest_data.h"
 #include "world/interactions.h"
+#include "world/factions.h"
 #include "world/world.h"
 
 namespace soulwarden::backend::world {
@@ -1312,7 +1313,13 @@ void Missions::child_spawned(const std::string& key, Entity& entity) {
         const auto at = std::lower_bound(claims.begin(), claims.end(), territory,
                                          [](const LandClaim& claim, std::uint16_t value) { return claim.territory < value; });
         if (territory != 0 && (at == claims.end() || at->territory != territory)) {
-            claims.insert(at, LandClaim{territory, entity.object.projects});
+            LandClaim claim{territory, entity.object.projects};
+            // Phase 20B-1: the faction owner of the territory from its Fort Control Point (0: none).
+            if (const FortControlPoint* fort = m_world.factions().fort_in_territory(territory);
+                fort != nullptr && fort->ownerFaction >= 1 && fort->ownerFaction <= 3) {
+                claim.ownerFaction = fort->ownerFaction;
+            }
+            claims.insert(at, std::move(claim));
             m_world.touch(world.id, ComponentKey::landClaims);
         }
     }

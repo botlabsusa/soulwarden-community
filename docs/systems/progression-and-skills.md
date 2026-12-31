@@ -233,6 +233,13 @@ tools/world bar NAME greataxe 0 Ability_Greataxe_Charge  # put an ability on a p
 - Stage QG1: the territory info panel on the right of the map (a click on a territory row) needs the land claim manager (globalgde, research
   territories.md W1, W2), which the backend does not send: it shows placeholder text and values that are not the standing of the
   character. Only its "Unlock Standing Bonus N" is the token count. The rows of the territories panel show the standing correctly.
+- Phase 20B-1: the LandClaimManager state (type 3086) sends the owner faction of each claim from the Fort Control Point of that territory
+  (1 Syndicate, 2 Marauder, 3 Covenant; 0 when no fort has such an owner), and updates it when the fort changes hands or becomes neutral.
+  The territory level is encoded from the claim, but it is 0: the backend has no town project levels or territory levels. The four
+  governance fees stay 0 with isValid 0: the server knows only its single trading post tax, and which of the four fees that tax
+  corresponds to is not established. No owning company, player name, claimed time, conflict, or influence values are known, so they stay 0.
+  The world entity is shared by all sessions, so this state does not carry a character's own standing; the rows of the territories panel
+  still show that standing. Test: P20B1C. Needs an in-client check.
 
 - The node list of the point state (slot 67) of a fragment replaces the list of the client.
   Do not send a fragment with a part of the nodes: the client then shows only that part.

@@ -286,7 +286,7 @@ BugReportStore::AddResult BugReportStore::add(BugReport& report, const std::stri
     if (ec) {
         return AddResult::error;
     }
-    if (!write_atomic(dir / image_name(report.screenshotMime), image) || !write_atomic(dir / "report.json", text)) {
+    if ((!image.empty() && !write_atomic(dir / image_name(report.screenshotMime), image)) || !write_atomic(dir / "report.json", text)) {
         std::filesystem::remove_all(dir, ec);
         return AddResult::error;
     }
@@ -333,6 +333,9 @@ std::optional<std::string> BugReportStore::screenshot(const std::string& id, std
         path = dir_of(id) / image_name(report->screenshotMime);
     }
     mime = report->screenshotMime;
+    if (report->screenshotBytes == 0 || mime.empty()) {
+        return std::nullopt;
+    }
     return read_file(path);
 }
 

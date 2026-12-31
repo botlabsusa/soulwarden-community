@@ -1,7 +1,5 @@
 # Gathering
 
-> **Soulwarden Community status:** Fishing (stage 3.6b) is implemented in Soulwarden Community: the cast, hook, and reel loop of the client fishing messages, with personal bests kept in SQLite (table `character_fishing_records`, schema v26 and later) and `/admin/v1/fishing`. The fishing data comes from `tools/gamedata/fishing.sh`. See [COMMUNITY-EDITION.md](../../COMMUNITY-EDITION.md).
-
 Read this document before a change of the gathering of the world: the natural nodes, the capital nodes, the skinning of a creature
 body, the tools, the rank gate, the work, the materials, the trade skill experience, the depletion, and the respawn. The wire contracts
 are in the protocol notes (section 4.44). The interaction base (the request, the reply, the timed use, the cancels) is in

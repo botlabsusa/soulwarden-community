@@ -1124,6 +1124,7 @@ CastVerdict Abilities::press_entity(Entity& entity, SessionId session, const Abi
     cast.ends = now + cast.plan.length;
     cast.place = character->position;
     cast.yaw = std::isfinite(press.yaw) ? press.yaw : 0.0F;
+    cast.aimPoint = press.target;
     cast.itemId = item->itemId;
     cast.slot = Combat::weapon_slot_in_hand(*character).value_or(0);
     cast.gearScore = item->gearScore;
@@ -1879,7 +1880,8 @@ void Abilities::close_volley(Cast& cast, const char* why) {
     }
 }
 
-bool Abilities::confirm(SessionId session, std::uint16_t input, bool self, float yaw, bool locked) {
+bool Abilities::confirm(SessionId session, std::uint16_t input, bool self, float yaw, bool locked,
+                        std::optional<state::WorldPosition> target) {
     Entity* character = m_world.entity_of(session);
     if (character == nullptr) {
         return false;
@@ -1906,6 +1908,10 @@ bool Abilities::confirm(SessionId session, std::uint16_t input, bool self, float
     // of the aim on its place of the bar (finding S6-R2).
     press.locked = locked;
     press.expected = aim.ability;
+    // Phase 20B-1: the aimed point of the click (not of the self cast).
+    if (!self) {
+        press.target = target;
+    }
     if (std::isfinite(yaw)) {
         press.yaw = yaw;
     }
@@ -1981,11 +1987,30 @@ void Abilities::spawn_summon(std::uint64_t number) {
         return;
     }
     // The place: CharRelPosOffsetY of the spell row in front of the caster (the direction of the press), on the ground
-    // (NoTargetSpawnFromRaycast; the navigation data gives the floor). An area of a self spell (Sacred Ground): at the caster.
+    // (NoTargetSpawnFromRaycast; the navigation data gives the floor). An area of a self spell (Sacred Ground): at the caster, or
+    // (Phase 20B-1) at the aimed point of the click that confirmed it, clamped to the CastDistance of its spell (25 m); a self cast or a
+    // confirm with no target data keeps the caster.
     const gamedata::SpellRow* row = m_data->spell(plan.spell);
     const float ahead = row != nullptr && plan.role == SpellRole::summon ? row->cells.number("CharRelPosOffsetY") : 0.0F;
     const std::array<float, 2> front = direction_of(cast.yaw);
     state::WorldPosition place{caster->position.x + front[0] * ahead, caster->position.y + front[1] * ahead, caster->position.z};
+    if (cast.plan.kind == AbilityKind::sacredGround && cast.aimPoint && !cast.self) {
+        const state::WorldPosition& aim = *cast.aimPoint;
+        const float range = row != nullptr && row->castDistance > 0.0F ? row->castDistance : 25.0F;
+        const float dx = aim.x - caster->position.x;
+        const float dy = aim.y - caster->position.y;
+        const float distance = std::sqrt(dx * dx + dy * dy);
+        place = aim;
+        if (distance > range && distance > 0.0F) {
+            const float scale = range / distance;
+            place.x = caster->position.x + dx * scale;
+            place.y = caster->position.y + dy * scale;
+            place.z = caster->position.z + (aim.z - caster->position.z) * scale;
+        }
+        log::write("world: ability: Sacred Ground of %s at the aimed point %.1f %.1f %.1f (%.1f m from the caster, range %.1f m)",
+                   caster->name.c_str(), static_cast<double>(place.x), static_cast<double>(place.y), static_cast<double>(place.z),
+                   static_cast<double>(std::min(distance, range)), static_cast<double>(range));
+    }
     if (const std::optional<float> ground = m_world.navigation(caster->space).ground_height(place); ground && std::fabs(*ground - caster->position.z) < 3.0F) {
         place.z = *ground;
     }

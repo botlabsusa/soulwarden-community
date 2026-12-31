@@ -27,7 +27,9 @@
 //         the return to the provider, the success event of the row) is supported; a template whose board missions have an override with no
 //         rule is not
 
+#include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -731,6 +733,72 @@ void manifest_rows(const Options&) {
     check(manifest["counts"]["boards"] == 2 && manifest["counts"]["boardMissions"] == 3, "the counts: 2 boards, 3 board missions of the data");
 }
 
+/** P20B1C: an owned territory sends its owner faction and its territory level. */
+void p20b1_owned_territory(const Options&) {
+    Boards shop;
+    world::FortControlPoint fort;
+    fort.poiId = 9001;
+    fort.territory = 6;
+    fort.x = 5000.0F;
+    fort.y = 5000.0F;
+    fort.ownerFaction = 2;
+    shop.host.world.factions().register_fort(fort);
+    shop.start();
+    world::Entity* entity = shop.host.world.find(shop.host.world.world_entity_id());
+    check(entity != nullptr && entity->object.landClaims.size() == 2, "the world entity has the claims of territories 6 and 7");
+    if (entity == nullptr || entity->object.landClaims.size() != 2) {
+        return;
+    }
+    check(entity->object.landClaims[0].ownerFaction == 2 && entity->object.landClaims[1].ownerFaction == 0,
+          "territory 6 takes the Marauder owner of its fort; territory 7 has no owner");
+    check(entity->object.landClaims[0].level == 0 && entity->object.landClaims[1].level == 0,
+          "with no town project level on the server the territory level is 0");
+    entity->object.landClaims[0].level = 3;
+    const Bytes encoded = server::rep::encode_land_claim_state(*entity, server::rep::View::observer, shop.host.clock);
+    const std::uint64_t version = entity->changed.at(world::ComponentKey::landClaims);
+    const std::vector<std::pair<std::uint16_t, std::vector<std::uint32_t>>> claims{{6, {crc(kProject)}}, {7, {crc(kProject)}}};
+
+    // The quiet state of the same claims differs from the encoded state in exactly the level byte and the faction byte.
+    const Bytes expected = expected_land_claims(claims, version);
+    check(encoded.size() == expected.size(), "the owned state has the same length as the quiet state");
+    std::vector<std::size_t> differences;
+    if (encoded.size() == expected.size()) {
+        for (std::size_t i = 0; i < encoded.size(); ++i) {
+            if (encoded[i] != expected[i]) {
+                differences.push_back(i);
+            }
+        }
+    }
+    const bool two = differences.size() == 2;
+    check(two && encoded[differences[0]] == 3 && encoded[differences[1]] == 2,
+          "exactly two bytes change: the territory level 3 and the owner faction 2");
+    if (two) {
+        server::hub::Writer summary;
+        summary.u8(0);
+        summary.size(1);
+        summary.u32(crc(kProject));
+        summary.u8(6);
+        summary.u32(0);
+        summary.u8(0);
+        const Bytes one = summary.data();
+        const auto found = std::search(expected.begin(), expected.end(), one.begin(), one.end());
+        check(found != expected.end()
+                  && differences[0] == static_cast<std::size_t>(found - expected.begin()) + one.size() - 1,
+              "the level is the territory level of the first claim in field 15");
+        // 63-byte owner record: the faction byte is followed by 8 bytes of time, then the second owner record (63 bytes).
+        entity->object.landClaims[0].ownerFaction = 0;
+        entity->object.landClaims[1].ownerFaction = 2;
+        const Bytes other = server::rep::encode_land_claim_state(*entity, server::rep::View::observer, shop.host.clock);
+        check(other.size() == encoded.size() && other[differences[1]] == 0 && differences[1] + 63 < other.size()
+                  && other[differences[1] + 63] == 2,
+              "the owner faction is at the same place of the owner record of each claim");
+        entity->object.landClaims[1].ownerFaction = 0;
+        entity->object.landClaims[0].level = 0;
+        check(server::rep::encode_land_claim_state(*entity, server::rep::View::observer, shop.host.clock) == expected,
+              "with no owner and no level the state is the quiet state again");
+    }
+}
+
 } // namespace
 
 std::vector<Case> mission_board_cases() {
@@ -746,6 +814,7 @@ std::vector<Case> mission_board_cases() {
             {"QG6AI", "mission boards QG6a (I9, MP-10): two characters at the board", two_sessions},
             {"QG6AK", "mission boards QG6a: no mission data", no_data},
             {"QG6AM", "mission boards QG6a (I2): the world entity and its LandClaimManager state (the town screen)", world_entity},
+            {"P20B1C", "mission boards: an owned territory sends its owner faction and its level", p20b1_owned_territory},
             {"QG6AL", "mission boards QG6a (I8): the support manifest of the mission templates of the boards", manifest_rows}};
 }
 

@@ -456,7 +456,7 @@ void older_schemas(const Options& options) {
                              && store.list_quest_repeats(kCharacterA).empty() && store.faction(kCharacterA).faction == 0
                              && store.list_mission_offers(kCharacterA).empty() && store.list_faction_offers(kCharacterA).empty()
                              && store.list_daily_bonuses(kCharacterA).empty() && store.list_instance_members().empty() && store.list_shop_cooldowns(kCharacterA).empty() && store.list_houses(kCharacterA).empty() && store.list_all_house_items(kCharacterA).empty() && store.list_storage_items(kCharacterA).empty() && store.list_trading_orders(std::nullopt, kCharacterA).empty();
-        check(made && opened && schema_version(path) == 34 && kept && owned && written && oldItem && progressed && owns && claimed && bagged
+        check(made && opened && schema_version(path) == 35 && kept && owned && written && oldItem && progressed && owns && claimed && bagged
                   && timed && gathered && cooled && quested && awarded && repeated && factioned && missioned && factionBoards && instanced
                   && deleted,
               "a database of schema version " + std::to_string(version)

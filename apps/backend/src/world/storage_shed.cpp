@@ -3,8 +3,12 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <cstring>
+#include <limits>
 #include <sstream>
 
+#include "gamedata/poi_data.h"
+#include "core/logging/log.h"
 #include "world/inventory.h"
 #include "world/world.h"
 
@@ -76,6 +80,7 @@ const char* storage_error_text(StorageError error) {
         case StorageError::badQuantity: return "invalid quantity";
         case StorageError::notFound: return "storage item not found";
         case StorageError::weightLimitExceeded: return "storage shed weight limit exceeded";
+        case StorageError::shedFull: return "storage shed slot limit exceeded";
         case StorageError::bagFull: return "player bag is full";
         case StorageError::unknownItem: return "unknown item in catalog";
         case StorageError::storeFailed: return "database storage error";
@@ -83,11 +88,50 @@ const char* storage_error_text(StorageError error) {
     return "unknown storage error";
 }
 
+namespace {
+
+constexpr const char* kOpenStorageOption = "OpenStorageOption";
+constexpr std::array<std::uint8_t, 8> kStorageInstanceTag = {'S', 'W', 'S', 'H', 'E', 'D', 0x00, 0x01};
+constexpr std::size_t kMaxReplicatedStorageKeys = 30;
+
+class StorageShedHandler final : public InteractionHandler {
+public:
+    explicit StorageShedHandler(StorageShed& shed) : m_shed(shed) {}
+
+    [[nodiscard]] const char* name() const override {
+        return "storage shed";
+    }
+    [[nodiscard]] InteractionVerdict begin(Entity& character, const InteractionContext& context) override {
+        return m_shed.begin_interaction(character, context);
+    }
+    void started(Entity& character, const InteractionContext& context) override {
+        m_shed.started_interaction(character, context);
+    }
+    void end(Entity& character, const InteractionContext& context, InteractionEnd cause) override {
+        m_shed.ended_interaction(character, context, cause);
+    }
+
+private:
+    StorageShed& m_shed;
+};
+
+} // namespace
+
 StorageShed::StorageShed(World& world,
                          state::Store& store,
                          const gamedata::ItemCatalog* itemCatalog,
                          const gamedata::HousingData* housingData)
-    : m_world(world), m_store(store), m_itemCatalog(itemCatalog), m_housingData(housingData) {}
+    : m_world(world),
+      m_store(store),
+      m_itemCatalog(itemCatalog),
+      m_housingData(housingData),
+      m_handler(std::make_unique<StorageShedHandler>(*this)) {
+    world.interactions().register_handler(gamedata::InteractionKind::storage,
+                                          gamedata::interaction_option_id(kOpenStorageOption),
+                                          *m_handler);
+}
+
+StorageShed::~StorageShed() = default;
 
 const std::vector<SettlementInfo>& StorageShed::settlements() {
     static const std::vector<SettlementInfo> kSettlements = {
@@ -363,6 +407,13 @@ StorageOpResult StorageShed::deposit(const std::string& characterId,
     }
 
     const std::string perksStr = join_perks(item.perks);
+    const auto existingRows = m_store.list_storage_items(characterId, settlementId);
+    if (existingRows.size() + needed_new_slots(existingRows, item.itemId, moveQty, item.gearScore, perksStr) > kMaxStorageSlots) {
+        res.error = StorageError::shedFull;
+        res.currentWeightTenths = curWeight;
+        res.maxWeightTenths = maxWeight;
+        return res;
+    }
     {
         state::Store::Batch batch(m_store);
         if (!batch.open()) {
@@ -385,6 +436,7 @@ StorageOpResult StorageShed::deposit(const std::string& characterId,
     }
     res.currentWeightTenths = current_weight_tenths(characterId, settlementId);
     res.maxWeightTenths = maxWeight;
+    sync_open_shed_if_active(characterId, settlementId);
     return res;
 }
 
@@ -455,6 +507,7 @@ StorageOpResult StorageShed::withdraw(const std::string& characterId,
     res.item = row;
     res.currentWeightTenths = current_weight_tenths(characterId, row.settlementId);
     res.maxWeightTenths = max_weight_tenths(characterId, row.settlementId);
+    sync_open_shed_if_active(characterId, row.settlementId);
     return res;
 }
 
@@ -496,6 +549,13 @@ StorageOpResult StorageShed::transfer(const std::string& characterId,
         res.maxWeightTenths = targetMax;
         return res;
     }
+    const auto targetExisting = m_store.list_storage_items(characterId, targetSettlementId);
+    if (targetExisting.size() + needed_new_slots(targetExisting, src.itemId, moveQty, src.gearScore, src.perks) > kMaxStorageSlots) {
+        res.error = StorageError::shedFull;
+        res.currentWeightTenths = targetCur;
+        res.maxWeightTenths = targetMax;
+        return res;
+    }
 
     {
         state::Store::Batch batch(m_store);
@@ -526,6 +586,8 @@ StorageOpResult StorageShed::transfer(const std::string& characterId,
     }
     res.currentWeightTenths = current_weight_tenths(characterId, targetSettlementId);
     res.maxWeightTenths = targetMax;
+    sync_open_shed_if_active(characterId, src.settlementId);
+    sync_open_shed_if_active(characterId, targetSettlementId);
     return res;
 }
 
@@ -605,6 +667,387 @@ nlohmann::json StorageShed::summary_to_json(const StorageShedSummary& summary) c
         {"itemCount", summary.items.size()},
         {"items", itemsJson},
     };
+}
+
+std::uint32_t StorageShed::needed_new_slots(const std::vector<state::StorageItemRow>& existing,
+                                            const std::string& itemId,
+                                            std::uint32_t quantity,
+                                            std::uint32_t gearScore,
+                                            const std::string& perks) const {
+    const std::uint32_t stackLimit = max_stack_for(itemId);
+    std::uint32_t remaining = quantity;
+    if (stackLimit > 1 && perks.empty()) {
+        for (const state::StorageItemRow& row : existing) {
+            if (remaining == 0) {
+                break;
+            }
+            if (row.itemId == itemId && row.gearScore == gearScore && row.perks.empty() && row.quantity < stackLimit) {
+                const std::uint32_t room = stackLimit - row.quantity;
+                remaining -= std::min(room, remaining);
+            }
+        }
+    }
+    if (remaining == 0) {
+        return 0;
+    }
+    return (remaining + stackLimit - 1U) / stackLimit;
+}
+
+InstanceId StorageShed::instance_id_for_row(std::uint64_t storageItemId) {
+    InstanceId id{};
+    std::copy(kStorageInstanceTag.begin(), kStorageInstanceTag.end(), id.begin());
+    for (int i = 0; i < 8; ++i) {
+        id[8 + static_cast<std::size_t>(i)] = static_cast<std::uint8_t>((storageItemId >> (56 - i * 8)) & 0xFFU);
+    }
+    return id;
+}
+
+std::optional<std::uint64_t> StorageShed::row_id_from_instance(const InstanceId& instance) {
+    if (!std::equal(kStorageInstanceTag.begin(), kStorageInstanceTag.end(), instance.begin())) {
+        return std::nullopt;
+    }
+    std::uint64_t id = 0;
+    for (int i = 0; i < 8; ++i) {
+        id = (id << 8U) | static_cast<std::uint64_t>(instance[8 + static_cast<std::size_t>(i)]);
+    }
+    if (id == 0) {
+        return std::nullopt;
+    }
+    return id;
+}
+
+std::optional<std::uint32_t> StorageShed::settlement_for_object(const gamedata::InteractionObject& object) const {
+    if (object.kind != gamedata::InteractionKind::storage) {
+        return std::nullopt;
+    }
+    const gamedata::PoiData* pois = m_world.options().poiData;
+    if (pois != nullptr && pois->loaded()) {
+        const std::uint16_t territory = pois->territory_at(object.position.x, object.position.y);
+        if (find_settlement(territory) != nullptr) {
+            return static_cast<std::uint32_t>(territory);
+        }
+    }
+    if (!object.region.empty()) {
+        if (const SettlementInfo* info = find_settlement_by_name(object.region)) {
+            return info->id;
+        }
+    }
+    return 12U; // Windsward fallback when POI polygons are not loaded (e.g. minimal unit fixtures).
+}
+
+std::optional<std::uint32_t> StorageShed::settlement_for_storage_actor(const std::array<std::uint8_t, 16>& actor) const {
+    const gamedata::InteractionData* data = m_world.interactions().data();
+    if (data == nullptr) {
+        return std::nullopt;
+    }
+    for (const gamedata::InteractionObject& object : data->objects()) {
+        if (object.kind == gamedata::InteractionKind::storage && object.actor == actor) {
+            return settlement_for_object(object);
+        }
+    }
+    return std::nullopt;
+}
+
+bool StorageShed::has_open_shed(const std::string& characterId) const {
+    return m_openSheds.find(characterId) != m_openSheds.end();
+}
+
+std::optional<OpenShedSession> StorageShed::open_shed(const std::string& characterId) const {
+    const auto it = m_openSheds.find(characterId);
+    if (it == m_openSheds.end()) {
+        return std::nullopt;
+    }
+    return it->second;
+}
+
+ItemInstance StorageShed::row_to_item_instance(const state::StorageItemRow& row) const {
+    ItemInstance item;
+    item.itemId = row.itemId;
+    item.quantity = row.quantity;
+    item.gearScore = row.gearScore;
+    item.instance = instance_id_for_row(row.storageItemId);
+    item.perks = split_perks(row.perks);
+    if (m_itemCatalog != nullptr) {
+        if (const gamedata::ItemDefinition* def = m_itemCatalog->find(row.itemId)) {
+            item.index = def->index;
+            item.maxDurability = def->durability;
+            item.durability = def->durability;
+        }
+    }
+    const gamedata::PerkData* perkData = m_world.perk_data();
+    if (perkData != nullptr) {
+        for (std::size_t i = 0; i < kPerkPlaces; ++i) {
+            if (!item.perks[i].empty()) {
+                if (const gamedata::PerkRow* perk = perkData->find(item.perks[i])) {
+                    item.perkIndex[i] = perk->index;
+                }
+            }
+        }
+    }
+    return item;
+}
+
+std::vector<ItemInstance> StorageShed::build_shed_items(const std::string& characterId, std::uint32_t settlementId) const {
+    const auto rows = m_store.list_storage_items(characterId, settlementId);
+    std::vector<ItemInstance> items;
+    items.reserve(rows.size());
+    for (const state::StorageItemRow& row : rows) {
+        if (row.quantity == 0) {
+            continue;
+        }
+        items.push_back(row_to_item_instance(row));
+    }
+    return items;
+}
+
+void StorageShed::set_panel(Entity& character, std::uint32_t settlementId, std::uint8_t syncReason) {
+    Bag panel;
+    const auto items = build_shed_items(character.characterId, settlementId);
+    panel.slots.reserve(items.size());
+    for (const ItemInstance& item : items) {
+        BagSlot slot;
+        slot.item = item;
+        slot.action = syncReason;
+        panel.slots.push_back(std::move(slot));
+    }
+    const Revision revision = m_world.touch(character.id, ComponentKey::selectedContainer);
+    panel.reset = revision;
+    for (BagSlot& slot : panel.slots) {
+        slot.changed = revision;
+    }
+    character.selectedContainer = std::move(panel);
+}
+
+void StorageShed::clear_panel(Entity& character) {
+    Bag panel;
+    // Spec: a close (2473) or end of use leaves one empty slot in slot 76.
+    BagSlot emptySlot;
+    emptySlot.item = std::nullopt;
+    emptySlot.action = sync::kContainerTransfer;
+    const Revision revision = m_world.touch(character.id, ComponentKey::selectedContainer);
+    emptySlot.changed = revision;
+    panel.reset = revision;
+    panel.slots.push_back(std::move(emptySlot));
+    character.selectedContainer = std::move(panel);
+}
+
+void StorageShed::replicate_storage(Entity& character, const std::array<std::uint8_t, 16>& actor, std::uint32_t settlementId) {
+    const auto items = build_shed_items(character.characterId, settlementId);
+    const std::uint64_t weightTenths = current_weight_tenths(character.characterId, settlementId);
+    const std::uint32_t weightU32 = static_cast<std::uint32_t>(
+        std::min<std::uint64_t>(weightTenths, std::numeric_limits<std::uint32_t>::max()));
+    const std::uint32_t slotCountU32 = static_cast<std::uint32_t>(items.size());
+
+    auto upsert_key = [&](std::vector<StorageKey>& map) {
+        StorageKey key{actor, items};
+        auto it = std::find_if(map.begin(), map.end(), [&](const StorageKey& k) { return k.actor == actor; });
+        if (it != map.end()) {
+            *it = std::move(key);
+        } else {
+            map.insert(map.begin(), std::move(key));
+            if (map.size() > kMaxReplicatedStorageKeys) {
+                map.resize(kMaxReplicatedStorageKeys);
+            }
+        }
+    };
+    auto upsert_metric = [&](std::vector<StorageMetric>& vec, std::uint32_t value) {
+        auto it = std::find_if(vec.begin(), vec.end(), [&](const StorageMetric& m) { return m.actor == actor; });
+        if (it != vec.end()) {
+            it->value = value;
+        } else {
+            vec.insert(vec.begin(), StorageMetric{actor, value});
+            if (vec.size() > kMaxReplicatedStorageKeys) {
+                vec.resize(kMaxReplicatedStorageKeys);
+            }
+        }
+    };
+
+    upsert_key(character.storageMap);
+    upsert_metric(character.storageWeights, weightU32);
+    upsert_metric(character.storageSlotCounts, slotCountU32);
+    m_world.touch(character.id, ComponentKey::globalStorage);
+}
+
+void StorageShed::sync_open_shed_if_active(const std::string& characterId, std::uint32_t settlementId) {
+    const auto it = m_openSheds.find(characterId);
+    if (it == m_openSheds.end() || it->second.settlementId != settlementId) {
+        return;
+    }
+    Entity* character = m_world.find_character(characterId);
+    if (character == nullptr) {
+        return;
+    }
+    set_panel(*character, settlementId, it->second.syncReason);
+    replicate_storage(*character, it->second.actor, settlementId);
+}
+
+void StorageShed::append_replicated_keys(const std::string& characterId, std::vector<StorageKey>& keys) const {
+    const auto it = m_openSheds.find(characterId);
+    if (it == m_openSheds.end()) {
+        return;
+    }
+    const auto& actor = it->second.actor;
+    const auto exists = std::find_if(keys.begin(), keys.end(), [&](const StorageKey& k) { return k.actor == actor; });
+    if (exists != keys.end()) {
+        return;
+    }
+    StorageKey shedKey{actor, build_shed_items(characterId, it->second.settlementId)};
+    keys.insert(keys.begin(), std::move(shedKey));
+    if (keys.size() > kMaxReplicatedStorageKeys) {
+        keys.resize(kMaxReplicatedStorageKeys);
+    }
+}
+
+InteractionVerdict StorageShed::begin_interaction(Entity& character, const InteractionContext& context) {
+    (void)character;
+    if (context.object == nullptr || context.object->kind != gamedata::InteractionKind::storage) {
+        return InteractionVerdict::refused;
+    }
+    if (!settlement_for_object(*context.object).has_value()) {
+        return InteractionVerdict::refused;
+    }
+    return InteractionVerdict::accepted;
+}
+
+void StorageShed::started_interaction(Entity& character, const InteractionContext& context) {
+    if (context.object == nullptr) {
+        return;
+    }
+    const std::uint32_t settlementId = settlement_for_object(*context.object).value_or(12U);
+    m_openSheds[character.characterId] = OpenShedSession{context.object->actor, settlementId, sync::kContainerTransfer};
+    set_panel(character, settlementId, sync::kContainerTransfer);
+    replicate_storage(character, context.object->actor, settlementId);
+    const std::string mark = log::session_mark(character.owner, character.characterId);
+    const log::Context logContext(mark);
+    log::write("world: storage shed: character %s opened settlement %u shed", character.characterId.c_str(), settlementId);
+}
+
+void StorageShed::ended_interaction(Entity& character, const InteractionContext& context, InteractionEnd cause) {
+    (void)context;
+    (void)cause;
+    if (m_openSheds.erase(character.characterId) == 0) {
+        return;
+    }
+    clear_panel(character);
+    const std::string mark = log::session_mark(character.owner, character.characterId);
+    const log::Context logContext(mark);
+    log::write("world: storage shed: character %s closed shed", character.characterId.c_str());
+}
+
+bool StorageShed::set_replicate_storage(const std::string& characterId, const std::array<std::uint8_t, 16>& storageId) {
+    Entity* character = m_world.find_character(characterId);
+    if (character == nullptr) {
+        return false;
+    }
+    const auto settlementId = settlement_for_storage_actor(storageId);
+    if (!settlementId) {
+        return false;
+    }
+    replicate_storage(*character, storageId, *settlementId);
+    return true;
+}
+
+bool StorageShed::update_storage_session(const std::string& characterId, const std::array<std::uint8_t, 16>& storageId) {
+    Entity* character = m_world.find_character(characterId);
+    if (character == nullptr) {
+        return false;
+    }
+    const auto it = m_openSheds.find(characterId);
+    if (it == m_openSheds.end()) {
+        return false;
+    }
+    const auto settlementId = settlement_for_storage_actor(storageId);
+    if (!settlementId) {
+        return false;
+    }
+    it->second.actor = storageId;
+    it->second.settlementId = *settlementId;
+    it->second.syncReason = kSyncStorageSessionSwitch;
+    set_panel(*character, *settlementId, kSyncStorageSessionSwitch);
+    replicate_storage(*character, storageId, *settlementId);
+    return true;
+}
+
+StorageOpResult StorageShed::deposit_by_instance(const std::string& characterId,
+                                                 const InstanceId& instance,
+                                                 std::uint32_t quantity) {
+    StorageOpResult res;
+    const auto open = m_openSheds.find(characterId);
+    if (open == m_openSheds.end()) {
+        res.error = StorageError::notFound;
+        return res;
+    }
+    const auto holdings = m_world.inventory().holdings(characterId);
+    if (!holdings) {
+        res.error = StorageError::unknownCharacter;
+        return res;
+    }
+    std::optional<std::uint32_t> foundSlot;
+    for (std::size_t i = 0; i < holdings->bag.slots.size(); ++i) {
+        const auto& slotOpt = holdings->bag.slots[i].item;
+        if (slotOpt && slotOpt->instance == instance) {
+            foundSlot = static_cast<std::uint32_t>(i);
+            break;
+        }
+    }
+    if (!foundSlot) {
+        res.error = StorageError::notFound;
+        return res;
+    }
+    const std::optional<std::uint32_t> qty = quantity > 0 ? std::optional<std::uint32_t>(quantity) : std::nullopt;
+    return deposit(characterId, open->second.settlementId, *foundSlot, qty);
+}
+
+StorageOpResult StorageShed::withdraw_by_instance(const std::string& characterId,
+                                                  const InstanceId& instance,
+                                                  std::uint32_t quantity) {
+    StorageOpResult res;
+    const auto open = m_openSheds.find(characterId);
+    if (open == m_openSheds.end()) {
+        res.error = StorageError::notFound;
+        return res;
+    }
+    const auto rowId = row_id_from_instance(instance);
+    if (!rowId) {
+        res.error = StorageError::notFound;
+        return res;
+    }
+    const auto rowOpt = m_store.find_storage_item(characterId, *rowId);
+    if (!rowOpt || rowOpt->settlementId != open->second.settlementId) {
+        res.error = StorageError::notFound;
+        return res;
+    }
+    const std::optional<std::uint32_t> qty = quantity > 0 ? std::optional<std::uint32_t>(quantity) : std::nullopt;
+    return withdraw(characterId, *rowId, qty);
+}
+
+StorageTakeAllResult StorageShed::take_all_open(const std::string& characterId) {
+    StorageTakeAllResult out;
+    const auto open = m_openSheds.find(characterId);
+    if (open == m_openSheds.end()) {
+        out.error = StorageError::notFound;
+        return out;
+    }
+    const auto rows = m_store.list_storage_items(characterId, open->second.settlementId);
+    for (const state::StorageItemRow& row : rows) {
+        const StorageOpResult r = withdraw(characterId, row.storageItemId, row.quantity);
+        if (r.ok()) {
+            out.moved += row.quantity;
+        } else {
+            out.left += row.quantity;
+            if (out.error == StorageError::none) {
+                out.error = r.error;
+            }
+            if (r.error == StorageError::bagFull) {
+                // Count remaining rows as left and stop.
+                continue;
+            }
+        }
+    }
+    if (out.moved > 0 && out.left == 0) {
+        out.error = StorageError::none;
+    }
+    return out;
 }
 
 } // namespace soulwarden::backend::world

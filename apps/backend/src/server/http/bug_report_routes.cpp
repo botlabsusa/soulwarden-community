@@ -339,8 +339,9 @@ json detail_json(const service::BugReport& r) {
                 {"position", position},
                 {"client", {{"launcherVersion", r.launcherVersion}, {"launcherKind", r.launcherKind}, {"clientBuild", r.clientBuild}}},
                 {"source", r.source.empty() ? "guest" : r.source},
-                {"screenshot",
-                 {{"mime", r.screenshotMime}, {"bytes", r.screenshotBytes}, {"url", "/admin/v1/bugreports/" + r.id + "/screenshot"}}}};
+                {"screenshot", r.screenshotBytes == 0 && r.screenshotMime.empty()
+                                    ? json(nullptr)
+                                    : json{{"mime", r.screenshotMime}, {"bytes", r.screenshotBytes}, {"url", "/admin/v1/bugreports/" + r.id + "/screenshot"}}}};
 }
 
 // ---------- guest ----------
@@ -422,9 +423,13 @@ std::optional<service::HttpResponse> parse_bug_report_body(const std::string& bo
     if (!descLen || *descLen == 0 || *descLen > kMaxDescriptionChars) {
         return std::optional<service::HttpResponse>(error_reply(400, "bad_description", "description must be text of 1 to 4000 characters."));
     }
-    if (!doc.contains("screenshot") || !doc["screenshot"].is_object()) {
+    // Phase 20A: the screenshot is optional. When it is present, the checks below are unchanged.
+    if (!doc.contains("screenshot") || doc["screenshot"].is_null()) {
+        report.screenshotMime.clear();
+        image.clear();
+    } else if (!doc["screenshot"].is_object()) {
         return std::optional<service::HttpResponse>(error_reply(400, "bad_screenshot", "screenshot must be {mime, data}."));
-    }
+    } else {
     const json& shot = doc["screenshot"];
     if (!only_keys(shot, {"mime", "data"}, unknown)) {
         return std::optional<service::HttpResponse>(error_reply(400, "unknown_key", "Unknown key in screenshot."));
@@ -448,6 +453,7 @@ std::optional<service::HttpResponse> parse_bug_report_body(const std::string& bo
     }
     if ((report.screenshotMime == "image/jpeg" && !is_jpeg(image)) || (report.screenshotMime == "image/png" && !is_png(image))) {
         return std::optional<service::HttpResponse>(error_reply(400, "bad_image", "The screenshot bytes do not match its mime type."));
+    }
     }
     if (doc.contains("client")) {
         const json& client = doc["client"];

@@ -1,4 +1,5 @@
 #include "world/chests.h"
+#include "world/learning_loot.h"
 
 #include <algorithm>
 #include <cmath>
@@ -490,7 +491,14 @@ bool Chests::complete(Entity& entity, const InteractionContext& context) {
         context.tags = chest.tags;
         context.container = true;
         const std::uint32_t root = *m_world.rewards().tables()->table_index(chest.root);
-        items = m_world.rewards().grant_items(m_world.rewards().roll_root(root, context), character->progression.level);
+        std::vector<LootDrop> rolled = m_world.rewards().roll_root(root, context);
+        // Phase 20R: a mapped chest root can add one sourceless learning item of the level band of the chest (furniture schematics also
+        // of the region of the chest), at a low chance (world/learning_loot.h). The drops of the root stay as they are.
+        LearningLootSource source{};
+        if (learning_loot_source_of(chest.root, false, source)) {
+            add_learning_loot(rolled, source, context.creatureLevel, context.tags, m_world.random_unit(), m_world.random_unit());
+        }
+        items = m_world.rewards().grant_items(rolled, character->progression.level);
         ++m_counts.rolls;
     }
     // Stage QG5a: the quest drops of the open (ChestDropProbability of the tasks of the character, client 0x825F500). They are a part of

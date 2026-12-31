@@ -41,7 +41,8 @@ constexpr std::size_t kMapLimit = 255000;
 
 std::vector<hub::Bytes> encode_global_storage_state(const world::Entity& entity, View view, const PartsRequest& request) {
     std::vector<hub::Bytes> parts;
-    if (view != View::owner || (request.since == 0 && entity.storageMap.empty())) {
+    const bool hasMetrics = !entity.storageWeights.empty() || !entity.storageSlotCounts.empty() || entity.storageOverflow != 0;
+    if (view != View::owner || (request.since == 0 && entity.storageMap.empty() && !hasMetrics)) {
         return parts;
     }
     // Each key whole, in the sequence of the selection, while the map stays below the byte limit (finding LB-R5).
@@ -68,6 +69,22 @@ std::vector<hub::Bytes> encode_global_storage_state(const world::Entity& entity,
     map.u8(0);   // No version.
     map.size(count);
     map.raw(entries.data());
+    // Phase 20N: children 1..3 (overflow u32, weight map, slot-count map; 30 keys max per full map).
+    if (hasMetrics) {
+        state.field(0, 1).u32(entity.storageOverflow);
+        auto write_metric_map = [](hub::Writer& out, const std::vector<world::StorageMetric>& metrics) {
+            const std::uint32_t n = static_cast<std::uint32_t>(std::min<std::size_t>(metrics.size(), 30U));
+            out.size(0); // Full form.
+            out.u8(0);   // No version.
+            out.size(n);
+            for (std::uint32_t i = 0; i < n; ++i) {
+                out.raw(metrics[i].actor);
+                out.u32(metrics[i].value);
+            }
+        };
+        write_metric_map(state.field(0, 2), entity.storageWeights);
+        write_metric_map(state.field(0, 3), entity.storageSlotCounts);
+    }
     parts.push_back(state.finish());
     return parts;
 }

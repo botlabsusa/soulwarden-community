@@ -73,6 +73,11 @@ HealthResult Health::apply(Entity& target, float damage) {
 
 CreatureHitOutcome Health::creature_hit(Entity& creature, const gamedata::CreatureContact& contact, Entity& target,
                                         std::optional<WorldClock::time_point> at) {
+    // Phase 20E: a player in a settlement (a sanctuary) takes no damage from a creature, so the generic attacks of Phase 20E do not
+    // hurt players in towns or safe zones.
+    if (target.kind == EntityKind::player && m_world.in_settlement(target)) {
+        return CreatureHitOutcome::evaded;
+    }
     const CreatureDamage damage = m_world.combat().creature_damage(creature, contact, target);
     // The dodge (stage 3.4f-B): a hit in the Invulnerability clip of the dodge fragment of the character does not hurt it (game data:
     // player.adb, 0 to 0.5 s; the time of the contact, the end not included).
@@ -149,6 +154,11 @@ void Health::status_damage(Entity& target, float amount, const gamedata::StatusR
         const log::Context context(mark);
         log::write("world: dodge: %s takes no damage of %s in the immune window of its dodge (%.1f damage)", target.name.c_str(),
                    row.id.c_str(), static_cast<double>(amount));
+        return;
+    }
+    // Phase 20E: damage over time from a creature does not hurt a player in a settlement either.
+    if (const Entity* source_entity = source.attacker != 0 ? m_world.find(source.attacker) : nullptr;
+        source_entity != nullptr && source_entity->kind == EntityKind::creature && m_world.in_settlement(target)) {
         return;
     }
     // Phase 18A: a damage-over-time status from another player follows the same PvP rule as the direct damage paths

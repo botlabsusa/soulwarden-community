@@ -66,7 +66,7 @@ public static class BugReportCore
     };
 
     /// <summary>Builds the POST /v1/bugreports body with exactly the keys the server accepts.</summary>
-    public static string BuildBody(string category, string description, byte[] jpeg)
+    public static string BuildBody(string category, string description, byte[]? jpeg)
     {
         string cat = Array.IndexOf(Categories, category) >= 0 ? category : "other";
         string desc = (description ?? "").Trim();
@@ -77,10 +77,13 @@ public static class BugReportCore
             w.WriteStartObject();
             w.WriteString("category", cat);
             w.WriteString("description", desc);
-            w.WriteStartObject("screenshot");
-            w.WriteString("mime", "image/jpeg");
-            w.WriteBase64String("data", jpeg);
-            w.WriteEndObject();
+            if (jpeg != null && jpeg.Length > 0)
+            {
+                w.WriteStartObject("screenshot");
+                w.WriteString("mime", "image/jpeg");
+                w.WriteBase64String("data", jpeg);
+                w.WriteEndObject();
+            }
             w.WriteStartObject("client");
             w.WriteString("launcherVersion", LauncherVersion);
             w.WriteString("launcherKind", LauncherKind);

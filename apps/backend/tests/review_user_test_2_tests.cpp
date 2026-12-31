@@ -257,6 +257,14 @@ void passive_hit_stun(const Options&) {
     IdleShop shop;
     gamedata::CreatureSlice slice = idle_wolf_slice();
     slice.attacks.clear();
+    // Phase 20E: a passive creature has no action that a generic attack can use.
+    for (gamedata::CreatureSlice::Action& action : slice.actions) {
+        if (action.name.rfind("Attack", 0) == 0) {
+            action.fragmentIndex = -1;
+            action.fragment.clear();
+        }
+    }
+    slice.ranged.clear();
     slice.behavior->wander = true;
     slice.behavior->wanderNearest = 2.0F;
     slice.behavior->wanderFarthest = 10.0F;

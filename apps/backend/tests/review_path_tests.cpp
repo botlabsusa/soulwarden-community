@@ -343,6 +343,14 @@ void crowd_patience(const Options& options) {
     blockerSlice.asset.fill(0x22);
     blockerSlice.root += 1;
     blockerSlice.attacks.clear();
+    // Phase 20E: a passive creature has no action that a generic attack can use.
+    for (gamedata::CreatureSlice::Action& action : blockerSlice.actions) {
+        if (action.name.rfind("Attack", 0) == 0) {
+            action.fragmentIndex = -1;
+            action.fragment.clear();
+        }
+    }
+    blockerSlice.ranged.clear();
     auto blockerKind = wolf_kind();
     blockerKind.id = "Test_Blocker";
     blockerKind.bodies = {{1, 100}};

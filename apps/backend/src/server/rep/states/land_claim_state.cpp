@@ -118,11 +118,24 @@ hub::Bytes encode_land_claim_state(const world::Entity& entity, View view, const
             progression.u8(kAlwaysAvailable);
             progression.u32(kActive);
         }
-        progression.u8(0); // territoryLevel
+        progression.u8(claim.level); // territoryLevel (Phase 20B-1: 0, no town project level on the server)
     }
     hub::Writer& owners = full_vector(state, kOwner, version, count);
-    for (std::size_t claim = 0; claim < count; ++claim) {
-        no_owner(owners);
+    for (const world::LandClaim& claim : claims) {
+        if (claim.ownerFaction == 0) {
+            no_owner(owners);
+            continue;
+        }
+        // Phase 20B-1: the faction owner of the territory (the fort of the factions code). No company.
+        owners.zeros(16);
+        owners.string("");
+        owners.u16(0);
+        owners.zeros(16);
+        owners.u16(0);
+        owners.zeros(16);
+        owners.string("");
+        owners.u8(claim.ownerFaction);
+        owners.u64(0);
     }
     zero_vector(state, kWarThresholdFaction, version, count, 1);
     return state.finish();

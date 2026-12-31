@@ -74,12 +74,11 @@ public partial class MainWindow
         try
         {
             var shotSource = hwnd != IntPtr.Zero ? BugReportCapture.CaptureGame(hwnd) : null;
+            BugScreenshot? shot = null;
             if (shotSource == null)
-            {
-                AppendLog("Bug report: could not capture the game window.", LogLevel.Warn);
-                return;
-            }
-            var shot = BugReportCore.FitJpeg(shotSource);
+                AppendLog("Bug report: could not capture the game window. Opening a text-only report.", LogLevel.Warn);
+            else
+                shot = BugReportCore.FitJpeg(shotSource);
             var form = new BugReportWindow(shot, BugReportTarget, () => _session, BugReportSignInAsync, hwnd, _cfg.LastUsername);
             form.Closed += (_, _) => { if (ReferenceEquals(_bugForm, form)) _bugForm = null; };
             _bugForm = form;

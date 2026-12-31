@@ -773,6 +773,16 @@ void routes(const Options&) {
               && list["presets"][0]["variants"][1]["label"] == "Second tree",
           "the catalog route gives the presets with their variants");
     check(send("GET", "/admin/v1/catalog/presets", "", "", nullptr).status == 401, "the catalog route needs the token");
+    {
+        world::BuildPreset broken = test_preset();
+        broken.title = std::string("bad") + char(0xF2) + "utf";
+        shop.world().presets().set({broken});
+        const service::HttpResponse repaired = send("GET", "/admin/v1/catalog/presets", "", "", kTokenA);
+        const json repairedDoc = json::parse(repaired.body, nullptr, false);
+        check(repaired.status == 200 && repairedDoc.is_object() && repairedDoc.contains("presets"),
+              "P20A: presets catalog stays valid JSON when a title has invalid UTF-8");
+        shop.world().presets().set({test_preset()});
+    }
     const service::HttpResponse own =
         send("POST", "/admin/v1/commands", "", json{{"command", "apply_preset"}, {"character", kCharacterA}, {"args", {{"preset", "test-build"}, {"variant", "second"}}}}.dump(), kTokenA);
     const json reply = json::parse(own.body, nullptr, false);

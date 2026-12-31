@@ -798,6 +798,25 @@ std::vector<std::string> LootTables::kill_categories(const LootVitals* vitals, s
             // Syndicate 98_S_04_ciphercryptic: 98_S_Q5_AncientCipher (drop of fl_anubianguardian_horus_named_09fl01) from the
             // same-species Anubian Guardian Horus at shipwreck_40045.
             {"fl_anubianguardian_horus_09fl01", {"fl_anubianguardian_horus_named_09fl01"}},
+            // Phase 20D-2: quest blocker stand-ins. The authored quest-drop creatures are hidden (their slices are not shown, they are
+            // encounter entries, or SpawnedByCoatlicue is false), so a spawned creature of the same family drops the quest item. A quest
+            // drop is given only while its task is active (Quests::plan_drops), so each alias stays bound to that quest step.
+            // 09A_S15_ResearchDarkMagic: limbs, guts and brains of the hidden 09FL10 Hercyne reindeer, boar and corvid, from the 09FL10
+            // Hercyne rats of haunted_village_40047.
+            {"fl_rat_hercynerat_09fl10", {"fl_hercyne_reindeer_09fl10", "fl_hercyne_boar_09fl10", "fl_hercyne_corvid_09fl10"}},
+            // 13A_SQ_05_FindHunters: 1331_0202_JoanEmblem (drop of the encounter entry undead_hunter_named_01) from the undead hunters.
+            {"undead_hunter_27", {"undead_hunter_named_01"}},
+            // 1612_0101_praetorians: 1655_0101_Memento_02 (drop of dune_phantom_tank_named_00) from the dune phantom tanks of bazaar_30304.
+            {"dune_phantom_tank_60", {"dune_phantom_tank_named_00"}},
+            {"dune_phantom_tank_61", {"dune_phantom_tank_named_00"}},
+            // FM_03_H_02: FM_hunt_item_4_03 (drop of the encounter entry elk_strange_03gc04) from the strange elk of Great Cleave.
+            {"elk_stag_strange_03gc04", {"elk_strange_03gc04"}},
+            {"elk_strange_40", {"elk_strange_03gc04"}},
+            // 09A_M5_DefendSettlement (approved substitute): 09A_M5_MulchInnards (drop of the hidden fl_hercyne_corvid_09fl02b) from the
+            // 09FL02b Hercyne rats of abandoned_village_40050, which already drop 09A_M5_RatFat. The glue recipe uses the mulch, so
+            // 09A_M5_Glue gets its source too.
+            {"fl_rat_hercynerat_09fl02b", {"fl_hercyne_corvid_09fl02b"}},
+            {"fl_rat_hercynerat_named_09fl02b", {"fl_hercyne_corvid_09fl02b"}},
         };
         const std::size_t baseCount = categories.size();
         for (std::size_t i = 0; i < baseCount; ++i) {

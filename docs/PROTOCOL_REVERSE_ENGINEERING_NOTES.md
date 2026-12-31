@@ -8821,3 +8821,17 @@ scale of the text and of the controls for a check of the layout (0: the automati
 - The item search uses the id, the type, and the class of an item. The catalog has no name
   text of an item (only its text key), thus a search for the name on the screen finds
   nothing.
+
+## Unidentified client packets (Phase 20A)
+
+All seven packets below are unidentified. No handlers were added for them.
+
+| Packet | Size (bytes) | Component |
+| --- | --- | --- |
+| 1094 | 20 | RootPlayer `d50340cf-a082-4b90-9933-8c42387c0c77` |
+| 3970 | 17 | RootPlayer `d50340cf-a082-4b90-9933-8c42387c0c77` |
+| 4122 | 17 | RootPlayer `9137a377-caaf-4d28-91bd-e511a6648ad5` |
+| 4125 | 17 | Social `b3fbca0b-358f-426c-9c8f-6d362e9b30de` |
+| 4142 | 18 | Social `9d7614d2-ef0c-479f-aa39-a8e44338cc86` |
+| 4854 | 225 | RootPlayer `d50340cf-a082-4b90-9933-8c42387c0c77` |
+| 6444 | 26 | Social `9d7614d2-ef0c-479f-aa39-a8e44338cc86` |

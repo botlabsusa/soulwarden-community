@@ -9,11 +9,20 @@
 #include <string>
 
 #include "core/logging/log.h"
+#include "gamedata/slice_ids.h"
 #include "gamedata/progression_tables.h"
 #include "middleware/steam/local_ticket.h"
 #include "server/hub/wire.h"
 #include "server/rep/combat_messages.h"
 #include "server/rep/crafting_messages.h"
+#include "server/rep/trading_post_messages.h"
+#include "server/rep/pvp_messages.h"
+#include "server/rep/achievement_messages.h"
+#include "server/rep/group_messages.h"
+#include "server/rep/trade_messages.h"
+#include "server/rep/company_messages.h"
+#include "server/rep/titles_messages.h"
+#include "world/titles.h"
 #include "server/rep/item_requests.h"
 #include "server/rep/lock_messages.h"
 #include "server/rep/mana_messages.h"
@@ -304,6 +313,23 @@ RepSession::RepSession(std::uint32_t id, Send send, world::World& world, Session
       m_cameraDistance(kCameraBehind),
       m_knownBehind(kCameraBehind) {}
 
+namespace {
+/** Phase 20B-3: PlayerSettingsComponent (always 20 bytes in the live log) and TraversalComponent (17 bytes). */
+constexpr std::uint32_t kTypePlayerSettings = 2515;
+constexpr std::uint32_t kTypeTraversal = 4272;
+constexpr std::size_t kPlayerSettingsSize = 20;
+constexpr std::size_t kTraversalSize = 17;
+/** The components of the player slice that receive 2515 and 4272 (live log). */
+constexpr const char* kPlayerSettingsComponent = "RootPlayer/0167e3e7-5fbc-42c8-b832-94bcfd82bac6";
+
+
+void write_be64(std::vector<std::uint8_t>& bytes, std::size_t at, std::uint64_t value) {
+    for (std::size_t i = 0; i < 8; ++i) {
+        bytes[at + i] = static_cast<std::uint8_t>(value >> (56 - 8 * i));
+    }
+}
+} // namespace
+
 void RepSession::on_message(std::uint8_t channel, std::span<const std::uint8_t> data, std::optional<std::uint16_t> datagram) {
     m_messageDatagram = datagram;
     std::span<const std::uint8_t> payload;
@@ -464,6 +490,20 @@ void RepSession::on_message(std::uint8_t channel, std::span<const std::uint8_t> 
         check_route(route, type, body, firstOfType);
         handle_game_mode_request(type, body);
         break;
+    case kTypeRequestTogglePvpFlag:
+    case kTypeRequestEnablePvpFlag:
+        check_route(route, type, body, firstOfType);
+        handle_pvp_flag_request(type, body);
+        break;
+    case kTypeRequestJoinQueueForGameMode:
+    case kTypeRequestLeaveQueueForGameMode:
+    case kTypeRequestLeaveQueueForAllGameModes:
+    case kTypeAcceptMatchmakingServiceMatch:
+    case kTypeRequestJoinQueueForActivities:
+    case kTypeRequestJoinQueueForRandomActivities:
+        check_route(route, type, body, firstOfType);
+        handle_pvp_queue_request(type, body);
+        break;
     case kTypeCancelCommittedInteraction:
         check_route(route, type, body, firstOfType);
         handle_interaction_cancel(body);
@@ -492,10 +532,22 @@ void RepSession::on_message(std::uint8_t channel, std::span<const std::uint8_t> 
         check_route(route, type, body, firstOfType);
         handle_craft_cancel(body);
         break;
+    case kTypeSetReplicateStorage:
+    case kTypeUpdateStorageSession:
+        check_route(route, type, body, firstOfType);
+        handle_storage_request(type, body);
+        break;
     case kTypeStorageSearch:
     case kTypeStorageSearchReplicate:
         check_route(route, type, body, firstOfType);
         handle_storage_search(type, body);
+        break;
+    case kTypeSearchContracts:
+    case kTypeLookupContractsByParticipant:
+    case kTypeCreateContractRequest:
+    case kTypeCompleteContractRequest:
+        check_route(route, type, body, firstOfType);
+        handle_trading_post_request(type, body);
         break;
     case kTypeObjectiveAutoPinning:
         check_route(route, type, body, firstOfType);
@@ -553,14 +605,96 @@ void RepSession::on_message(std::uint8_t channel, std::span<const std::uint8_t> 
         }
         handle_board_request(body, type);
         break;
+    case kTypePlayerSettings:
+    case kTypeTraversal:
+        // Phase 20B-3: the client settings of the character (PlayerSettingsComponent 2515, TraversalComponent 4272).
+        check_route(route, type, body, firstOfType);
+        handle_client_settings(route, type, body);
+        break;
+    case kTypeSendChatMessage:
+        // Phase 20F-1: public chat. Dropped lines are not logged and not captured.
+        handle_chat(route, body);
+        break;
+    case kTypeRequestSetTitle:
+    case kTypeLegacyRequestSetTitle:
+    case kTypeSendAvailableTitlesToClient:
+    case kTypeClearNewTitles:
+        check_route(route, type, body, firstOfType);
+        handle_title_request(type, body);
+        break;
+    case kTypeGetPendingMetaAchievements:
+    case kTypeGetMetaAchievementsSummary:
+    case kTypeGetMetaAchievementsProgress:
+    case kTypeClearPendingMetaAchievements:
+        check_route(route, type, body, firstOfType);
+        handle_achievement_request(type, body);
+        break;
+    case kTypeGroupAllActivityLobbyCounts:
+    case kTypeGroupActivityLobbyCounts:
+    case kTypeGroupFinderGetList:
+    case kTypeGroupFinderGetGroup:
+    case kTypeGroupFinderCreateGroup:
+    case kTypeGroupFinderRemoveGroup:
+    case kTypeGroupInvite:
+    case kTypeGroupReplyInvite:
+    case kTypeGroupWithdrawInvites:
+    case kTypeGroupLeave:
+    case kTypeGroupChooseRole:
+    case kTypeGroupPing:
+    case kTypeGroupCancelPing:
+    case kTypeGroupTargetPing:
+    case kTypeGroupCancelTargetPing:
+    case kTypeGroupSetName:
+    case kTypeGroupSetLeader:
+    case kTypeGroupSetIcon:
+    case kTypeGroupSetColor:
+    case kTypeGroupSetObjective:
+        check_route(route, type, body, firstOfType);
+        handle_group_request(type, body);
+        break;
+    case kTypeTradeUpdateOfferedCoin:
+    case kTypeTradeUpdateOfferedItems:
+    case kTypeTradeLockInOffer:
+    case kTypeTradeCancelOfferLockIn:
+    case kTypeTradeConfirm:
+    case kTypeTradeCancel:
+        check_route(route, type, body, firstOfType);
+        handle_trade_request(type, body);
+        break;
+    case kTypeGuildGetGuilds:
+    case kTypeGuildListByName:
+    case kTypeGuildListByMembers:
+    case kTypeGuildListByClaims:
+    case kTypeGuildNameAvailability:
+    case kTypeGuildCreate:
+    case kTypeGuildGetInvites:
+    case kTypeGuildLeave:
+    case kTypeGuildRefreshData:
+    case kTypeGuildBatchCreateInvites:
+    case kTypeGuildEditIcon:
+    case kTypeGuildDeleteAllInvites:
+    case kTypeGuildRemoveMember:
+    case kTypeGuildSetMemberRank:
+    case kTypeGuildEditMotd:
+    case kTypeGuildSetSiegeWindow:
+    case kTypeGuildDepositTreasury:
+    case kTypeGuildWithdrawTreasury:
+    case kTypeGuildSetTreasuryLimit:
+        check_route(route, type, body, firstOfType);
+        handle_company_request(type, body);
+        break;
     default:
         check_route(route, type, body, firstOfType);
+        if (m_inWorld && social_capture_type(type)) {
+            capture_social_message(type, body);
+        }
         if (firstOfType) {
             log::write("rep: message type %u (%zu bytes) has no handler", type, body.size());
         }
         break;
     }
 }
+
 
 void RepSession::check_route(std::span<const std::uint8_t> route,
                              std::uint32_t type,
@@ -1521,6 +1655,7 @@ void RepSession::send_record(const world::Entity& entity, Known& known, carrier:
     }
     if (owner && first) {
         log::write("rep: local player record sent");
+        replay_client_settings(entity);
     }
 }
 
@@ -1698,8 +1833,14 @@ void RepSession::handle_attacks(const ClientInput& input) {
         // starts the cast only for an aim of this session; each other click is an attack as before.
         if (step.attackPress || step.selfTarget) {
             // The lock of the session now (code review of stage 3.3b-S6, finding S6-R8): a confirm in the loading screen of a travel is refused.
+            // Phase 20B-1: the aimed point of the click (the target data of the entry), for Sacred Ground.
+            std::optional<state::WorldPosition> aimed;
+            if (step.hasTarget && std::isfinite(step.targetX) && std::isfinite(step.targetY)
+                && !(step.targetX == 0.0F && step.targetY == 0.0F)) {
+                aimed = state::WorldPosition{step.targetX, step.targetY, step.targetZ};
+            }
             if (m_world.abilities().confirm(m_id, step.sequence, step.selfTarget, input.hasLook ? input.lookYaw : m_input.lookYaw,
-                                            m_travelAnchor.has_value())) {
+                                            m_travelAnchor.has_value(), aimed)) {
                 log::write("rep: the aim of the ability is confirmed (%s, input %u)", step.selfTarget ? "self cast" : "click",
                            static_cast<unsigned>(step.sequence));
             }
@@ -2602,6 +2743,29 @@ void RepSession::handle_bag_request(std::uint32_t type, std::span<const std::uin
     if (!own_call(*own, request->call, type, name) || !own_container(*own, request->container, type)) {
         return;
     }
+    // Phase 20N: route 2801/2942/2939 to StorageShed when the character has an open settlement shed; otherwise to LootBags.
+    if (m_world.storage_shed().has_open_shed(own->characterId)) {
+        if (type == kTypeTakeAllItems) {
+            const world::StorageTakeAllResult result = m_world.storage_shed().take_all_open(own->characterId);
+            log::write("rep: storage shed Take All (type %u): %s, %u moved, %u left", type,
+                       world::storage_error_text(result.error), result.moved, result.left);
+        } else if (type == kTypeTakeItem) {
+            const world::StorageOpResult result =
+                m_world.storage_shed().withdraw_by_instance(own->characterId, request->instance, request->quantity);
+            log::write("rep: storage shed withdraw (type %u): %s (weight=%llu/%llu)", type,
+                       world::storage_error_text(result.error),
+                       static_cast<unsigned long long>(result.currentWeightTenths),
+                       static_cast<unsigned long long>(result.maxWeightTenths));
+        } else {
+            const world::StorageOpResult result =
+                m_world.storage_shed().deposit_by_instance(own->characterId, request->instance, request->quantity);
+            log::write("rep: storage shed deposit (type %u): %s (weight=%llu/%llu)", type,
+                       world::storage_error_text(result.error),
+                       static_cast<unsigned long long>(result.currentWeightTenths),
+                       static_cast<unsigned long long>(result.maxWeightTenths));
+        }
+        return;
+    }
     // The world finds the character from the session and its open bag from its committed interaction (MP-5): the bag is never a value
     // of the request.
     world::BagResult result;
@@ -2731,6 +2895,18 @@ void RepSession::handle_use_item(std::span<const std::uint8_t> body) {
         return;
     }
     const world::UseVerdict verdict = m_world.consumables().use_bag(m_id, slot);
+    // Phase 20R: an item that is not a consumable can be a schematic or recipe item: using it learns its recipe.
+    if (verdict == world::UseVerdict::notConsumable) {
+        const world::Entity* user = m_world.find(m_observer.own());
+        if (user != nullptr) {
+            const world::LearnVerdict learned = m_world.crafting().learn_from_bag(user->characterId, slot);
+            if (learned != world::LearnVerdict::notLearningItem) {
+                log::write("rep: use item request (type %u, bag slot %u): recipe learning: %s", kTypeUseItem, slot,
+                           world::learn_verdict_text(learned));
+                return;
+            }
+        }
+    }
     log::write("rep: use item request (type %u, bag slot %u): %s", kTypeUseItem, slot, world::use_verdict_text(verdict));
 }
 
@@ -2753,6 +2929,16 @@ void RepSession::handle_salvage(std::span<const std::uint8_t> body) {
     }
     // Phase 5C: an item that is not a loot container (and has no container table or container event) is a gear salvage.
     const bool inBag = request->slot < own->bag.slots.size() && own->bag.slots[request->slot].item.has_value();
+    // Phase 20R: a schematic or recipe item is not gear: its salvage (the "Salvage" entry of the client) learns its recipe.
+    if (inBag && !m_world.inventory().salvageable_gear(own->bag.slots[request->slot].item->itemId)
+        && !m_world.inventory().loot_container_item(own->bag.slots[request->slot].item->itemId)) {
+        const world::LearnVerdict learned = m_world.crafting().learn_from_bag(own->characterId, request->slot);
+        if (learned != world::LearnVerdict::notLearningItem) {
+            log::write("rep: salvage request (type %u, bag slot %u): recipe learning: %s", kTypeInitiateSalvage, request->slot,
+                       world::learn_verdict_text(learned));
+            return;
+        }
+    }
     if (inBag && !m_world.inventory().loot_container_item(own->bag.slots[request->slot].item->itemId)) {
         const world::SalvageResult salvaged =
             m_world.inventory().salvage(own->characterId, request->slot, request->quantity, &request->instance);
@@ -3162,6 +3348,297 @@ void RepSession::handle_craft_cancel(std::span<const std::uint8_t> body) {
     }
     const bool stopped = m_world.crafting().client_stop(m_id);
     log::write("rep: craft stop (type %u): %s", kTypeCraftCancel, stopped ? "the craft batch stopped" : "no craft batch (no change)");
+}
+
+void RepSession::handle_storage_request(std::uint32_t type, std::span<const std::uint8_t> body) {
+    const world::Entity* own = m_world.find(m_observer.own());
+    if (own == nullptr) {
+        return;
+    }
+    const char* name = type == kTypeSetReplicateStorage ? "set replicate storage" : "update storage session";
+    const auto req = read_storage_id_request(body);
+    if (!req) {
+        log::write("rep: %s (type %u, %zu bytes) does not have the form of the request: no change", name, type, body.size());
+        return;
+    }
+    if (!own_facet(*own, req->call.target, req->call.entity, kStorageSearchComponentName, type, name)) {
+        return;
+    }
+    const bool ok = type == kTypeSetReplicateStorage
+                        ? m_world.storage_shed().set_replicate_storage(own->characterId, req->storageId)
+                        : m_world.storage_shed().update_storage_session(own->characterId, req->storageId);
+    log::write("rep: %s (type %u): %s", name, type, ok ? "replicated" : "unknown storage id or no open session");
+}
+
+void RepSession::handle_trading_post_request(std::uint32_t type, std::span<const std::uint8_t> body) {
+    const world::Entity* own = m_world.find(m_observer.own());
+    if (own == nullptr) {
+        return;
+    }
+    auto build_wire_contract = [&](const state::TradingPostOrderRow& row, std::uint32_t overrideStatus = 0) {
+        WireSellContract c;
+        c.contractId = world::TradingPost::contract_id_for_order(row.orderId);
+        c.version = 1;
+        if (overrideStatus != 0) {
+            c.status = overrideStatus;
+        } else if (row.status == "open") {
+            c.status = kContractStatusAvailable;
+        } else if (row.status == "completed" || row.status == "filled") {
+            c.status = kContractStatusCompleted;
+        } else {
+            c.status = kContractStatusResolved;
+        }
+        c.creationTime = row.createdNs / 1000000000ULL;
+        c.completionTime = row.expiresNs / 1000000000ULL;
+        c.lastUpdateTime = c.creationTime;
+        c.postingDuration = static_cast<std::uint64_t>(row.durationDays) * 86400ULL;
+        c.isLocalPlayerCreator = !row.isSynthetic && row.sellerCharacterId == own->characterId;
+        c.itemName = row.itemId;
+        c.gearScore = row.gearScore;
+        c.tier = 1;
+        if (m_world.options().itemCatalog != nullptr) {
+            if (const gamedata::ItemDefinition* def = m_world.options().itemCatalog->find(row.itemId)) {
+                c.itemCategory = def->type;
+                c.itemFamily = def->type;
+                c.itemGroup = def->itemClass;
+                c.tier = def->tier;
+            }
+        }
+        c.rootPlayerEntityId = own->id;
+        c.settlementId = row.settlementId;
+        c.unitPriceCents = row.unitPriceCents;
+        c.quantity = row.quantity;
+        c.descriptor.itemCrc = world::TradingPost::item_id_crc(row.itemId);
+        c.descriptor.gearScore = static_cast<std::uint16_t>(std::min<std::uint32_t>(row.gearScore, 0xFFFFU));
+        c.descriptor.quantity = row.quantity;
+        return c;
+    };
+
+    if (type == kTypeSearchContracts) {
+        const auto req = read_search_contracts_request(body);
+        if (!req || !own_call(*own, req->call, type, "search contracts")) {
+            return;
+        }
+        const auto rows = m_world.trading_post().browse_orders("", std::nullopt, true, 100);
+        std::vector<WireSellContract> contracts;
+        contracts.reserve(rows.size());
+        for (const state::TradingPostOrderRow& r : rows) {
+            contracts.push_back(build_wire_contract(r));
+        }
+        send_message(kTypeOnSearchContracts, search_contracts_reply_body(req->call.target, own->id, req->lookupId, contracts));
+        log::write("rep: trading post search (type %u): sent %zu open sell orders", type, contracts.size());
+        return;
+    }
+
+    if (type == kTypeLookupContractsByParticipant) {
+        const auto req = read_lookup_by_participant_request(body);
+        if (!req || !own_call(*own, req->call, type, "lookup my contracts")) {
+            return;
+        }
+        const auto rows = m_world.trading_post().my_orders(own->characterId, std::nullopt);
+        std::vector<WireSellContract> contracts;
+        contracts.reserve(rows.size());
+        for (const state::TradingPostOrderRow& r : rows) {
+            contracts.push_back(build_wire_contract(r));
+        }
+        send_message(kTypeOnLookupContractsByParticipant,
+                     lookup_by_participant_reply_body(req->call.target, own->id, req->lookupId, contracts));
+        log::write("rep: trading post my orders (type %u): sent %zu orders", type, contracts.size());
+        return;
+    }
+
+    if (type == kTypeCreateContractRequest) {
+        const auto req = read_create_contract_request(body);
+        if (!req || !own_call(*own, req->call, type, "create contract")) {
+            return;
+        }
+        if (req->contractType != kContractTypeSell) {
+            send_message(kTypeOnContractActionFailed, contract_action_failed_body(req->call.target, own->id, req->requestId, 1U));
+            return;
+        }
+        const auto bagSlot = m_world.trading_post().find_bag_slot_for_sell(own->characterId, req->itemCrc, req->itemInstanceId);
+        if (!bagSlot) {
+            send_message(kTypeOnContractActionFailed, contract_action_failed_body(req->call.target, own->id, req->requestId, 2U));
+            return;
+        }
+        const std::uint32_t settlementId = m_world.trading_post().open_settlement(own->characterId);
+        const world::MarketSellResult res = m_world.trading_post().place_sell_order(
+            own->characterId, *bagSlot, req->quantity, req->unitPriceCents, req->durationDays, settlementId);
+        if (!res.ok()) {
+            send_message(kTypeOnContractActionFailed,
+                         contract_action_failed_body(req->call.target, own->id, req->requestId, static_cast<std::uint32_t>(res.error)));
+            log::write("rep: trading post create sell (type %u): refused (%s)", type, world::market_error_text(res.error));
+            return;
+        }
+        const WireSellContract created = build_wire_contract(res.order, kContractStatusAvailable);
+        send_message(kTypeOnCreateContractId, create_contract_id_reply_body(req->call.target, own->id, created.contractId));
+        send_message(kTypeOnCreateContract, create_contract_reply_body(req->call.target, own->id, req->requestId, created));
+        log::write("rep: trading post create sell (type %u): order %llu created (qty=%u, unit=%llu)", type,
+                   static_cast<unsigned long long>(res.order.orderId), res.order.quantity,
+                   static_cast<unsigned long long>(res.order.unitPriceCents));
+        return;
+    }
+
+    if (type == kTypeCompleteContractRequest) {
+        const auto req = read_complete_contract_request(body);
+        if (!req || !own_call(*own, req->call, type, "complete contract")) {
+            return;
+        }
+        const auto orderId = world::TradingPost::order_id_from_contract(req->contractId);
+        if (!orderId) {
+            send_message(kTypeOnContractActionFailed, contract_action_failed_body(req->call.target, own->id, req->requestId, 1U));
+            return;
+        }
+        if (req->reason == kCompletionReasonCanceled) {
+            const auto before = m_world.trading_post().find_order(*orderId);
+            const world::MarketCancelResult res = m_world.trading_post().cancel_order(own->characterId, *orderId);
+            if (!res.ok()) {
+                send_message(kTypeOnContractActionFailed,
+                             contract_action_failed_body(req->call.target, own->id, req->requestId, static_cast<std::uint32_t>(res.error)));
+                log::write("rep: trading post cancel (type %u): refused (%s)", type, world::market_error_text(res.error));
+                return;
+            }
+            state::TradingPostOrderRow row = m_world.trading_post().find_order(*orderId).value_or(before.value_or(state::TradingPostOrderRow{}));
+            row.orderId = *orderId;
+            row.status = "canceled";
+            const WireSellContract canceled = build_wire_contract(row, kContractStatusResolved);
+            send_message(kTypeOnCancelContract, cancel_contract_reply_body(req->call.target, own->id, req->requestId, canceled));
+            log::write("rep: trading post cancel (type %u): order %llu canceled (returned=%u)", type,
+                       static_cast<unsigned long long>(*orderId), res.returnedQuantity);
+            return;
+        }
+        if (req->reason == kCompletionReasonSucceeded) {
+            const std::uint32_t qty = req->count > 0 ? req->count : req->descriptorQuantity;
+            const world::MarketBuyResult res = m_world.trading_post().buy_order(own->characterId, *orderId, qty);
+            if (!res.ok()) {
+                send_message(kTypeOnContractActionFailed,
+                             contract_action_failed_body(req->call.target, own->id, req->requestId, static_cast<std::uint32_t>(res.error)));
+                log::write("rep: trading post buy (type %u): refused (%s)", type, world::market_error_text(res.error));
+                return;
+            }
+            const auto afterRow = m_world.trading_post().find_order(*orderId);
+            state::TradingPostOrderRow row = afterRow.value_or(state::TradingPostOrderRow{});
+            row.orderId = *orderId;
+            row.itemId = res.itemId;
+            row.unitPriceCents = res.unitPriceCents;
+            const std::uint32_t rem = afterRow ? afterRow->quantity : 0;
+            const bool full = !afterRow || afterRow->status != "open" || rem == 0;
+            const WireSellContract completed = build_wire_contract(row, full ? kContractStatusCompleted : kContractStatusAvailable);
+            send_message(full ? kTypeOnFullyCompleteContract : kTypeOnPartiallyCompleteContract,
+                         complete_contract_reply_body(req->call.target, own->id, req->requestId, completed, res.quantity));
+            log::write("rep: trading post buy (type %u): order %llu bought %u (remaining=%u)", type,
+                       static_cast<unsigned long long>(*orderId), res.quantity, rem);
+            return;
+        }
+        send_message(kTypeOnContractActionFailed, contract_action_failed_body(req->call.target, own->id, req->requestId, 1U));
+    }
+}
+
+
+void RepSession::handle_pvp_flag_request(std::uint32_t type, std::span<const std::uint8_t> body) {
+    world::Entity* own = m_world.find(m_observer.own());
+    if (own == nullptr) {
+        return;
+    }
+    const auto call = read_pvp_header_only(body);
+    if (!call || !own_facet(*own, call->target, call->entity, kFactionComponentName, type, "PvP flag request")) {
+        return;
+    }
+    if (type == kTypeRequestEnablePvpFlag) {
+        const auto res = m_world.factions().request_pvp_flag(*own, true, false, false);
+        log::write("rep: PvP flag enable (type %u): ok=%u pvpFlag=%u pending=%u", type, res.ok() ? 1U : 0U,
+                   res.pvpFlag ? 1U : 0U, res.pending ? 1U : 0U);
+        return;
+    }
+    // 2525 RequestTogglePvpFlag: turn off if flagged or pending; otherwise turn on.
+    // Outside sanctuary during an active pending unflag, keep the original 30 s timer running and resend 3152.
+    if (own->faction.pendingPvpFlag && !m_world.in_settlement(*own)) {
+        m_world.touch(own->id, world::ComponentKey::faction);
+        log::write("rep: PvP flag toggle (type %u): repeated outside sanctuary while pending; keeping timer", type);
+        return;
+    }
+    const bool enable = !(own->faction.pvpFlag || own->faction.ffaFlag || own->faction.pendingPvpFlag);
+    const auto res = m_world.factions().request_pvp_flag(*own, enable, false, false);
+    log::write("rep: PvP flag toggle (type %u, enable=%u): ok=%u pvpFlag=%u pending=%u", type, enable ? 1U : 0U,
+               res.ok() ? 1U : 0U, res.pvpFlag ? 1U : 0U, res.pending ? 1U : 0U);
+}
+
+void RepSession::handle_pvp_queue_request(std::uint32_t type, std::span<const std::uint8_t> body) {
+    world::Entity* own = m_world.find(m_observer.own());
+    if (own == nullptr) {
+        return;
+    }
+    if (type == kTypeRequestJoinQueueForActivities || type == kTypeRequestJoinQueueForRandomActivities) {
+        log::write("rep: deferred PvP activity queue message (type %u, %zu bytes): logged and ignored", type, body.size());
+        return;
+    }
+    if (type == kTypeRequestJoinQueueForGameMode) {
+        const auto req = read_pvp_queue_mode_request(body);
+        if (!req || !own_facet(*own, req->call.target, req->call.entity, kGameModeParticipantComponentName, type, "PvP queue join")) {
+            return;
+        }
+        const auto mode = pvp_mode_from_crc(req->modeCrc);
+        if (!mode) {
+            send_message(kTypeOnQueueForGameModeFailed, queue_failed_reply_body(req->call.target, own->id, 1U));
+            log::write("rep: PvP queue join (type %u): unknown mode CRC 0x%08X -> 3310", type, req->modeCrc);
+            return;
+        }
+        world::PvpMatchOptions opts;
+        opts.minPlayers = 2;
+        const auto res = m_world.instances().queue_pvp_mode(own->characterId, *mode, opts);
+        if (!res.ok()) {
+            send_message(kTypeOnQueueForGameModeFailed,
+                         queue_failed_reply_body(req->call.target, own->id, static_cast<std::uint32_t>(res.error)));
+            log::write("rep: PvP queue join (type %u, mode %s): refused (err=%u) -> 3310", type,
+                       std::string(*mode).c_str(), static_cast<unsigned>(res.error));
+            return;
+        }
+        log::write("rep: PvP queue join (type %u, mode %s, crc 0x%08X): queued=%u launched=%u", type,
+                   res.mode.c_str(), req->modeCrc, res.queued ? 1U : 0U, res.launched ? 1U : 0U);
+        return;
+    }
+    if (type == kTypeRequestLeaveQueueForGameMode) {
+        const auto req = read_pvp_queue_mode_request(body);
+        if (!req || !own_facet(*own, req->call.target, req->call.entity, kGameModeParticipantComponentName, type, "PvP queue leave")) {
+            return;
+        }
+        const auto mode = pvp_mode_from_crc(req->modeCrc);
+        const world::PvpQueueEntry* queued = m_world.instances().queued_pvp(own->characterId);
+        if (mode && queued != nullptr && queued->mode == *mode) {
+            (void)m_world.instances().leave_pvp_queue(own->characterId);
+            send_message(kTypeOnLeftQueueForGameMode, left_queue_reply_body(req->call.target, own->id, req->modeCrc, 1U));
+            log::write("rep: PvP queue leave (type %u, mode %s) -> 4970", type, queued->mode.c_str());
+        }
+        return;
+    }
+    if (type == kTypeRequestLeaveQueueForAllGameModes) {
+        const auto req = read_pvp_leave_all_queues_request(body);
+        if (!req || !own_facet(*own, req->call.target, req->call.entity, kGameModeParticipantComponentName, type, "PvP leave all queues")) {
+            return;
+        }
+        std::uint32_t leftCrc = 0;
+        if (const world::PvpQueueEntry* queued = m_world.instances().queued_pvp(own->characterId)) {
+            leftCrc = pvp_mode_crc(queued->mode);
+        }
+        if (m_world.instances().leave_pvp_queue(own->characterId)) {
+            send_message(kTypeOnLeftQueueForGameMode, left_queue_reply_body(req->call.target, own->id, leftCrc, 1U));
+            log::write("rep: PvP leave all queues (type %u, crc 0x%08X) -> 4970", type, leftCrc);
+        }
+        return;
+    }
+    if (type == kTypeAcceptMatchmakingServiceMatch) {
+        const auto req = read_pvp_accept_match_request(body);
+        if (!req || !own_facet(*own, req->call.target, req->call.entity, kGameModeParticipantComponentName, type, "PvP accept match")) {
+            return;
+        }
+        const auto res = m_world.instances().accept_pvp_match(own->characterId, req->matchId, req->accept);
+        if (!req->accept && res.ok() && !res.mode.empty()) {
+            send_message(kTypeOnLeftQueueForGameMode,
+                         left_queue_reply_body(req->call.target, own->id, pvp_mode_crc(res.mode), 1U));
+        }
+        log::write("rep: PvP match accept (type %u, match=%s, accept=%u): ok=%u launched=%u", type,
+                   req->matchId.c_str(), req->accept ? 1U : 0U, res.ok() ? 1U : 0U, res.launched ? 1U : 0U);
+    }
 }
 
 void RepSession::handle_storage_search(std::uint32_t type, std::span<const std::uint8_t> body) {
@@ -4259,6 +4736,634 @@ void RepSession::handle_fishing_request(std::span<const std::uint8_t> body, std:
         }
         return;
     }
+}
+
+void RepSession::handle_client_settings(std::span<const std::uint8_t> route, std::uint32_t type, std::span<const std::uint8_t> body) {
+    const world::Entity* own = m_world.find(m_observer.own());
+    if (own == nullptr || own->characterId.empty()) {
+        return;
+    }
+    if (route.size() != own->actor.bytes.size() || !std::equal(route.begin(), route.end(), own->actor.bytes.begin())) {
+        log::write("rep: client settings (type %u) on a route that is not the actor of the character of the session: not stored", type);
+        return;
+    }
+    const std::size_t expected = type == kTypePlayerSettings ? kPlayerSettingsSize : kTraversalSize;
+    if (body.size() != expected) {
+        log::write("rep: client settings (type %u, %zu bytes) do not have the size %zu: not stored", type, body.size(), expected);
+        return;
+    }
+    const std::int64_t nowMs = static_cast<std::int64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+    if (!m_world.store().set_client_settings(own->characterId, type, body, nowMs)) {
+        log::write("rep: client settings (type %u) of character %s were not stored", type, own->characterId.c_str());
+        return;
+    }
+    log::write("rep: client settings (type %u, %zu bytes) of character %s stored", type, body.size(), own->characterId.c_str());
+}
+
+void RepSession::handle_chat(std::span<const std::uint8_t> route, std::span<const std::uint8_t> body) {
+    const world::Entity* own = m_world.find(m_observer.own());
+    if (!m_inWorld || own == nullptr || own->characterId.empty() || own->owner != m_id) {
+        return;
+    }
+    // Read the channel first: a whisper or any other non-public channel ends here.
+    if (body.size() < 20) {
+        return;
+    }
+    hub::Reader prefix(body.subspan(16, 4));
+    const std::uint32_t channel = prefix.u32();
+    if (!prefix.ok() || !chat_channel_is_public(channel)) {
+        return;
+    }
+    constexpr std::size_t maxSize = 16 + 4 + 5 + kChatBodyLimit + 5 + kChatRecipientLimit + 5 + kChatLinkLimit * kChatLinkSize;
+    if (body.size() > maxSize) {
+        return;
+    }
+    const std::optional<ChatSend> chat = read_chat_send(body);
+    if (!chat || !chat->recipient.empty()) {
+        return;
+    }
+    for (const unsigned char c : chat->body) {
+        if (c < 0x20 || c == 0x7F) {
+            return;
+        }
+    }
+    const auto manager = m_world.player_manager();
+    const bool ownRoute = route.size() == own->actor.bytes.size() && std::equal(route.begin(), route.end(), own->actor.bytes.begin());
+    const bool managerRoute = route.size() == manager.bytes.size() && std::equal(route.begin(), route.end(), manager.bytes.begin());
+    if (!ownRoute && !managerRoute) {
+        return;
+    }
+    const gamedata::SliceIds* slice = m_options.playerSlice;
+    if (chat->entity != own->id) {
+        return;
+    }
+    if (slice != nullptr && slice->loaded()) {
+        const gamedata::SliceIds::Component* component = slice->find_named(kChatComponentName);
+        if (component == nullptr || slice->target(own->id, *component) != chat->target) {
+            return;
+        }
+    }
+    // The identity of the sender comes from the world, through the session: the payload names no sender.
+    if (!m_chatRate.allow(std::chrono::steady_clock::now())) {
+        return;
+    }
+    (void)m_world.relay_public_chat(m_id, chat->channel, chat->body);
+}
+
+void RepSession::public_chat(const std::string& senderId, const std::string& senderName, std::uint32_t channel, const std::string& text) {
+    if (!m_inWorld || m_closing || !chat_channel_is_public(channel)) {
+        return;
+    }
+    const world::Entity* own = m_world.find(m_observer.own());
+    const gamedata::SliceIds* slice = m_options.playerSlice;
+    const gamedata::SliceIds::Component* component =
+        slice != nullptr && slice->loaded() ? slice->find_named(kChatComponentName) : nullptr;
+    if (own == nullptr || component == nullptr) {
+        return;
+    }
+    send_message(kTypeReceiveBatchedChatMessages,
+                 write_chat_batch(slice->target(own->id, *component), own->id, senderId, senderName, channel, text));
+}
+
+void RepSession::title_unlocked(std::uint32_t titleCrc) {
+    if (!m_inWorld || m_closing || titleCrc == 0U) {
+        return;
+    }
+    const world::Entity* own = m_world.find(m_observer.own());
+    if (own == nullptr) {
+        return;
+    }
+    std::uint64_t target = m_socialTitleTarget;
+    if (target == 0U && m_options.playerSlice != nullptr && m_options.playerSlice->loaded()) {
+        if (const gamedata::SliceIds::Component* comp = m_options.playerSlice->find_named(kSocialComponentName); comp != nullptr) {
+            target = m_options.playerSlice->target(own->id, *comp);
+        }
+    }
+    send_message(kTypeOnTitleUnlock, write_title_unlock(target, own->id, titleCrc));
+    log::write("rep: title unlock (type %u): sent crc 0x%08X to %s", kTypeOnTitleUnlock, titleCrc, own->characterId.c_str());
+}
+
+void RepSession::handle_title_request(std::uint32_t type, std::span<const std::uint8_t> body) {
+    world::Entity* own = m_world.find(m_observer.own());
+    if (!m_inWorld || own == nullptr || own->characterId.empty() || own->owner != m_id) {
+        return;
+    }
+    auto valid_social_facet = [&](std::uint64_t target, std::uint64_t entity, const char* label) -> bool {
+        if (entity != own->id) {
+            log::write("rep: %s (type %u) names entity %016llx != own %016llx: ignored", label, type,
+                       static_cast<unsigned long long>(entity), static_cast<unsigned long long>(own->id));
+            return false;
+        }
+        if (m_options.playerSlice != nullptr && m_options.playerSlice->loaded()) {
+            const gamedata::SliceIds::Component* comp = m_options.playerSlice->find(own->id, target);
+            if (comp == nullptr || comp->name.rfind("Social/", 0) != 0) {
+                log::write("rep: %s (type %u) target %016llx is not a Social component of %016llx: ignored", label, type,
+                           static_cast<unsigned long long>(target), static_cast<unsigned long long>(own->id));
+                return false;
+            }
+            if (m_socialTitleTarget != target) {
+                log::write("rep: titles facet target %016llx resolved to %s (type %u)",
+                           static_cast<unsigned long long>(target), comp->name.c_str(), type);
+            }
+        }
+        m_socialTitleTarget = target;
+        return true;
+    };
+
+    if (type == kTypeLegacyRequestSetTitle) {
+        log::write("rep: social message type 1600 (%zu bytes) received from %s", body.size(), own->characterId.c_str());
+        if (body.size() != kSetTitlePayloadBytes) {
+            if (social_capture_type(type)) {
+                capture_social_message(type, body);
+            }
+            log::write("rep: type 1600 (%zu bytes != %zu): treated as non-title (ReportPlayer), ignored", body.size(),
+                       kSetTitlePayloadBytes);
+            return;
+        }
+    }
+
+    if (type == kTypeRequestSetTitle || type == kTypeLegacyRequestSetTitle) {
+        const auto req = read_set_title_request(body);
+        if (!req || !valid_social_facet(req->call.target, req->call.entity, "set title")) {
+            return;
+        }
+        if (req->titleCrc == 0U) {
+            const bool ok = m_world.set_equipped_title(own->characterId, "");
+            log::write("rep: RequestSetTitle (type %u): clear title for %s -> ok=%u", type, own->characterId.c_str(),
+                       ok ? 1U : 0U);
+            return;
+        }
+        const auto titleId = world::title_id_from_crc(req->titleCrc);
+        if (!titleId) {
+            log::write("rep: RequestSetTitle (type %u): unknown title crc 0x%08X for %s -> refused", type, req->titleCrc,
+                       own->characterId.c_str());
+            return;
+        }
+        const std::vector<std::string> unlocked = world::unlocked_title_ids(m_world.store().list_achievements(own->characterId));
+        if (std::find(unlocked.begin(), unlocked.end(), *titleId) == unlocked.end()) {
+            log::write("rep: RequestSetTitle (type %u): title %s (0x%08X) not unlocked for %s -> refused", type,
+                       std::string(*titleId).c_str(), req->titleCrc, own->characterId.c_str());
+            return;
+        }
+        const bool ok = m_world.set_equipped_title(own->characterId, std::string(*titleId));
+        log::write("rep: RequestSetTitle (type %u): equipped %s (0x%08X) for %s -> ok=%u", type,
+                   std::string(*titleId).c_str(), req->titleCrc, own->characterId.c_str(), ok ? 1U : 0U);
+        return;
+    }
+
+    if (type == kTypeSendAvailableTitlesToClient) {
+        const auto call = read_title_header_only(body);
+        if (!call || !valid_social_facet(call->target, call->entity, "send available titles")) {
+            return;
+        }
+        const std::vector<std::string> unlocked = world::unlocked_title_ids(m_world.store().list_achievements(own->characterId));
+        std::vector<std::uint32_t> availableCrcs;
+        availableCrcs.reserve(unlocked.size());
+        for (const std::string& id : unlocked) {
+            availableCrcs.push_back(world::title_id_crc(id));
+        }
+        send_message(kTypeReceiveAvailableTitles,
+                     write_available_titles(call->target, own->id, availableCrcs, own->newTitleCrcs));
+        log::write("rep: SendAvailableTitlesToClient (type %u): sent 4147 (available=%zu, new=%zu, newFirst=%u)", type,
+                   availableCrcs.size(), own->newTitleCrcs.size(), kTitles4147NewListFirst ? 1U : 0U);
+        return;
+    }
+
+    if (type == kTypeClearNewTitles) {
+        const auto call = read_title_header_only(body);
+        if (!call || !valid_social_facet(call->target, call->entity, "clear new titles")) {
+            return;
+        }
+        const std::size_t cleared = own->newTitleCrcs.size();
+        own->newTitleCrcs.clear();
+        log::write("rep: ClearNewTitles (type %u): cleared %zu new title(s) for %s", type, cleared,
+                   own->characterId.c_str());
+    }
+}
+
+void RepSession::meta_achievements_unlocked(const std::vector<std::uint32_t>& crcs) {
+    if (!m_inWorld || m_closing || crcs.empty()) {
+        return;
+    }
+    const world::Entity* own = m_world.find(m_observer.own());
+    if (own == nullptr) {
+        return;
+    }
+    send_message(kTypeMetaAchievementsUnlocked,
+                 write_meta_achievements_unlocked(m_metaAchievementTarget, own->id, crcs));
+    log::write("rep: MetaAchievementsUnlocked (type %u): sent %zu crc(s) to %s",
+               kTypeMetaAchievementsUnlocked, crcs.size(), own->characterId.c_str());
+}
+
+void RepSession::handle_achievement_request(std::uint32_t type, std::span<const std::uint8_t> body) {
+    world::Entity* own = m_world.find(m_observer.own());
+    if (!m_inWorld || own == nullptr || own->characterId.empty() || own->owner != m_id) {
+        return;
+    }
+    auto valid_own_facet = [&](std::uint64_t target, std::uint64_t entity, const char* label) -> bool {
+        if (entity != own->id) {
+            log::write("rep: %s (type %u) names entity %016llx != own %016llx: ignored", label, type,
+                       static_cast<unsigned long long>(entity), static_cast<unsigned long long>(own->id));
+            return false;
+        }
+        if (m_options.playerSlice != nullptr && m_options.playerSlice->loaded()) {
+            const gamedata::SliceIds::Component* comp = m_options.playerSlice->find(own->id, target);
+            if (comp == nullptr) {
+                log::write("rep: %s (type %u) target %016llx is not a component of %016llx: ignored", label, type,
+                           static_cast<unsigned long long>(target), static_cast<unsigned long long>(own->id));
+                return false;
+            }
+            if (m_metaAchievementTarget != target) {
+                log::write("rep: achievements facet target %016llx resolved to %s (type %u)",
+                           static_cast<unsigned long long>(target), comp->name.c_str(), type);
+            }
+        }
+        m_metaAchievementTarget = target;
+        return true;
+    };
+
+    auto unlocked_crcs = [&]() -> std::vector<std::uint32_t> {
+        const std::vector<std::string> have = m_world.store().list_achievements(own->characterId);
+        std::vector<std::uint32_t> out;
+        out.reserve(have.size());
+        for (const std::string& id : have) {
+            const std::uint32_t crc = achievement_id_crc(id);
+            if (crc != 0U) {
+                out.push_back(crc);
+            }
+        }
+        return out;
+    };
+
+    if (type == kTypeGetPendingMetaAchievements) {
+        const auto call = read_achievement_header_only(body);
+        if (!call || !valid_own_facet(call->target, call->entity, "get pending meta achievements")) {
+            return;
+        }
+        send_message(kTypeRewardPendingMetaAchievements,
+                     write_reward_pending_meta_achievements(call->target, own->id, own->pendingAchievementCrcs));
+        log::write("rep: GetPendingMetaAchievements (type %u): sent 3802 (pending=%zu)", type,
+                   own->pendingAchievementCrcs.size());
+        return;
+    }
+
+    if (type == kTypeGetMetaAchievementsSummary) {
+        const auto call = read_achievement_header_only(body);
+        if (!call || !valid_own_facet(call->target, call->entity, "get meta achievements summary")) {
+            return;
+        }
+        const std::vector<std::uint32_t> unlocked = unlocked_crcs();
+        send_message(kTypeMetaAchievementsSummary,
+                     write_meta_achievements_summary(call->target, own->id, unlocked));
+        log::write("rep: GetMetaAchievementsSummary (type %u): sent 1679 (unlocked=%zu)", type, unlocked.size());
+        return;
+    }
+
+    if (type == kTypeGetMetaAchievementsProgress) {
+        const auto req = read_achievement_progress_request(body);
+        if (!req || !valid_own_facet(req->call.target, req->call.entity, "get meta achievements progress")) {
+            return;
+        }
+        const std::vector<std::uint32_t> unlocked = unlocked_crcs();
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> progressEntries;
+        progressEntries.reserve(unlocked.size());
+        for (const std::uint32_t crc : unlocked) {
+            progressEntries.emplace_back(crc, 1U);
+        }
+        send_message(kTypeMetaAchievementsProgress,
+                     write_meta_achievements_progress(req->call.target, own->id, progressEntries, unlocked));
+        log::write("rep: GetMetaAchievementsProgress (type %u, category 0x%08X): sent 3800 (unlocked=%zu)",
+                   type, req->categoryId, unlocked.size());
+        return;
+    }
+
+    if (type == kTypeClearPendingMetaAchievements) {
+        const auto req = read_achievement_clear_pending(body);
+        if (!req || !valid_own_facet(req->call.target, req->call.entity, "clear pending meta achievements")) {
+            return;
+        }
+        const std::size_t cleared = own->pendingAchievementCrcs.size();
+        own->pendingAchievementCrcs.clear();
+        log::write("rep: ClearPendingMetaAchievements (type %u, clearAll=%u): cleared %zu pending",
+                   type, req->clearAll ? 1U : 0U, cleared);
+    }
+}
+
+void RepSession::replay_client_settings(const world::Entity& own) {
+    // Phase 20B-3: the stored PlayerSettings payload (2515) goes back to the client after its local player record, with the
+    // facet target and the entity of this session. The stored Traversal payload (4272) is not replayed: it can be an
+    // auto-traversal toggle, and sending it back could start a movement of the character that the player did not ask for.
+    const std::optional<std::vector<std::uint8_t>> stored = m_world.store().client_settings(own.characterId, kTypePlayerSettings);
+    if (!stored || stored->size() != kPlayerSettingsSize) {
+        return;
+    }
+    std::vector<std::uint8_t> body = *stored;
+    const gamedata::SliceIds* slice = m_options.playerSlice;
+    const gamedata::SliceIds::Component* component = slice != nullptr ? slice->find_named(kPlayerSettingsComponent) : nullptr;
+    if (component != nullptr) {
+        write_be64(body, 0, slice->target(own.id, *component));
+        write_be64(body, 8, own.id);
+    }
+    send_message(kTypePlayerSettings, body);
+    log::write("rep: stored client settings (type %u, %zu bytes) of character %s sent", kTypePlayerSettings, body.size(),
+               own.characterId.c_str());
+}
+
+
+void RepSession::handle_group_request(std::uint32_t type, std::span<const std::uint8_t> body) {
+    world::Entity* own = m_world.find(m_observer.own());
+    if (!m_inWorld || own == nullptr || own->characterId.empty() || own->owner != m_id) {
+        return;
+    }
+    auto valid_own_facet = [&](std::uint64_t target, std::uint64_t entity, const char* label) -> bool {
+        if (entity != own->id) {
+            log::write("rep: %s (type %u) names entity %016llx != own %016llx: ignored", label, type,
+                       static_cast<unsigned long long>(entity), static_cast<unsigned long long>(own->id));
+            return false;
+        }
+        if (m_options.playerSlice != nullptr && m_options.playerSlice->loaded()) {
+            const gamedata::SliceIds::Component* comp = m_options.playerSlice->find(own->id, target);
+            if (comp == nullptr) {
+                log::write("rep: %s (type %u) target %016llx is not a component of %016llx: ignored", label, type,
+                           static_cast<unsigned long long>(target), static_cast<unsigned long long>(own->id));
+                return false;
+            }
+            if (m_groupsTarget != target) {
+                log::write("rep: groups facet target %016llx resolved to %s (type %u)",
+                           static_cast<unsigned long long>(target), comp->name.c_str(), type);
+            }
+        }
+        m_groupsTarget = target;
+        return true;
+    };
+
+    if (type == kTypeGroupAllActivityLobbyCounts) {
+        const auto req = read_group_header_only(body);
+        if (!req || !valid_own_facet(req->target, req->entity, "all activity lobby counts")) {
+            return;
+        }
+        send_message(kTypeGroupAllActivityLobbyCountsReply,
+                     write_all_activity_lobby_counts(req->target, own->id));
+        return;
+    }
+
+    if (type == kTypeGroupActivityLobbyCounts) {
+        const auto req = read_group_activity_request(body);
+        if (!req || !valid_own_facet(req->target, req->entity, "activity lobby counts")) {
+            return;
+        }
+        send_message(kTypeGroupActivityLobbyCountsReply,
+                     write_activity_lobby_counts(req->target, own->id, req->activityType));
+        return;
+    }
+
+    if (type == kTypeGroupFinderGetList) {
+        const auto req = read_group_header(body);
+        if (!req || !valid_own_facet(req->target, req->entity, "group finder list")) {
+            return;
+        }
+        send_message(kTypeGroupFinderGetListSuccess,
+                     write_group_finder_list_empty(req->target, own->id));
+        return;
+    }
+
+    if (type == kTypeGroupFinderGetGroup) {
+        const auto req = read_group_header(body);
+        if (!req || !valid_own_facet(req->target, req->entity, "group finder get group")) {
+            return;
+        }
+        send_message(kTypeGroupFinderGetGroupFailed,
+                     write_group_finder_failed(req->target, own->id, kGroupFinderErrorCode));
+        return;
+    }
+
+    if (type == kTypeGroupFinderCreateGroup) {
+        const auto req = read_group_header(body);
+        if (!req || !valid_own_facet(req->target, req->entity, "group finder create group")) {
+            return;
+        }
+        send_message(kTypeGroupFinderCreateGroupFailed,
+                     write_group_finder_failed(req->target, own->id, kGroupFinderErrorCode));
+        return;
+    }
+
+    if (type == kTypeGroupFinderRemoveGroup) {
+        const auto req = read_group_header(body);
+        if (!req || !valid_own_facet(req->target, req->entity, "group finder remove group")) {
+            return;
+        }
+        send_message(kTypeGroupFinderRemoveGroupSuccess,
+                     write_group_header_only(req->target, own->id));
+        return;
+    }
+
+    if (type == kTypeGroupChooseRole) {
+        const auto req = read_group_choose_role_request(body);
+        if (!req || !valid_own_facet(req->target, req->entity, "group choose role")) {
+            return;
+        }
+        m_groupRole = req->role;
+        log::write("rep: RequestChooseRole (type %u): role=%u", type, static_cast<unsigned>(m_groupRole));
+        return;
+    }
+
+    if (type == kTypeGroupLeave) {
+        const auto req = read_group_leave_request(body);
+        if (!req || !valid_own_facet(req->target, req->entity, "leave group")) {
+            return;
+        }
+        m_groupRole = 0;
+        log::write("rep: RequestLeaveGroup (type %u): reason=%u (solo no-op)", type, req->reason);
+        return;
+    }
+
+    if (type == kTypeGroupInvite || type == kTypeGroupSetName || type == kTypeGroupSetLeader
+        || type == kTypeGroupSetIcon || type == kTypeGroupSetColor || type == kTypeGroupSetObjective) {
+        const auto req = read_group_header(body);
+        if (!req || !valid_own_facet(req->target, req->entity, "group solo action")) {
+            return;
+        }
+        send_message(kTypeGroupReceivedError,
+                     write_group_error_message(req->target, own->id, kGroupInviteErrorCode));
+        log::write("rep: group request type %u: solo offline -> sent 3453 error %u", type, kGroupInviteErrorCode);
+        return;
+    }
+
+    // Pings and invite reply/withdraw: validate facet and accept cleanly as solo no-ops.
+    const auto req = read_group_header(body);
+    if (!req || !valid_own_facet(req->target, req->entity, "group ping/invite")) {
+        return;
+    }
+}
+
+
+void RepSession::handle_trade_request(std::uint32_t type, std::span<const std::uint8_t> body) {
+    world::Entity* own = m_world.find(m_observer.own());
+    if (!m_inWorld || own == nullptr || own->characterId.empty() || own->owner != m_id) {
+        return;
+    }
+    auto valid_own_facet = [&](std::uint64_t target, std::uint64_t entity, const char* label) -> bool {
+        if (entity != own->id) {
+            log::write("rep: %s (type %u) names entity %016llx != own %016llx: ignored", label, type,
+                       static_cast<unsigned long long>(entity), static_cast<unsigned long long>(own->id));
+            return false;
+        }
+        if (m_options.playerSlice != nullptr && m_options.playerSlice->loaded()) {
+            const gamedata::SliceIds::Component* comp = m_options.playerSlice->find(own->id, target);
+            if (comp == nullptr) {
+                log::write("rep: %s (type %u) target %016llx is not a component of %016llx: ignored", label, type,
+                           static_cast<unsigned long long>(target), static_cast<unsigned long long>(own->id));
+                return false;
+            }
+            if (m_tradeTarget != target) {
+                log::write("rep: trade facet target %016llx resolved to %s (type %u)",
+                           static_cast<unsigned long long>(target), comp->name.c_str(), type);
+            }
+        }
+        m_tradeTarget = target;
+        return true;
+    };
+
+    if (type == kTypeTradeCancel) {
+        const auto req = read_trade_cancel_request(body);
+        if (!req || !valid_own_facet(req->target, req->entity, "cancel p2p trade")) {
+            return;
+        }
+        const std::uint32_t reason = kP2PTradeCancelEchoReason ? req->reason : kP2PTradeEndedDefaultReason;
+        send_message(kTypeTradeSessionEnded, write_trade_code_response(req->target, own->id, reason));
+        log::write("rep: CancelTrade (type %u): sent 2179 reason=%u", type, reason);
+        return;
+    }
+
+    if (type == kTypeTradeLockInOffer || type == kTypeTradeCancelOfferLockIn || type == kTypeTradeConfirm) {
+        const auto req = read_trade_header_only(body);
+        if (!req || !valid_own_facet(req->target, req->entity, "p2p trade action")) {
+            return;
+        }
+        const std::uint32_t replyType = type == kTypeTradeLockInOffer         ? kTypeTradeLockInOfferResp
+                                        : type == kTypeTradeCancelOfferLockIn ? kTypeTradeCancelOfferLockInResp
+                                                                              : kTypeTradeConfirmResp;
+        send_message(replyType, write_trade_code_response(req->target, own->id, kP2PTradeNoSessionErrorCode));
+        log::write("rep: p2p trade type %u: solo offline -> sent %u code=%u", type, replyType,
+                   kP2PTradeNoSessionErrorCode);
+        return;
+    }
+
+    const auto req = read_trade_header(body);
+    if (!req || !valid_own_facet(req->target, req->entity, "p2p trade update")) {
+        return;
+    }
+    const std::uint32_t replyType =
+        type == kTypeTradeUpdateOfferedCoin ? kTypeTradeUpdateOfferedCoinResp : kTypeTradeUpdateOfferedItemsResp;
+    send_message(replyType, write_trade_code_response(req->target, own->id, kP2PTradeNoSessionErrorCode));
+    log::write("rep: p2p trade update type %u: solo offline -> sent %u code=%u", type, replyType,
+               kP2PTradeNoSessionErrorCode);
+}
+
+
+void RepSession::handle_company_request(std::uint32_t type, std::span<const std::uint8_t> body) {
+    world::Entity* own = m_world.find(m_observer.own());
+    if (!m_inWorld || own == nullptr || own->characterId.empty() || own->owner != m_id) {
+        return;
+    }
+    auto valid_own_facet = [&](std::uint64_t target, std::uint64_t entity, const char* label) -> bool {
+        if (entity != own->id) {
+            log::write("rep: %s (type %u) names entity %016llx != own %016llx: ignored", label, type,
+                       static_cast<unsigned long long>(entity), static_cast<unsigned long long>(own->id));
+            return false;
+        }
+        if (m_options.playerSlice != nullptr && m_options.playerSlice->loaded()) {
+            const gamedata::SliceIds::Component* comp = m_options.playerSlice->find(own->id, target);
+            if (comp == nullptr) {
+                log::write("rep: %s (type %u) target %016llx is not a component of %016llx: ignored", label, type,
+                           static_cast<unsigned long long>(target), static_cast<unsigned long long>(own->id));
+                return false;
+            }
+            if (m_guildTarget != target) {
+                log::write("rep: guild facet target %016llx resolved to %s (type %u)",
+                           static_cast<unsigned long long>(target), comp->name.c_str(), type);
+            }
+        }
+        m_guildTarget = target;
+        return true;
+    };
+
+    if (type == kTypeGuildGetGuilds) {
+        const auto req = read_guild_query_request(body);
+        if (!req || !valid_own_facet(req->target, req->entity, "get guilds")) {
+            return;
+        }
+        send_message(kTypeGuildUnorderedListReply,
+                     write_guild_unordered_empty(req->target, own->id, req->requestId));
+        return;
+    }
+
+    if (type == kTypeGuildListByName || type == kTypeGuildListByMembers || type == kTypeGuildListByClaims) {
+        const auto req = read_guild_query_request(body);
+        if (!req || !valid_own_facet(req->target, req->entity, "list guilds")) {
+            return;
+        }
+        send_message(kTypeGuildOrderedListReply,
+                     write_guild_ordered_empty(req->target, own->id, req->requestId));
+        return;
+    }
+
+    if (type == kTypeGuildNameAvailability) {
+        const auto req = read_guild_name_availability(body);
+        if (!req || !valid_own_facet(req->target, req->entity, "guild name availability")) {
+            return;
+        }
+        send_message(kTypeGuildNameAvailableReply,
+                     write_guild_name_available(req->target, own->id, req->requestId, req->name,
+                                                kCompanyNameAvailableSolo));
+        return;
+    }
+
+    if (type == kTypeGuildCreate) {
+        const auto req = read_guild_header(body);
+        if (!req || !valid_own_facet(req->target, req->entity, "create guild")) {
+            return;
+        }
+        send_message(kTypeGuildCreateFailed,
+                     write_guild_create_failed(req->target, own->id, kCompanyCreateFailedCode));
+        log::write("rep: RequestCreateGuild: solo offline -> sent 3542 code=%u",
+                   static_cast<unsigned>(kCompanyCreateFailedCode));
+        return;
+    }
+
+    if (type == kTypeGuildGetInvites) {
+        const auto req = read_guild_header_only(body);
+        if (!req || !valid_own_facet(req->target, req->entity, "get guild invites")) {
+            return;
+        }
+        send_message(kTypeGuildGetInvitesFailed, write_guild_header_only(req->target, own->id));
+        return;
+    }
+
+    if (type == kTypeGuildLeave) {
+        const auto req = read_guild_header_only(body);
+        if (!req || !valid_own_facet(req->target, req->entity, "leave guild")) {
+            return;
+        }
+        send_message(kTypeGuildLeaveFailed, write_guild_header_only(req->target, own->id));
+        return;
+    }
+
+    if (type == kTypeGuildRefreshData) {
+        const auto req = read_guild_header_only(body);
+        if (!req || !valid_own_facet(req->target, req->entity, "refresh guild data")) {
+            return;
+        }
+        return;
+    }
+
+    const auto req = read_guild_header(body);
+    if (!req || !valid_own_facet(req->target, req->entity, "guild management")) {
+        return;
+    }
+    send_message(kTypeGuildRequestError,
+                 write_guild_request_error(req->target, own->id, kCompanyRequestErrorCode));
 }
 
 } // namespace soulwarden::backend::server::rep

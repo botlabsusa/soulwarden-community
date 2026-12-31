@@ -1,7 +1,5 @@
 # Mission boards
 
-> **Soulwarden Community status:** The notes below describe the upstream stages. Soulwarden Community adds persisted Town Project Board missions (table `town_project_missions`, 12 mission templates) and the territory planning and 3-day lifestyle buffs of stage 5.4, managed through `/admin/v1/territory` and the Town Projects panel of the Admin launcher. It also adds the PvE faction mission selection (3818). See [COMMUNITY-EDITION.md](../../COMMUNITY-EDITION.md).
-
 Read this document before a change of a mission board: the board object of a settlement, its open, the town offers, the accept of a
 mission (3819), the mission instance, its return task, its hand-in (2461), the town entry of a character, the override cells of a
 mission row, the faction boards (3816, the daily bonus), the patrols, or the mission data. The wire contracts are in the protocol notes

@@ -270,7 +270,7 @@ void wrong_requests(const Options&) {
     try_block(block, "the action of a different option");
     try_block(block_for(data, kFarPage, kReadLore), "an object 60 m away (the range of the data is 5 m)");
     try_block(block_for(data, kUnresolvedPage, kReadLore), "a page with an unresolved name of the data");
-    try_block(block_for(data, kShed, kStorage), "a storage shed: no handler of its option in this stage");
+    // Phase 20N registered the native storage shed handler for kShed (tested in phase20n_storage_tests.cpp).
     try_block(block_for(data, kPetObject, kPet), "a pet whose option needs the level 40 (the character has the level 1)");
     // The 3D distance (research K4): a page 6 m below the floor is 6.3 m away (horizontal 2 m).
     try_block(block_for(data, kLowPage, kReadLore), "a page 6 m below the character (3D distance 6.3 m; horizontal 2 m)");

@@ -1120,6 +1120,102 @@ bool CreatureData::load(const std::string& path) {
             points.push_back(std::move(sp));
         }
     }
+    // Phase 20D-1 (the refused quest encounters): a creature member whose body slice the client does not show (the list notShown), or
+    // whose spawner has no creature body (the summon circles of Carmilla), has no kind, and its recipe is refused. Each such member of
+    // the 10 refused main-world recipes gets a stand-in kind: the body of a shown creature of its family, the vitals row, the category,
+    // and the level of the authored member (its kills and its quest drops keep the authored categories), and scaled health and damage.
+    // The member slice is used by its own recipe only, so the stand-in stays bound to that encounter.
+    if (points.size() > 1000 && !members.empty()) {
+        struct StandIn {
+            const char* member;
+            const char* bodyKind;
+            const char* vitals;
+            const char* category;
+            std::uint32_t level;
+            float health;
+            float damage;
+            const char* name;
+        };
+        static constexpr StandIn kStandIns[] = {
+            // Gazsala the Lizard Avatar (09A_S13): no shown dragon; the shown mammoth boss body (Mahantaram), boss health.
+            {"slices/worldevents/firstlight/interact/summongazsala/worldevent_ai_09a_s13_gazsalathiss.dynamicslice",
+             "mammoth_world_boss", "FL_Armored_Dragon_09A_S13_WaveEvent", "FL_Armored_Dragon_09A_S13_WaveEvent", 66, 6.0F, 1.2F,
+             "Gazsala the Lizard Avatar"},
+            // The wounded Hercyne reindeer (09A_S3) and the Hercyne reindeer of the wagon attack (09A_S17): the shown Medusa intro
+            // reindeer minion body.
+            {"slices/worldevents/firstlight/encounters/worldevent_ai_09a_s3_hercyne_reindeer.dynamicslice",
+             "ai_fl_hercyne_reindeer_minion_medusaintro", "FL_Hercyne_Reindeer_WaveEvent", "FL_Hercyne_Reindeer_WaveEvent", 62, 2.0F,
+             1.0F, "Wounded Hercyne Reindeer"},
+            {"slices/worldevents/firstlight/encounters/worldevent_ai_09a_s17_hercyne_reindeer.dynamicslice",
+             "ai_fl_hercyne_reindeer_minion_medusaintro", "FL_Hercyne_Reindeer_09A_S17_WaveEvent", "FL_Hercyne_Reindeer_09FL02", 63,
+             2.0F, 1.0F, "Hercyne Reindeer"},
+            // The named Hercyne boar (09A_S16) and the alpha boars of the 09A_M5 defense: the shown Medusa intro boar minion body.
+            {"slices/worldevents/firstlight/encounters/worldevent_ai_09a_s16_hercyne_boar_named.dynamicslice",
+             "ai_fl_hercyne_boar_minion_medusaintro", "Hercyne_Boar_WaveEvent", "FL_Hercyne_Boar_WaveEvent", 63, 3.0F, 1.0F,
+             "Hercyne Boar"},
+            {"slices/worldevents/firstlight/encounters/worldevent_ai_09a_m5_hercyne_boar.dynamicslice",
+             "ai_fl_hercyne_boar_minion_medusaintro", "FL_Hercyne_Boar_09FL02_WaveEvent", "FL_Hercyne_Boar_09FL02", 63, 1.5F, 1.0F,
+             "Hercyne Boar"},
+            // The inquisitor flamekeepers of the corrupted tree (Quest_28006): the shown inquisitor cleric body.
+            {"slices/characters/inquisitor_flamekeeper.dynamicslice", "inquisitor_cleric", "Inquisitor_Flamekeeper",
+             "Inquisitor_Flamekeeper", 65, 1.1F, 1.0F, "Rampant Flamekeeper"},
+            // Carmilla, the Mindthief (Quest_18028), and her minions: the shown Archive Mind Thief body (an upyr baroness).
+            {"slices/worldevents/dunwood/worldevent_ai_carmilla_upyr_named.dynamicslice", "Upyr_Mindthief_ELITE",
+             "Upyr_Mindthief_Named_17DW02_10219", "Upyr_Mindthief_Named_17DW02_10219", 68, 4.0F, 1.2F, "Carmilla"},
+            {"slices/worldevents/dunwood/worldevent_ai_carmilla_sustain_01.dynamicslice", "Upyr_Mindthief_ELITE", "Upyr_Mindthief_70",
+             "Upyr_Mindthief_17DW02_10219", 67, 1.0F, 1.0F, "Mindthief"},
+            {"slices/worldevents/dunwood/worldevent_ai_carmilla_upyr_minion.dynamicslice", "Upyr_Mindthief_ELITE",
+             "Upyr_Mindthief_Minion_17DW02_10219", "Upyr_Mindthief_Minion_17DW02_10219", 68, 1.0F, 1.0F, "Mindthief Minion"},
+            // The meatbag thralls of the Bathory ritual (Quest_20003): the shown Bathory thrall aggressor body.
+            {"slices/worldevents/dunwood/bathory/worldevent_ai_bathory_meatbag_01.dynamicslice", "Upyr_Thrall_Aggressor_70:6",
+             "Upyr_Thrall_Meatbag_Green_70", "Upyr_Thrall_Meatbag_17DW02_10222", 67, 0.8F, 1.0F, "Blighted Thrall"},
+            {"slices/worldevents/dunwood/bathory/worldevent_ai_bathory_sustain_01.dynamicslice", "Upyr_Thrall_Aggressor_70:6",
+             "Upyr_Thrall_Meatbag_Green_70", "Upyr_Thrall_Meatbag_17DW02_10222", 67, 0.8F, 1.0F, "Blighted Thrall"},
+        };
+        const auto crc32_lower = [](std::string_view text) -> std::uint32_t {
+            std::uint32_t crc = 0xFFFFFFFFu;
+            for (unsigned char ch : text) {
+                const unsigned char lo = static_cast<unsigned char>(std::tolower(ch));
+                crc ^= lo;
+                for (int bit = 0; bit < 8; ++bit) {
+                    crc = (crc & 1u) ? ((crc >> 1) ^ 0xEDB88320u) : (crc >> 1);
+                }
+            }
+            return ~crc;
+        };
+        for (const StandIn& standIn : kStandIns) {
+            const auto found = members.find(standIn.member);
+            if (found == members.end() || found->second.first >= 0) {
+                continue; // No such member, or the member has a kind of its own now.
+            }
+            const CreatureKind* body = nullptr;
+            for (const CreatureKind& kind : kinds) {
+                if (kind.id == standIn.bodyKind && !kind.bodies.empty()) {
+                    body = &kind;
+                    break;
+                }
+            }
+            if (body == nullptr) {
+                continue;
+            }
+            CreatureKind made = *body;
+            made.id = std::string("p20d1_") + standIn.member;
+            made.vitals = standIn.vitals;
+            made.category = standIn.category;
+            made.vitalsId = crc32_lower(made.vitals);
+            made.categoryId = crc32_lower(made.category);
+            made.name = standIn.name;
+            made.vitalsName = standIn.name;
+            made.level = standIn.level;
+            made.healthFactor = standIn.health;
+            made.damageFactor = standIn.damage;
+            made.points = 0;
+            made.member = standIn.member;
+            const auto index = static_cast<std::int64_t>(kinds.size());
+            kinds.push_back(std::move(made));
+            found->second = {index, std::string()};
+        }
+    }
     if (!set_full(std::move(slices), std::move(kinds), std::move(points), std::move(levels), std::move(routes), std::move(projectiles),
                   playerCapsule)) {
         return false;
@@ -1253,6 +1349,158 @@ bool CreatureData::set_full(std::vector<CreatureSlice> slices,
         if (!slice.basicShot && cast) {
             slice.basicShot = cast;
             slice.caster = true;
+        }
+        // Phase 20E: a generic attack for a slice that has none the backend uses. A ranged attack of the slice becomes its basic shot
+        // (the declared-cast pattern of kDeclaredCasts). Else an attack action of its action list with a fragment becomes one melee
+        // attack with one contact: factor 1 of the damage of the kind, which the level and the damage factor of its vitals row scale
+        // (Combat::creature_damage). These archetypes name their attacks differently, or have attacks that their behavior data never used.
+        // Totems, nests and monoliths (no behavior data and no attacks) stay as they are. A player in a settlement takes no damage from a
+        // creature (Health::creature_hit).
+        struct ArchetypeAttack {
+            const char* slicePart;
+            const char* action;
+        };
+        static constexpr ArchetypeAttack kArchetypeAttacks[] = {
+            {"/undead_cryptkeeper.dynamicslice", "Cryptkeeper_Swing_L"},
+            {"/undead_gravedigger.dynamicslice", "GraveDigger_StraightStab"},
+            {"/undead_berserker.dynamicslice", "Berserker_Sword_Swing_Left_Close"},
+            {"/undead_berserker_easy.dynamicslice", "Berserker_Sword_Swing_Left_Close_Easy"},
+            {"/dunephantom_berserker.dynamicslice", "Berserker_Sword_Swing_Left_Close"},
+            {"/reindeer.dynamicslice", "Attack_Charge_End"},
+            {"/elk.dynamicslice", "Attack_Charge_End"},
+            {"/elk_female.dynamicslice", "Attack_Charge_End"},
+            {"/elk_strange.dynamicslice", "Attack_Charge_End"},
+            {"/elk_elemental.dynamicslice", "Attack_Charge_End"},
+            {"/spring_stag.dynamicslice", "Attack_Charge_End"},
+            {"/spring_stag_elysian_09fl.dynamicslice", "Attack_Charge_End"},
+            {"/bison.dynamicslice", "Move_Combat"},
+            {"/bison_strange.dynamicslice", "Move_Combat"},
+        };
+        // Phase 20E: the exported creature data has no separate aggro or flee flag. The server behavior tree of the slice tells which
+        // creatures are passive or flee in the game: the critter trees (rabbits), cows, domestic animals and armadillos. Turkeys, elk and
+        // bison use other prey trees and keep their attacks.
+        std::string lowerPath = slice.path;
+        std::transform(lowerPath.begin(), lowerPath.end(), lowerPath.begin(), [](unsigned char c) {
+            return static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
+        });
+        const std::string fileName = lowerPath.substr(lowerPath.rfind('/') == std::string::npos ? 0 : lowerPath.rfind('/') + 1);
+        bool passive = fileName.find("rabbit") != std::string::npos || fileName.find("jackrabbit") != std::string::npos;
+        for (const std::string& tree : slice.serverTrees) {
+            for (const char* prefix : {"critter/", "cow/", "domestic/", "prey/armadillo/"}) {
+                passive = passive || tree.rfind(prefix, 0) == 0;
+            }
+        }
+        std::optional<std::uint32_t> archetype;
+        for (const ArchetypeAttack& declaredAttack : kArchetypeAttacks) {
+            const std::string suffix = declaredAttack.slicePart;
+            if (slice.path.size() >= suffix.size() && slice.path.compare(slice.path.size() - suffix.size(), suffix.size(), suffix) == 0) {
+                archetype = slice.find_action(declaredAttack.action);
+                break;
+            }
+        }
+        if (!passive && archetype && !slice.fights() && !slice.stationary() && (!slice.behavior || slice.behavior->runSpeed <= 0.0F)
+            && (!slice.attacks.empty() || (!slice.behavior))) {
+            // An authored attack that is not used because the slice has no combat behavior or no combat speed: use one attack of the
+            // declared action, with its own contacts.
+            const auto authored = std::find_if(slice.attacks.begin(), slice.attacks.end(),
+                                               [&](const CreatureAttack& attack) { return attack.action == *archetype; });
+            if (authored != slice.attacks.end()) {
+                CreatureAttack kept = *authored;
+                slice.attacks.assign(1, std::move(kept));
+                slice.lightAttacks.assign(1, 0U);
+                slice.heavyAttacks.clear();
+                slice.attacks[0].heavy = false;
+                if (!slice.behavior) {
+                    CreatureBehavior behavior;
+                    behavior.sightAngle = 65.0F;
+                    behavior.sightDistance = 20.0F;
+                    behavior.combatAngle = 180.0F;
+                    behavior.combatDistance = 30.0F;
+                    behavior.restLeash = 75.0F;
+                    behavior.combatLeash = 140.0F;
+                    behavior.ambientSpeed = 1.5F;
+                    slice.behavior = behavior;
+                }
+                slice.behavior->runSpeed = 4.0F;
+                if (slice.behavior->walkSpeed <= 0.0F) {
+                    slice.behavior->walkSpeed = 2.0F;
+                }
+            }
+        }
+        if (!passive && slice.behavior && slice.behavior->sightDistance > 0.0F && slice.attacks.empty() && !slice.basicShot && slice.areas.empty()) {
+            if (!slice.ranged.empty()) {
+                // As for the declared casts of the bosses (QG9b): the ranged attack with the fewest releases, the first one for a tie.
+                std::uint32_t best = 0;
+                for (std::uint32_t index = 1; index < slice.ranged.size(); ++index) {
+                    if (slice.ranged[index].releases.size() < slice.ranged[best].releases.size()) {
+                        best = index;
+                    }
+                }
+                slice.basicShot = best;
+                slice.caster = slice.actions[slice.ranged[best].action].name != kBasicShotAction;
+            } else {
+                const auto usable = [&](const CreatureSlice::Action& action) {
+                    if (action.fragmentIndex < 0 || action.name.rfind("Attack", 0) != 0) {
+                        return false;
+                    }
+                    for (const char* skip : {"Attack_Structure", "Attack_Cooldown", "Attack_Lasers"}) {
+                        if (action.name == skip) {
+                            return false;
+                        }
+                    }
+                    return action.name.find("Intro") == std::string::npos && action.name.find("Outro") == std::string::npos
+                           && action.name.find("Loop") == std::string::npos && action.name.find("Start") == std::string::npos
+                           && action.name.find("End") == std::string::npos;
+                };
+                std::optional<std::uint32_t> chosen = archetype;
+                for (const char* preferred : {"Attack", "Attack_Primary", "Attack_Peck"}) {
+                    for (std::uint32_t index = 0; !chosen && index < slice.actions.size(); ++index) {
+                        if (slice.actions[index].name == preferred && usable(slice.actions[index])) {
+                            chosen = index;
+                        }
+                    }
+                }
+                for (std::uint32_t index = 0; !chosen && index < slice.actions.size(); ++index) {
+                    if (usable(slice.actions[index])) {
+                        chosen = index;
+                    }
+                }
+                if (chosen) {
+                    const std::string& name = slice.actions[*chosen].name;
+                    CreatureAttack attack;
+                    attack.action = *chosen;
+                    attack.length = 1.5F;
+                    CreatureContact contact;
+                    contact.time = 0.6F;
+                    contact.reach = 2.5F;
+                    contact.factor = 1.0F;
+                    contact.type = "Slash";
+                    contact.wire = 4;
+                    contact.category = DamageCategory::physical;
+                    contact.row = "Phase20E_GenericMelee";
+                    contact.attackType = "Light";
+                    const auto has = [&](const char* part) { return name.find(part) != std::string::npos; };
+                    if (has("Stab") || has("Spear") || has("Peck")) {
+                        contact.type = "Thrust";
+                        contact.wire = 5;
+                    } else if (has("Strike") || has("Slam") || has("Buck") || has("ShieldBash") || has("Charge")) {
+                        contact.type = "Strike";
+                        contact.wire = 6;
+                    }
+                    attack.weight = contact.factor;
+                    attack.hits = 1;
+                    attack.contacts.push_back(std::move(contact));
+                    slice.attacks.push_back(std::move(attack));
+                    slice.lightAttacks.assign(1, 0U);
+                    slice.heavyAttacks.clear();
+                }
+            }
+            if ((!slice.attacks.empty() || slice.basicShot) && slice.behavior->runSpeed <= 0.0F) {
+                slice.behavior->runSpeed = 4.0F;
+                if (slice.behavior->walkSpeed <= 0.0F) {
+                    slice.behavior->walkSpeed = 2.0F;
+                }
+            }
         }
         m_shootingSlices += slice.basicShot ? 1 : 0;
         // The area attacks (stage 3.4f-C): the casts in the sequence of their times.

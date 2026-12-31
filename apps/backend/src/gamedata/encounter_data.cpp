@@ -473,6 +473,124 @@ bool normalize_msq_solo_trial(EncounterRecipe& recipe, const std::vector<Encount
 } // namespace
 
 
+/**
+ * Phase 20D-1: the 10 refused main-world quest encounter recipes. The hidden creature members get stand-in kinds at the load of the
+ * creature data (creature_data.cpp). This function changes the structural stages that the runner cannot run, each only in its own
+ * recipe (matched by slice):
+ * - the parent prefab spawner that an event of its parent slice starts (the rotating bookcase, the Bathory guardian) starts by itself;
+ * - a stage that waits for the gather of Gatherable_Complete (the 09A_M5 defense) ends when a player is in a sphere of 30 m at the
+ *   encounter, the step's own place;
+ * - the boss phase stages of Carmilla become one kill of Carmilla (a single-phase stand-in);
+ * - the first stage of the Bathory guardian tracks the meatbag thralls that it spawns (3), not the rescue gimmick that no stage makes;
+ * - the nested brazier encounters of Ezra's Forge become a timed stage of 10 s (the braziers light by themselves), and the door
+ *   members that the runner does not make are not spawned.
+ */
+void normalize_refused_quest_encounter(EncounterRecipe& recipe) {
+    if (!recipe.mode.empty()) {
+        return;
+    }
+    const std::string slice = lower_text(recipe.slice);
+    const auto stage_named = [&](std::string_view name) -> EncounterStage* {
+        for (EncounterStage& stage : recipe.stages) {
+            if (stage.name == name) {
+                return &stage;
+            }
+        }
+        return nullptr;
+    };
+    const auto timed = [](EncounterStage& stage, float seconds) {
+        const std::int32_t leaf = stage.objective.leaf;
+        stage.objective = EncounterObjective{};
+        stage.objective.kind = EncounterObjectiveKind::timed;
+        stage.objective.type = "InvasionWaveObjective";
+        stage.objective.timeLimit = seconds;
+        stage.objective.succeedOnTimeout = true;
+        stage.objective.leaf = leaf;
+        stage.more.clear();
+    };
+    const auto kill = [](EncounterStage& stage, const std::string& tracked, std::uint32_t count) {
+        const std::int32_t leaf = stage.objective.leaf;
+        stage.objective = EncounterObjective{};
+        stage.objective.kind = EncounterObjectiveKind::destroyed;
+        stage.objective.type = "SliceDestroyedObjective";
+        stage.objective.requiredCount = count;
+        stage.objective.tracked = tracked;
+        stage.objective.leaf = leaf;
+        stage.objective.target = static_cast<std::int32_t>(count);
+        stage.more.clear();
+    };
+    if (slice == "slices/worldevents/dunwood/gimmicks/rotatingbookcase/enc_dw_gimmick_settlement_rotatingbookcase.dynamicslice") {
+        recipe.parent.spawnOnEnable = true;
+        recipe.refused.clear();
+        return;
+    }
+    if (slice == "slices/worldevents/firstlight/encounters/enc_defense_09a_m5_waveevent.dynamicslice") {
+        for (EncounterStage& stage : recipe.stages) {
+            if (stage.objective.kind != EncounterObjectiveKind::entityState || !stage.objective.triggers.empty()) {
+                continue;
+            }
+            EncounterTrigger trigger;
+            trigger.entity = "Start_Trigger_Event";
+            trigger.position = recipe.position;
+            EncounterShape shape;
+            shape.kind = EncounterShape::Kind::sphere;
+            shape.radius = 30.0F;
+            trigger.shapes.push_back(shape);
+            trigger.reach = 30.0F;
+            stage.objective.triggers.push_back(std::move(trigger));
+        }
+        recipe.refused.clear();
+        return;
+    }
+    if (slice == "slices/worldevents/dunwood/enc_worldevent_carmilla_mindthief.dynamicslice") {
+        // One phase: Carmilla comes in the first stage, and that stage ends at her kill. The later phase stages are short waits; the
+        // minions of the last fight stage stay.
+        EncounterStage* first = stage_named("Wave_02 - Kill the Enemies");
+        EncounterStage* last = stage_named("Wave_04 - Kill the Enemies");
+        if (first != nullptr && last != nullptr) {
+            for (EncounterSpawn& spawn : last->spawns) {
+                if (spawn.member == "slices/worldevents/dunwood/worldevent_ai_carmilla_upyr_named.dynamicslice") {
+                    spawn.count = 0;
+                }
+            }
+            kill(*first, "slices/worldevents/dunwood/worldevent_ai_carmilla_upyr_named.dynamicslice", 1);
+        }
+        if (EncounterStage* second = stage_named("Wave_03 - Kill the Enemies")) {
+            timed(*second, 2.0F);
+        }
+        if (last != nullptr) {
+            timed(*last, 1.0F);
+        }
+        recipe.refused.clear();
+        return;
+    }
+    if (slice == "slices/worldevents/dunwood/bathory/enc_worldevent_bathory_guardian.dynamicslice") {
+        recipe.parent.spawnOnEnable = true;
+        if (EncounterStage* setup = stage_named("Wave_01 - Setup - AI Wakeup")) {
+            kill(*setup, "slices/characters/upyr_thrall_meatbag_green.dynamicslice", 3);
+        }
+        recipe.refused.clear();
+        return;
+    }
+    if (slice.find("brazier") != std::string::npos && recipe.rootName == "Enc_WorldEvent_Master_Brazier2") {
+        if (EncounterStage* braziers = stage_named("Wave_01 - Spawn Off Braziers")) {
+            for (EncounterSpawn& spawn : braziers->spawns) {
+                spawn.skip = true;
+            }
+            timed(*braziers, 10.0F);
+        }
+        for (EncounterStage& stage : recipe.stages) {
+            for (EncounterSpawn& spawn : stage.spawns) {
+                if (spawn.member.find("shattered_ezra_door") != std::string::npos) {
+                    spawn.skip = true;
+                }
+            }
+        }
+        recipe.refused.clear();
+        return;
+    }
+}
+
 bool EncounterData::fail(std::string cause) {
     m_loaded = false;
     m_error = std::move(cause);
@@ -871,6 +989,7 @@ bool EncounterData::load_text(const std::string& text) {
             }
         }
         if (normalize_msq_solo_trial(recipe, m_recipes)) {
+            normalize_refused_quest_encounter(recipe);
             m_recipes.push_back(std::move(recipe));
         }
     }

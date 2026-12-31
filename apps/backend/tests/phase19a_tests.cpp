@@ -192,7 +192,7 @@ void p19a2(const Options&) {
     check(post(badB64.dump()) == 400, "P19A2: data that is not base64 is 400");
     json noShot = json::parse(report_body());
     noShot.erase("screenshot");
-    check(post(noShot.dump()) == 400, "P19A2: missing screenshot is 400");
+    check(p.call("POST", "/v1/bugreports", p.tokenB, noShot.dump()).status == 201, "P20A: missing screenshot is accepted");
     const std::string big = std::string("\xFF\xD8\xFF\xE0", 4) + std::string(3U * 1024U * 1024U, 'a');
     check(post(report_body("bug", "x", big)) == 413, "P19A2: image over 3 MiB is 413");
     check(post(std::string(5U * 1024U * 1024U, ' ')) == 413, "P19A2: body over the body cap is 413");
@@ -205,7 +205,7 @@ void p19a2(const Options&) {
     json badKind = json::parse(report_body());
     badKind["client"]["launcherKind"] = "macos";
     check(post(badKind.dump()) == 400, "P19A2: unknown launcherKind is 400");
-    check(service::bug_report_store().count() == 0, "P19A2: rejected reports stored nothing");
+    check(service::bug_report_store().count() == 1, "P19A2: rejected reports stored nothing; the text-only report of B is the one stored");
     check(post(report_body("bug", std::string(4000, 'y'))) == 201, "P19A2: 4000 characters is accepted");
     server::http::reset_bug_report_rate_limiter_for_tests();
     check(post(report_body("crash", "png shot", kPng, "image/png")) == 201, "P19A2: a PNG screenshot is accepted");
@@ -363,7 +363,7 @@ void p19a8(const Options&) {
 
 void p19a9(const Options&) {
     P19A p("redact");
-    const std::string desc = "Crash in C:\\Users\\Alice\\Documents\\log.txt and c:/users/bob/x, also /home/bob/.config and /home/alice/a; "
+    const std::string desc = "Crash in C:\\Users\\Alice\\Documents\\log.txt and c:/users/jane/x, also /home/user/.config and /home/alice/a; "
                              "keep D:\\Games\\NewWorld and /srv/data/ and C:\\Users\\";
     const std::string id = submit(p, p.tokenA, report_body("crash", desc));
     const auto r = service::bug_report_store().get(id);
@@ -371,12 +371,31 @@ void p19a9(const Options&) {
                              "keep D:\\Games\\NewWorld and /srv/data/ and C:\\Users\\";
     check(r && r->description == want, "P19A9: personal paths redacted: " + (r ? r->description : std::string("none")));
     const std::string stored = read_all(p.dir / "bugreports" / id / "report.json");
-    check(stored.find("Alice") == std::string::npos && stored.find("bob") == std::string::npos &&
+    check(stored.find("Alice") == std::string::npos && stored.find("jane") == std::string::npos &&
               stored.find("alice") == std::string::npos,
           "P19A9: user names not on disk");
 }
 
 }  // namespace
+
+
+void p20a_text_only(const Options&) {
+    P19A p("p20a");
+    json guest = json::parse(report_body());
+    guest.erase("screenshot");
+    const service::HttpResponse g = p.call("POST", "/v1/bugreports", p.tokenA, guest.dump());
+    const json gd = body_of(g);
+    check(g.status == 201 && gd.contains("id"), "P20A: text-only guest report is 201");
+    const std::string gid = gd.value("id", "");
+    const json view = body_of(p.call("GET", "/admin/v1/bugreports/" + gid, "", "", kAdminToken));
+    check(view.contains("report") && view["report"].contains("screenshot") && view["report"]["screenshot"].is_null(),
+          "P20A: text-only guest report view has screenshot null");
+    check(p.call("GET", "/admin/v1/bugreports/" + gid + "/screenshot", "", "", kAdminToken).status == 404,
+          "P20A: text-only guest screenshot is 404");
+    json bad = guest;
+    bad["screenshot"] = "nope";
+    check(p.call("POST", "/v1/bugreports", p.tokenB, bad.dump()).status == 400, "P20A: screenshot that is not an object is still 400");
+}
 
 std::vector<Case> phase19a_cases() {
     return {
@@ -389,6 +408,7 @@ std::vector<Case> phase19a_cases() {
         {"P19A7_bugreport_id_traversal", "Phase 19A: bad ids and path traversal are refused", p19a7},
         {"P19A8_bugreport_caps", "Phase 19A: report count and byte caps return 507", p19a8},
         {"P19A9_bugreport_redact_paths", "Phase 19A: personal paths in the description are redacted before storing", p19a9},
+        {"P20A3_text_only_guest_bugreport", "Phase 20A: a guest report without a screenshot is stored, and its screenshot route is 404", p20a_text_only},
     };
 }
 

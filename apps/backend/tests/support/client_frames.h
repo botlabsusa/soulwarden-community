@@ -291,6 +291,8 @@ struct InputEntry {
     float cameraZ{0.0F};
     /** Kind of the target data. 3: none. A different kind adds 17 bytes. */
     std::uint8_t targetKind{3};
+    /** Phase 20B-1: a world position in the target data. No value: the 17 zero bytes of the older tests. */
+    std::optional<std::array<float, 3>> targetPosition;
     /**
      * The object of mask bit 8 (entry +0x140). -1: the bit is not set. 0: the object is not
      * present (one byte). 1: a present object with empty texts (131 bytes). 2: the same with
@@ -391,7 +393,12 @@ inline void write_input_entry(server::hub::Writer& w, const InputEntry& entry, c
                  static_cast<std::uint16_t>(std::lround((clamped + 100.0F) / 1100.0F * 65535.0F)));
     }
     fields.u8(entry.targetKind);
-    if (entry.targetKind != 3) {
+    if (entry.targetKind != 3 && entry.targetPosition) {
+        const auto& target = *entry.targetPosition;
+        fields.u8(0);
+        position(fields, target[0], target[1], static_cast<std::uint16_t>(std::lround((target[2] + 100.0F) / 1100.0F * 65535.0F)));
+        fields.zeros(6);
+    } else if (entry.targetKind != 3) {
         fields.zeros(17);
     }
     if (entry.interaction || entry.noInteraction) {

@@ -42,6 +42,7 @@ public partial class MainWindow : Window
         _poll.Tick += async (_, _) => await RefreshAllAsync(isBackgroundPoll: true);
         _saveDebounce.Tick += (_, _) => { _saveDebounce.Stop(); SaveSettings(); };
         InitPvpPanel();
+        InitTradePanel();
         InitBugReport();
     }
 
@@ -437,6 +438,7 @@ public partial class MainWindow : Window
     private void UpdateAuthUi()
     {
         UpdatePvpPanelForSession();
+        UpdateTradePanelForSession();
         if (_session != null)
         {
             SignInFormPanel.Visibility = Visibility.Collapsed;

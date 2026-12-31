@@ -16,7 +16,7 @@ public static class LaunchEngine
 {
     public const string ExpectedExeHash = "8654F01D324636D9F74F1C793B0CC4A417C3C5FA9847D9913C358CA29E0FDC8E";
     public const string LanHost = "127.0.0.1";
-    public const string TailscaleHost = "";
+    public const string TailscaleHost = "203.0.113.10";
 
     private static readonly HttpClient Http = new(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false })
     {

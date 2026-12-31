@@ -467,7 +467,7 @@ void phase6a_lazarus_progression(const Options&) {
           "P6A4: Chardis completes The Lazarus Instrumentality");
     const std::uint64_t coin2 = run.player()->wallet.coin;
     check(coin2 == coin1 + 100000, "P6A4: Chardis grants 2x SoloTuning-scaled coin (100,000 cents)");
-    check(run.store.schema_version() == 34, "P6A4: SQLite schema stays at v31");
+    check(run.store.schema_version() == 35, "P6A4: SQLite schema stays at v31");
 }
 
 } // namespace

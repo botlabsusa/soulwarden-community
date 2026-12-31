@@ -508,8 +508,10 @@ tools/gamedata/abilities.sh          # write ability-data.json to the game data 
 - Divine Embrace and Sacred Ground need a confirm after the key: `tools/hx 'key 0x51' 'wait 700' 'key 0xA2'` (Q, then
   LCTRL: the self cast), or `'click X Y'` on the friend. A key alone gives only the aim: the backend log has the line
   "aims", and no cast.
-- Sacred Ground with a click puts the area at the caster, not at the point of the aim (the backend does not decode the
-  point of the client: the spell `Spell_LifeStaff_SacredGround` with its raycast of 25 m is not used).
+- Phase 20B-1: Sacred Ground with a click puts the area at the world position in the target data of the input entry, clamped on the
+  horizontal plane to the CastDistance of its spell (25 m [data]). The self cast, or a click with no target data, puts it at the caster.
+  The area still uses the existing Spell_LifeStaff_SacredGround_Self variants, which have the same slice and radius. Test: P20B1A.
+  Needs an in-client check.
 - `tools/gamedata/abilities.sh` with no argument writes into the common game data folder: the
   next start of the user then has the file. For a test, give it an output path and give the
   run its folder with `SOULWARDEN_GAMEDATA_DIR`.

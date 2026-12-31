@@ -220,6 +220,14 @@ struct InputStep {
     bool blockPress{false};
     std::vector<InputContact> contacts;
     /**
+     * Phase 20B-1: the world position of the target data of the entry (kind not 3: one byte, a world position, three 16-bit
+     * values). The aimed point of a click that confirms Sacred Ground. False: the entry has no target data.
+     */
+    bool hasTarget{false};
+    float targetX{0.0F};
+    float targetY{0.0F};
+    float targetZ{0.0F};
+    /**
      * The interaction request of the entry (stage 2.5a): the block of mask bit 8. An entry with no bit 8 has the block of the entry
      * before it in the message (the newer entry), and the newest entry with no bit 8 has none (the default entry). No value: the
      * client requests no interaction at this input.

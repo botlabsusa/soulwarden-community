@@ -1605,3 +1605,20 @@ from the client at a person (a development run: `tools/world quest grant` gives 
 - Stage QG3: a travel can put the character in the discovery sphere of a POI (DiscoveryRadius, 150 to 1000 m): the client sends 2297
   "entered" for it and the shape of the data says outside (live QG3: the shipwrecks 30215 and 30216 at 177 m and 127 m, radius 200). That
   is no disagreement of the shape.
+
+## Quest blocker stand-ins (Phase 20D-2)
+
+- Drop-only aliases (kCeStandInDropAliases in gamedata/loot_tables.cpp): a spawned creature of the same family gives the quest drop of a
+  hidden creature. A quest drop is given only while its task is active, so each alias stays bound to its quest step. Kill credit is not
+  changed, except that Phase 14E already credits kills of Undead_Hunter_27 as undead_hunter_named_01.
+  - 09A_S15_ResearchDarkMagic: the 09FL10 Hercyne rats give the limbs, guts and brains of the hidden 09FL10 Hercyne reindeer, boar and corvid.
+  - 13A_SQ_05_FindHunters: Undead_Hunter_27 gives 1331_0202_JoanEmblem (drop of undead_hunter_named_01).
+  - 1612_0101_praetorians: the dune phantom tanks give 1655_0101_Memento_02 (drop of dune_phantom_tank_named_00).
+  - FM_03_H_02: the strange elk of Great Cleave give FM_hunt_item_4_03 (drop of elk_strange_03gc04).
+- Auto-start (kPhase20d2AutoStart in world/quests.cpp): 9 quests whose only blocker was the missing start start by the push rule of
+  PushObjectiveOnReqMet: 0525_EXP_AncientHearts, 0699_0101_Barkimedes_v2, 0699_0103_BarkimedesPup_v2, 06A_S_02_PowerSpheres,
+  0726_0102_IsabellaDeLeon, 0726_0103_IsabellasCorruption, 0726_0105_DeathOfHeretic, 0726_0107_Repeatable_v2 and 09A_S8_FixAncientWiring.
+  Their givers are level-script persons of expeditions that the client cannot open, or the row has no offer. The push grants a row only
+  when Quests::available accepts it, so each starts only when its normal requirements are met. Quest support counts these rows as
+  granted by the push. The debug rows Quest_08015 and Quest_08016, the old introduction row S_getoffbeach and the MSQ rows are not changed.
+- Quest support 1,906 -> 1,919, 0 lost, 0 stranded. Tests P20D2A and P20D2B.

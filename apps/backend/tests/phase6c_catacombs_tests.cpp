@@ -357,7 +357,7 @@ void phase6c_boss_rewards_and_schema(const Options&) {
     check(instances.leave(kCharA, world::InstanceLeave::exitPortal).error == world::InstanceError::none, "P6C4: leave completed Catacombs");
     const world::Entity* after = run.world->find_character(kCharA);
     check(after != nullptr && after->space == world::kMainSpace, "P6C4: back in the main world");
-    check(run.store.schema_version() == 34, "P6C4: SQLite schema stays at v31");
+    check(run.store.schema_version() == 35, "P6C4: SQLite schema stays at v31");
 }
 
 } // namespace

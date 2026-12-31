@@ -1,7 +1,5 @@
 # The tool window and the admin interface
 
-> **Soulwarden Community status:** The F8 tool window adds a Solo Tuning preset bar and a **Solo Exchange** tab. The admin interface adds `/admin/v1/tuning`, `/admin/v1/exchange/catalog`, `/admin/v1/exchange/buy`, `/admin/v1/market`, `/admin/v1/storage`, `/admin/v1/housing`, `/admin/v1/fishing`, `/admin/v1/territory`, `/admin/v1/backups`, and `/admin/v1/guests`, and the backend adds the public routes `/v1/auth/login`, `/v1/auth/me`, `/v1/auth/logout`, `/v1/client/manifest.json`, and `/v1/client/files/{name}`. The admin interface can be reached over LAN or Tailscale when the backend binds that address, and still needs the admin token. See [Reference](../REFERENCE.md#soulwarden-community-http-routes).
-
 Read this document before a change of the tool window of the hook (key F8) or of the admin interface
 of the backend, and before a live test that uses the tool window. The wire contracts are in the
 protocol notes (section 6).
@@ -185,3 +183,24 @@ tools/hx 'toolwindow 1'              # show the tool window with no key ('toolwi
 - The first Escape after the tool window closed can have no effect on a window of the client
   (the same as the first Escape of a world session): look at a screenshot before the next
   step.
+
+## Guest Trading Post and storage routes (Phase 20C)
+
+A signed-in guest sends its session in the header `X-Soulwarden-Session` or `Authorization: Bearer`. The checks are those of `/v1/pvp`: a request with a Host header gets 403, no session or a bad session gets 401, more than 10 requests of one session in 10 seconds gets 429, and a guest whose character is not in the world gets 409. Each route acts on the in-world character of the account of the session. A `character`, `characterId`, `steamId`, `steam_id`, or `account` field in the query or the body gets 400. Errors are `{"ok": false, "error": "...", "message": "..."}`. As with the admin routes, no settlement proximity is required, and the character can be in the world: the methods read and write the holdings of the character in one store transaction.
+
+| Route | Request | Reply 200 |
+| --- | --- | --- |
+| `GET /v1/market` | query `query` (search text), `limit` (1 to 500, default 100) | `ok, mine: false, taxRate, listingFeeRate, count, orders[]` |
+| `GET /v1/market?mine=1` | query `mine=1` or `mine=true`, `status` (optional status filter) | `ok, mine: true, taxRate, listingFeeRate, count, orders[]` of the caller |
+| `POST /v1/market` | `{"action": "sell", "bagSlot": n, "quantity": n (default 1), "unitPriceCents": n, "durationDays": 1/3/7/14/28 (default 14), "settlementId": n (default 12)}` | `ok, order, listingFeeCents, transactionChargePerUnitCents, earningPerUnitCents, newBalanceCents` |
+| `POST /v1/market` | `{"action": "buy", "orderId": n, "quantity": n (default 1)}` | `ok, orderId, itemId, quantity, unitPriceCents, subtotalCents, tradingTaxCents, totalCostCents, newBalanceCents` |
+| `POST /v1/market` | `{"action": "cancel", "orderId": n}` | `ok, orderId, itemId, returnedQuantity, returnedToStorage` |
+| `GET /v1/storage` | no query: all sheds | `ok, settlementCount, sheds[]` |
+| `GET /v1/storage` | query `settlement` (id, name, or slug), `sort` (default `slot`) | `ok, sort` and the shed summary |
+| `POST /v1/storage` | `{"action": "deposit", "settlementId": id or name, "bagSlot": n, "quantity": n (default: the stack)}` | `ok, storageItemId, settlementId, itemId, quantity, currentWeightTenths, maxWeightTenths` |
+| `POST /v1/storage` | `{"action": "withdraw", "storageItemId": n, "quantity": n (default: the stack)}` | `ok, storageItemId, remainingQuantity, currentWeightTenths, maxWeightTenths` |
+| `POST /v1/storage` | `{"action": "search", "query": text}` | `ok, count, items[]` of `storageItemId, settlementId, itemId, quantity, gearScore` |
+
+An order has the fields of the admin route: `orderId, sellerCharacterId, isSynthetic, itemId, name, quantity, unitPriceCents, unitPrice, taxPerUnitCents, buyPriceWithTaxCents, listingFeeCents, durationDays, createdNs, expiresNs, status, settlementId, gearScore, perks`. A shed summary has `settlementId, settlementName, baseWeightTenths, housingChestBonusTenths, maxWeightTenths, currentWeightTenths, currentWeight` and `items[]`. A refused action gets 400 `market_refused` or `storage_refused` with the text of the admin route, for example "cannot buy your own trading post order". A storage row or an order of another character is refused by the same ownership checks. The admin actions `refresh_synthetic` and `auto_buyback` are not available to guests.
+
+These routes are used by the Trading Post and Storage tabs of the Windows guest launcher and by the Trading Post & Storage window of the Linux launcher.

@@ -1,16 +1,22 @@
 #pragma once
 
 #include <cstddef>
+#include <array>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include <nlohmann/json.hpp>
 
+#include "gamedata/interaction_data.h"
 #include "gamedata/item_catalog.h"
 #include "state/store.h"
+#include "world/entity.h"
+#include "world/interactions.h"
 
 namespace soulwarden::backend::world {
 
@@ -85,9 +91,15 @@ struct MarketBuybackResult {
  * tax/listing-fee calculations grounded in SoloTuning, SQLite persistence (schema v24),
  * and optional solo auto-buyback for player sell orders.
  */
+struct OpenTradingPostSession {
+    std::array<std::uint8_t, 16> actor{};
+    std::uint32_t settlementId{12};
+};
+
 class TradingPost {
 public:
     TradingPost(World& world, state::Store& store, const gamedata::ItemCatalog* itemCatalog);
+    ~TradingPost();
 
     /** Ensures synthetic solo-friendly sell orders exist in SQLite when none are open. */
     std::size_t ensure_synthetic_market();
@@ -127,6 +139,22 @@ public:
 
     [[nodiscard]] nlohmann::json order_to_json(const state::TradingPostOrderRow& row) const;
 
+    // Phase 20M: native in-game Trading Post helpers (SWTPORD1 contract id, action 21 handler, bag slot lookup).
+    [[nodiscard]] static std::array<std::uint8_t, 16> contract_id_for_order(std::uint64_t orderId);
+    [[nodiscard]] static std::optional<std::uint64_t> order_id_from_contract(const std::array<std::uint8_t, 16>& contractId);
+    [[nodiscard]] static std::uint32_t item_id_crc(std::string_view itemId);
+
+    [[nodiscard]] bool has_open_post(const std::string& characterId) const;
+    [[nodiscard]] std::uint32_t open_settlement(const std::string& characterId) const;
+    [[nodiscard]] std::optional<std::uint32_t> find_bag_slot_for_sell(const std::string& characterId,
+                                                                      std::uint32_t itemCrc,
+                                                                      const InstanceId& itemInstanceId) const;
+    [[nodiscard]] std::optional<state::TradingPostOrderRow> find_order(std::uint64_t orderId) const;
+
+    [[nodiscard]] InteractionVerdict begin_interaction(Entity& character, const InteractionContext& context);
+    void started_interaction(Entity& character, const InteractionContext& context);
+    void ended_interaction(Entity& character, const InteractionContext& context, InteractionEnd cause);
+
 private:
     [[nodiscard]] std::uint64_t now_ns() const;
     [[nodiscard]] std::uint64_t reference_price_cents(std::string_view itemId) const;
@@ -136,6 +164,8 @@ private:
     World& m_world;
     state::Store& m_store;
     const gamedata::ItemCatalog* m_itemCatalog{nullptr};
+    std::unique_ptr<InteractionHandler> m_handler;
+    std::unordered_map<std::string, OpenTradingPostSession> m_openPosts;
 };
 
 } // namespace soulwarden::backend::world

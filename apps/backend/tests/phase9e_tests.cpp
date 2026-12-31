@@ -1,3 +1,4 @@
+#include <cstdlib>
 // Phase 9E tests: zone MSQ unblocks and the gathering yield bonus.
 //
 //   P9E1  Temporary quest recipes craft only while a quest that names them is active; other locked recipes stay refused.
@@ -5,8 +6,6 @@
 //   P9E3  TaskUseItems progresses when the character uses the consumable; the support manifest counts the new tasks and recipes.
 //   P9E4  The gathering yield bonus of the tool and of the rank scales the gathered materials.
 
-#include <cstdlib>
-#include <filesystem>
 #include <cmath>
 #include <cstdint>
 #include <string>
@@ -36,15 +35,10 @@ using world::quest_state::kActive;
 using world::quest_state::kComplete;
 using world::quest_state::kCompleteActive;
 
-std::string public_game_data_dir() {
-    if (const char* dir = std::getenv("SOULWARDEN_GAMEDATA_DIR"); dir != nullptr && dir[0] != '\0') {
-        return dir;
-    }
+std::string sw_game_data_dir() {
     const char* home = std::getenv("HOME");
-    return (std::filesystem::path(home != nullptr ? home : ".") / ".local/share/soulwarden/gamedata").string();
+    return std::string(home != nullptr ? home : ".") + "/.local/share/soulwarden/gamedata/";
 }
-
-const std::string kGameData = public_game_data_dir() + "/";
 constexpr const char* kA = interaction::kCharacterA;
 
 struct Doc {
@@ -125,9 +119,11 @@ void quest_recipe(const Options&) {
     shop.use_station(shop.clientA);
     check(shop.crafting().preview(kA, "P9E_QuestRecipe", 1).verdict == world::CraftVerdict::accepted,
           "P9E1: with the quest active the temporary recipe is accepted");
-    check(shop.crafting().preview(kA, "P9E_GatedRecipe", 1).verdict == world::CraftVerdict::unsupported
-              && shop.crafting().preview(kA, "P9E_LockedRecipe", 1).verdict == world::CraftVerdict::unsupported,
-          "P9E1: achievement-gated and non-quest locked recipes stay refused");
+    check(shop.crafting().preview(kA, "P9E_GatedRecipe", 1).verdict == world::CraftVerdict::unsupported,
+          "P9E1: the achievement-gated recipe stays refused");
+    // Phase 20R: a recipe that is only not known by default and has no learning item is known, as for the client.
+    check(shop.crafting().preview(kA, "P9E_LockedRecipe", 1).verdict == world::CraftVerdict::accepted,
+          "P9E1: a recipe with no learning item and no achievement rule is known");
     shop.craft(shop.clientA, kA, "P9E_QuestRecipe", 1, {crafting::entry("TestFlintT1", 1)});
     for (int i = 0; i < 3; ++i) {
         shop.finish();
@@ -136,7 +132,7 @@ void quest_recipe(const Options&) {
           "P9E1: the craft gives the output and completes the craft task");
 
     gamedata::CraftingData real;
-    check(real.load(kGameData), "P9E1: the extracted crafting data loads");
+    check(real.load(sw_game_data_dir()), "P9E1: the extracted crafting data loads");
     std::size_t quest = 0;
     for (const gamedata::Recipe& row : real.recipes()) {
         quest += world::quest_recipe_supported(row) ? 1 : 0;
@@ -222,7 +218,7 @@ void places(const Options&) {
     check(state_of(shop.host, "P9E_TerritoryQuest", 0) == kComplete, "P9E2: entering territory 17 completes the territory task");
 
     gamedata::QuestData real;
-    check(real.load(std::string(kGameData) + "quest-data.json"), "P9E2: the extracted quest data loads");
+    check(real.load(sw_game_data_dir() + "quest-data.json"), "P9E2: the extracted quest data loads");
     std::size_t cyclic = 0;
     std::size_t placed = 0;
     for (const gamedata::QuestTask& task : real.tasks()) {
@@ -240,7 +236,7 @@ void use_and_manifest(const Options&) {
     items.push_back(chests::chest_item("17ZQ_DevilsTongue", "Consumable", "Resource", 0, 100));
     shop.host.catalog.set(items);
     check(shop.host.crafting.set(quest_recipes()), "P9E3: the crafting data loads");
-    check(shop.host.perks.load(std::string(kGameData) + "perk-data.json") && shop.host.abilities.load(std::string(kGameData) + "ability-data.json"),
+    check(shop.host.perks.load(sw_game_data_dir() + "perk-data.json") && shop.host.abilities.load(sw_game_data_dir() + "ability-data.json"),
           "P9E3: the extracted perk and ability data load");
     check(shop.host.pois.load_text(territory_bounds()), "P9E3: the territory bounds load");
     Doc doc;

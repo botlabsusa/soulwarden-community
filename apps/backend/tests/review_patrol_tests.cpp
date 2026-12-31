@@ -278,6 +278,14 @@ void documents_of_creatures_with_no_attack(const Options& options) {
     PatrolHost p(at(1000, 1000), {}, {});
     gamedata::CreatureSlice body = test_slice("slices/test/review-passive.dynamicslice", 0x57, false);
     body.attacks.clear();
+    // Phase 20E: a passive creature has no action that a generic attack can use.
+    for (gamedata::CreatureSlice::Action& action : body.actions) {
+        if (action.name.rfind("Attack", 0) == 0) {
+            action.fragmentIndex = -1;
+            action.fragment.clear();
+        }
+    }
+    body.ranged.clear();
     gamedata::SpawnPoint point = spawn_point("review-3.4e-passive", 0, 1006, 1000, 0);
     check(p.host.creatures.set_full({body}, {test_kind("Review_Passive", 0x57575757, 0)}, {point}, {{18, 1690.875977F, 616.41F, 180.0F}},
                                     {{gamedata::PatrolPolicy::loop, {waypoint(1010, 1000, 1, 1)}}}),

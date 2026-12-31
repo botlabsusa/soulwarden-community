@@ -1,4 +1,8 @@
 #include "world/world.h"
+
+#include "world/titles.h"
+
+#include <vector>
 #include "world/quest_support.h"
 
 #include <algorithm>
@@ -221,6 +225,8 @@ void World::tick() {
         m_factions.tick();
         // Phase 18D: the Herihor CE stand-in copies of Challenging Pharaoh task 38.
         tick_ce_stand_ins();
+        // Phase 20E-2: totem healing and the gaze of Medusa.
+        tick_creature_specials();
     } catch (const std::exception& error) {
         log::write("world: the creature system stopped with an exception: %s", error.what());
     }
@@ -320,6 +326,9 @@ Entity& World::make_entity(const state::Character& character) {
     m_progress.accrue_rested_on_entry(entity);
     entity.attributes.freeRespec = m_soloTuning.freeFastTravelAndRespec;
     m_skills.load(entity);
+    // Phase 20F-2: equipped player title for SocialReplicatedState (4176).
+    const std::string equippedTitle = m_store.equipped_title(entity.characterId);
+    entity.equippedTitleCrc = equippedTitle.empty() ? 0U : title_id_crc(equippedTitle);
     // Stage QG7: the faction, before the quests (their gates read it).
     m_factions.load(entity);
     m_abilities.entered(entity);
@@ -532,6 +541,107 @@ void World::interaction_cancelled(SessionId session) {
     if (sink != m_sinks.end() && sink->second != nullptr) {
         sink->second->interaction_cancelled();
     }
+}
+
+std::size_t World::relay_public_chat(SessionId session, std::uint32_t channel, const std::string& text) {
+    constexpr std::uint32_t area = 0;
+    constexpr std::uint32_t global = 2;
+    if ((channel != area && channel != global) || text.empty()) {
+        return 0;
+    }
+    const auto source = m_owned.find(session);
+    const Entity* sender = source != m_owned.end() ? find(source->second) : nullptr;
+    if (sender == nullptr || sender->kind != EntityKind::player || sender->characterId.empty() || sender->owner != session) {
+        return 0;
+    }
+    const std::string senderId = sender->characterId;
+    const std::string senderName = sender->name;
+    const auto senderSpace = sender->space;
+    const state::WorldPosition origin = sender->position;
+    std::size_t count = 0;
+    // Only the sessions that own a character: a character with no session (a spawned one) gets nothing.
+    std::vector<SessionSink*> receivers;
+    for (const auto& [receiverSession, entityId] : m_owned) {
+        const auto sink = m_sinks.find(receiverSession);
+        if (sink == m_sinks.end() || sink->second == nullptr) {
+            continue;
+        }
+        const Entity* receiver = find(entityId);
+        if (receiver == nullptr || receiver->kind != EntityKind::player || receiver->owner != receiverSession) {
+            continue;
+        }
+        if (channel == area && receiverSession != session) {
+            if (receiver->space != senderSpace) {
+                continue;
+            }
+            const double dx = static_cast<double>(receiver->position.x) - origin.x;
+            const double dy = static_cast<double>(receiver->position.y) - origin.y;
+            const double dz = static_cast<double>(receiver->position.z) - origin.z;
+            const double limit = static_cast<double>(kChatAreaRange);
+            if (!(dx * dx + dy * dy + dz * dz <= limit * limit)) {
+                continue;
+            }
+        }
+        receivers.push_back(sink->second);
+    }
+    for (SessionSink* sink : receivers) {
+        sink->public_chat(senderId, senderName, channel, text);
+        ++count;
+    }
+    return count;
+}
+
+bool World::set_equipped_title(const std::string& characterId, const std::string& titleId) {
+    const auto atMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          std::chrono::system_clock::now().time_since_epoch())
+                          .count();
+    if (!m_store.set_equipped_title(characterId, titleId, static_cast<std::int64_t>(atMs))) {
+        return false;
+    }
+    if (Entity* entity = find_character(characterId); entity != nullptr) {
+        entity->equippedTitleCrc = titleId.empty() ? 0U : title_id_crc(titleId);
+        touch(entity->id, ComponentKey::social);
+    }
+    return true;
+}
+
+void World::notify_title_unlock(Entity& entity, std::string_view achievementId) {
+    if (!is_title_achievement(achievementId)) {
+        return;
+    }
+    const std::uint32_t crc = title_id_crc(achievementId);
+    if (crc == 0U) {
+        return;
+    }
+    if (std::find(entity.newTitleCrcs.begin(), entity.newTitleCrcs.end(), crc) == entity.newTitleCrcs.end()) {
+        entity.newTitleCrcs.push_back(crc);
+    }
+    if (entity.owner != 0) {
+        const auto sink = m_sinks.find(entity.owner);
+        if (sink != m_sinks.end() && sink->second != nullptr) {
+            sink->second->title_unlocked(crc);
+        }
+    }
+}
+
+void World::notify_achievement_unlock(Entity& entity, std::string_view achievementId) {
+    if (achievementId.empty()) {
+        return;
+    }
+    const std::uint32_t crc = gamedata::quest_crc(achievementId);
+    if (crc != 0U) {
+        if (std::find(entity.pendingAchievementCrcs.begin(), entity.pendingAchievementCrcs.end(), crc)
+            == entity.pendingAchievementCrcs.end()) {
+            entity.pendingAchievementCrcs.push_back(crc);
+        }
+        if (entity.owner != 0) {
+            const auto sink = m_sinks.find(entity.owner);
+            if (sink != m_sinks.end() && sink->second != nullptr) {
+                sink->second->meta_achievements_unlocked({crc});
+            }
+        }
+    }
+    notify_title_unlock(entity, achievementId);
 }
 
 void World::whisper(SessionId session, std::uint32_t whisperCrc) {

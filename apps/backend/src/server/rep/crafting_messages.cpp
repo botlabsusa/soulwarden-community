@@ -85,12 +85,54 @@ hub::Bytes craft_progress_body(std::uint64_t target, std::uint64_t entity, const
     return body.data();
 }
 
-hub::Bytes storage_search_result_body(std::uint64_t target, std::uint64_t entity, const std::array<std::uint8_t, 16>& uuid) {
+std::optional<StorageIdRequest> read_storage_id_request(std::span<const std::uint8_t> body) {
+    if (body.size() != 32) {
+        return std::nullopt;
+    }
+    hub::Reader reader(body);
+    StorageIdRequest req;
+    req.call.target = reader.u64();
+    req.call.entity = reader.u64();
+    const auto id = reader.raw(req.storageId.size());
+    if (!reader.ok()) {
+        return std::nullopt;
+    }
+    std::copy(id.begin(), id.end(), req.storageId.begin());
+    return req;
+}
+
+hub::Bytes storage_search_result_body(std::uint64_t target, std::uint64_t entity, const std::array<std::uint8_t, 16>& uuid,
+                                      std::span<const StorageSearchItem> items) {
     hub::Writer body;
     body.u64(target);
     body.u64(entity);
     body.raw(uuid);
-    body.size(0);
+    body.size(static_cast<std::uint32_t>(items.size()));
+    for (const StorageSearchItem& item : items) {
+        body.u8(1); // Present byte.
+        body.size(kTypeStorageItemSimple);
+        body.u32(item.itemCrc);
+        body.u32(item.quantity);
+    }
+    return body.data();
+}
+
+hub::Bytes storage_search_items_body(std::uint64_t target, std::uint64_t entity, const std::array<std::uint8_t, 16>& uuid,
+                                     std::span<const StorageSearchItem> items, std::uint32_t page, bool done) {
+    hub::Writer body;
+    body.u64(target);
+    body.u64(entity);
+    body.raw(uuid);
+    body.size(static_cast<std::uint32_t>(items.size()));
+    for (std::uint32_t i = 0; i < items.size(); ++i) {
+        body.u32(i);
+        body.u8(1); // Present byte.
+        body.size(kTypeStorageItemSimple);
+        body.u32(items[i].itemCrc);
+        body.u32(items[i].quantity);
+    }
+    body.u32(page);
+    body.u8(done ? 1 : 0);
     return body.data();
 }
 

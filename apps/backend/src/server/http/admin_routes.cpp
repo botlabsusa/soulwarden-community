@@ -518,7 +518,7 @@ service::HttpResponse list_presets(const Services& services, const AdminAccess& 
         return refusal;
     }
     // The presets are project data with the check of the start (a task of the world: the check can run at the first use).
-    return in_world(services, [](world::World& target) { return json_reply(200, commands::presets_json(target).dump()); });
+    return in_world(services, [](world::World& target) { return json_reply(200, commands::presets_json(target).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace)); });
 }
 
 service::HttpResponse list_backstories(const Services& services, const AdminAccess& access, const RouteContext& context) {
@@ -2144,7 +2144,7 @@ std::filesystem::path backup_directory() {
     if (const char* env = std::getenv("SOULWARDEN_BACKUP_DIR"); env != nullptr && env[0] != '\0') {
         return std::filesystem::path(env);
     }
-    return std::filesystem::path("./backups");
+    return std::filesystem::path("./soulwarden-work/backups");
 }
 
 int read_snapshot_schema_version(const std::filesystem::path& path) {

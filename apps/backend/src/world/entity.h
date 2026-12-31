@@ -296,6 +296,22 @@ struct GameModeMembership {
     bool pvpMode{false};
 };
 
+/** Phase 20P: one queuingForGameModes entry replicated in state 3312 group 0 field 2 (21 bytes). */
+struct PvpQueueWireEntry {
+    std::uint32_t modeCrc{0};
+    std::uint64_t joinedNs{0};
+    std::uint32_t matchSize{0};
+};
+
+/** Phase 20P: pending matchmaking offer replicated in state 3312 group 1 fields 0..4. */
+struct PvpMatchOfferState {
+    std::uint8_t activity{0};
+    std::uint32_t status{0};
+    std::string matchId;
+    std::uint8_t desiredPlayers{0};
+    std::uint8_t acceptedPlayers{0};
+};
+
 /**
  * Stage DG3: one element of the home point list of a character (PlayerHome field 0, element reader 0x34FCE70; research death-travel.md 4.2):
  * a dungeon checkpoint of its instance. The respawn screen of the client shows each point of the type 10 in a mode with
@@ -756,6 +772,10 @@ struct FactionState {
     std::uint64_t azothSalt{0};
     /** Phase 17C: instanced PvP match team (0 = open-world/none, 1 = Team A, 2 = Team B). Not serialized in open-world faction state. */
     std::uint8_t pvpMatchTeam{0};
+    /** Phase 20P: cached sanctuary (settlement) status for FactionComponentReplicatedState (3152) group 2 field 2 (hasSanctuary). */
+    bool inSanctuary{false};
+    /** Phase 20P: world revision of the last sanctuary status change. */
+    Revision sanctuaryChanged{0};
 };
 
 /** What the server permits the input of the owner to do. */
@@ -1920,6 +1940,14 @@ struct StorageKey {
     }
 };
 
+/** Phase 20N: one entry of GlobalStorage (2938) weight/slot-count maps (children 2 and 3). */
+struct StorageMetric {
+    std::array<std::uint8_t, 16> actor{};
+    std::uint32_t value{0};
+
+    bool operator==(const StorageMetric& other) const = default;
+};
+
 /** The server state of one Interact component of an object entity (stage 2.5a): a copy of the values of the interaction system. */
 struct ObjectBound {
     /** The slot of the state 2930 in the record (game data). */
@@ -1937,6 +1965,13 @@ struct ObjectBound {
 struct LandClaim {
     std::uint16_t territory{0};
     std::vector<std::uint32_t> projects;
+    /**
+     * Phase 20B-1: the faction that owns the territory, from the Fort Control Point of the territory (world/factions.h):
+     * 0 none, 1 Syndicate, 2 Marauder, 3 Covenant. The owner faction of the LandClaimOwnerData (field 16).
+     */
+    std::uint8_t ownerFaction{0};
+    /** Phase 20B-1: the territory level of the progression summary (field 15). The backend has no town project level: 0. */
+    std::uint8_t level{0};
 };
 
 /** The values of an object entity (EntityKind::object, stage 2.5a; a server child: stage 2.5b). */
@@ -2445,6 +2480,10 @@ struct Entity {
      * membership in this world entry (the state then sends the empty map at a leave).
      */
     std::optional<GameModeMembership> gameModeMembership;
+    /** Phase 20P: native PvP queue entry and pending match offer replicated in state 3312 (slot 24). */
+    bool pvpQueueKnown{false};
+    std::optional<PvpQueueWireEntry> pvpQueueEntry;
+    std::optional<PvpMatchOfferState> pvpMatchOffer;
     bool gameModeKnown{false};
     /**
      * Stage DG3: the home point list of the character (the active checkpoints of its instance), and true after its first list in this world
@@ -2455,8 +2494,12 @@ struct Entity {
     bool encounterLinked{false};
     /** The items of the loot bag that the character opened (stage 3.5b.2, slot 76): the loot bag system sets them. */
     Bag selectedContainer;
-    /** The items of each loot bag of the character (stage 3.5b.2, slot 77): the loot bag system sets them. */
+    /** The items of each loot bag / replicated storage shed of the character (slot 77, state 2938). */
     std::vector<StorageKey> storageMap;
+    /** Phase 20N: GlobalStorage (2938) children 1..3 for native storage sheds. */
+    std::uint32_t storageOverflow{0};
+    std::vector<StorageMetric> storageWeights;
+    std::vector<StorageMetric> storageSlotCounts;
     /** Development aid: fragments of a command, one for each slot at most. Empty in a product run. */
     std::vector<RawFragment> rawFragments;
 
@@ -2480,6 +2523,11 @@ struct Entity {
     WorldClock::time_point velocityAt{};
     std::optional<state::WorldPosition> savedPosition;
     WorldClock::time_point lastSave{};
+    /** Phase 20F-2: equipped player title CRC (0 = none) and newly unlocked title CRCs awaiting 4144 ClearNewTitles. */
+    std::uint32_t equippedTitleCrc{0};
+    std::vector<std::uint32_t> newTitleCrcs;
+    /** Phase 20F-3: newly unlocked MetaAchievement CRCs awaiting 3227 clear. */
+    std::vector<std::uint32_t> pendingAchievementCrcs;
 };
 
 /**

@@ -54,3 +54,10 @@ TROUBLESHOOTING
 - Details for any problem are written in the LOG under GAME FOLDER & LOGS.
 
 Settings are saved in soulwarden.ini next to this launcher (passwords are never saved).
+
+TRADING POST & STORAGE
+----------------------
+Sign in and log into the game world, then use Trading Post to search, buy,
+sell, and cancel your own orders, and Storage to view, search, deposit and
+withdraw items in each settlement. To sell or deposit, check your in-game bag
+and enter the bag slot number of the item (slots start at 0).

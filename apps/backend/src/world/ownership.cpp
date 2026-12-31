@@ -123,8 +123,12 @@ bool Ownership::write_achievements(const std::string& characterId, const std::ve
         log::write("ownership: the database did not take %zu achievement(s) of character %s", ids.size(), characterId.c_str());
         return false;
     }
+    Entity* live = !added.empty() ? m_world.find_character(characterId) : nullptr;
     for (const std::string& id : added) {
         log::write("ownership: character %s gets the achievement %s", characterId.c_str(), id.c_str());
+        if (live != nullptr) {
+            m_world.notify_achievement_unlock(*live, id);
+        }
     }
     return true;
 }
@@ -305,6 +309,7 @@ bool Ownership::unlock_achievement(Entity& entity, const std::string& id, std::u
     }
     if (!added.empty()) {
         log::write("ownership: character %s got the achievement %s (bit %u)", entity.characterId.c_str(), id.c_str(), index);
+        m_world.notify_achievement_unlock(entity, id);
     }
     return true;
 }

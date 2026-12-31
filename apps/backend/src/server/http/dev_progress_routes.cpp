@@ -160,7 +160,7 @@ void register_dev_progress_routes(Router& router, const Services& services) {
         if (!context.request.host.empty()) {
             return message(403, "forbidden");
         }
-        return in_world(services, [](world::World& target) { return json_reply(200, commands::presets_json(target).dump()); });
+        return in_world(services, [](world::World& target) { return json_reply(200, commands::presets_json(target).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace)); });
     });
     router.add("POST", "", "/v1/dev/presets/apply", "dev.presets_apply", command_route(services, commands::apply_preset));
     router.add("GET", "", "/v1/dev/quests", "dev.quests", [&services](const RouteContext& context) {

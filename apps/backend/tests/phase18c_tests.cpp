@@ -20,6 +20,7 @@
 #include "support/check.h"
 #include "support/client_frames.h"
 #include "support/mission_qg6b_fixture.h"
+#include "world/factions.h"
 #include "world/instances.h"
 
 namespace soulwarden::backend::tests {
@@ -218,6 +219,69 @@ void p18c5(const Options&) {
     check(p.call("GET", "/v1/pvp/status", p.tokenB).status == 200, "P18C5: another session is not limited");
 }
 
+
+void p20a_flag(const Options&) {
+    P18C p;
+    const char* fromEnv = std::getenv("SOULWARDEN_GAMEDATA_DIR");
+    const char* home = std::getenv("HOME");
+    const std::filesystem::path dir = fromEnv != nullptr && *fromEnv != '\0'
+                                          ? std::filesystem::path(fromEnv)
+                                          : std::filesystem::path(home != nullptr ? home : "") / ".local/share/soulwarden/gamedata";
+    check(p.fx.host.pois.load((dir / "poi-data.json").string()), "P20A: poi-data.json loads");
+
+    check(p.call("POST", "/v1/pvp/flag", "", R"({"enabled":true})").status == 401, "P20A: flag without a session is 401");
+    check(p.call("POST", "/v1/pvp/flag", "not-a-session", R"({"enabled":true})").status == 401, "P20A: flag with a bad session is 401");
+    check(p.call("POST", "/v1/pvp/flag", p.tokenC, R"({"enabled":true})").status == 409, "P20A: flag when not in the world is 409");
+
+    const service::HttpResponse outside = p.call("POST", "/v1/pvp/flag", p.tokenA, R"({"enabled":true})");
+    check(outside.status == 409 && body_of(outside).value("error", "") == "not_in_settlement",
+          "P20A: flagging outside a settlement is 409");
+    check(!p.w().find_character(kCharacterA)->faction.pvpFlag, "P20A: refused flag leaves A unflagged");
+
+    (void)p.w().travel(kCharacterA, state::WorldPosition{9339.5F, 2690.7F, 88.8F});
+    (void)p.w().travel(kCharacterB, state::WorldPosition{9340.5F, 2690.7F, 88.8F});
+    p.fx.host.steps(3, {&p.fx.clientA, &p.fx.clientB});
+    check(p.w().in_settlement(*p.w().find_character(kCharacterA)), "P20A: A is inside Windsward");
+
+    const service::HttpResponse on = p.call("POST", "/v1/pvp/flag", p.tokenA, R"({"enabled":true})");
+    const json onDoc = body_of(on);
+    check(on.status == 200 && onDoc.contains("flag") && onDoc["flag"].value("pvpFlag", false),
+          "P20A: flag on succeeds inside a settlement");
+    check(p.w().find_character(kCharacterA)->faction.pvpFlag, "P20A: A is flagged");
+    check(!p.w().find_character(kCharacterB)->faction.pvpFlag, "P20A: B stays unflagged");
+    check(!p.w().factions().can_attack_player(*p.w().find_character(kCharacterA), *p.w().find_character(kCharacterB)),
+          "P20A: flagged A cannot attack unflagged B");
+    check(!p.w().factions().can_attack_player(*p.w().find_character(kCharacterB), *p.w().find_character(kCharacterA)),
+          "P20A: unflagged B cannot attack flagged A");
+
+    const json status = body_of(p.call("GET", "/v1/pvp/status", p.tokenA));
+    check(status.contains("flag") && status["flag"].value("pvpFlag", false), "P20A: status reports the flag on");
+
+    check(p.call("POST", "/v1/pvp/flag", p.tokenA, R"({"enabled":true,"ffa":true})").status == 400, "P20A: extra key is 400");
+    check(p.call("POST", "/v1/pvp/flag", p.tokenA, R"({"enabled":"yes"})").status == 400, "P20A: non-boolean enabled is 400");
+
+    const service::HttpResponse off = p.call("POST", "/v1/pvp/flag", p.tokenA, R"({"enabled":false})");
+    check(off.status == 200 && !body_of(off)["flag"].value("pvpFlag", true) && !p.w().find_character(kCharacterA)->faction.pvpFlag,
+          "P20A: flag off inside a settlement clears the flag");
+}
+
+void p20a_flag_rate(const Options&) {
+    P18C p;
+    int limited = 0;
+    int other = 0;
+    service::HttpResponse last;
+    for (int i = 0; i < 11; ++i) {
+        last = p.call("POST", "/v1/pvp/flag", p.tokenB, R"({"enabled":true})");
+        if (last.status == 429) {
+            ++limited;
+        } else {
+            ++other;
+        }
+    }
+    check(limited == 1 && last.status == 429, "P20A: the 11th flag request in 10 s is 429");
+    check(other == 10, "P20A: the first 10 flag requests are not rate limited");
+}
+
 } // namespace
 
 std::vector<Case> phase18c_cases() {
@@ -227,6 +291,8 @@ std::vector<Case> phase18c_cases() {
         {"P18C3_guest_pvp_join_match_status_leave", "Phase 18C: join queues only the caller's character, two guests start a match, status and leave follow", p18c3},
         {"P18C4_guest_pvp_leave_queue", "Phase 18C: leave removes the caller from the queue", p18c4},
         {"P18C5_guest_pvp_rate_limit", "Phase 18C: more than 10 requests in 10 s per session is 429", p18c5},
+        {"P20A1_guest_pvp_flag", "Phase 20A: guest flag needs a session, follows settlement rules, toggles, and leaves unflagged players immune", p20a_flag},
+        {"P20A2_guest_pvp_flag_rate_limit", "Phase 20A: guest flag shares the PvP rate limit of 10 requests in 10 s", p20a_flag_rate},
     };
 }
 

@@ -545,6 +545,22 @@ folders of these stages.
 - Stage QG5c1: a stationary target has no server part of its slice: the area status of a corruption barb on the players near it
   (`Player_Status_Effect`), its self heal, and the scorpion child spawner of the nest are not applied; the placement tilt of a totem is not in
   the creature data (the place state has only its yaw).
+- Phase 20E-2, creature special effects (world/creature_specials.cpp; tests P20E2T and P20E2G):
+  - Totem healing (done): a living stationary totem of the slices totem_corrupted, totem_pirate_cursed and totem_pirate_cursed_siren_05wc11
+    gives TotemHeal (5 percent of the maximum health each 2 s) to itself and to the allied creatures within 15 m. Our rule: an allied creature
+    is a living creature that is not a stationary target. The status gets a duration of 1 hour and is refreshed each tick while a totem covers
+    the creature; it ends when no living totem covers it. A totem in a settlement gives no TotemHeal.
+  - Medusa gaze (done): ai_fl_medusa and ai_fl_medusa_daily cast AI_Medusa_GorgonGaze once each 6 s while a living player is within 45 m (our
+    rule; the first cast comes when a player enters that range). A player is hit in the wedge of the spell: 45 m, 5 m high, and 7.5 degrees to
+    each side of the facing (our reading of ConeAngle 7.5). Each hit gives one stack of AI_Medusa_Gaze (15 percent slow); the stack trigger of
+    the row gives AI_Medusa_Petrification at 4 stacks (8 s, 50 percent of the maximum health, as the row says). The gaze does not hit in a
+    settlement. It is a creature effect and uses no PvP path.
+  - Nest spawns (done, our rule): a living Totem_Scorpion_Nest_ELITE (Putrid Egg Clutch) spawns one Desert_Scorpion_Small every 20 s while a
+    living player is within 25 m; the first child comes 20 s after a player enters that range. At most 3 living children per nest. Children spawn
+    2 m from the nest and use the normal creature AI and loot. A dead nest spawns no more; its children live on. No spawning in settlements.
+  - Corruption barbs (done, documented substitute): the data does not name the player status of Lost_Totem_60, so a living Lost_Totem_60 applies
+    TotemDisease (healing reduced 30 percent) to each living player within 10 m (our radius). It is applied every 2 s with a duration of 6 s, so it
+    fades about 6 s after the player leaves the range. Not in settlements. It is a creature effect on players and uses no PvP path.
 
 These rules of the data have no code yet (protocol notes 4.40, "Not known, not done"; the code review of stage 3.4f-D). The status-action start rules
 (the heal at the low-health part, the buff when the creature does not have it, at most each 20 s) and the speed rule (the strongest haste)

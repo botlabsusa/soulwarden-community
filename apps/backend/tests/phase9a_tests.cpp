@@ -1,11 +1,11 @@
+#include <cstdlib>
 // Phase 9A: Endgame Gear & Build Loop
-// - P9A1: 73 Artifact Kiln recipes unblocked (GS 725 output, ingredients consumed; non-Artifact achievement recipes still refused).
+// - P9A1: 73 Artifact Kiln recipes unblocked (GS 725 output, ingredients consumed; non-Artifact achievement recipes still refused; Phase 20R: unlocked NamedCrafting recipes known).
 // - P9A2: Umbral Upgrades 700 -> 800 (cost curve, atomic UmbralShardT1 deduction, bag & equipped Gear refresh, SQLite persistence, refusals).
 // - P9A3: Gem & Runeglass Socketing (cut gems + Runeglass class-aware perk resolution, replacement, NoGem refusal, full-slot refusal, Runeglass recipes unblocked).
 // - P9A4: Azoth-paid Weapon Mastery Respec (free ranks 0-9, authentic Azoth cost ranks 10-19, insufficient Azoth refusal, freeFastTravelAndRespec override, SQLite persistence).
 // - P9A5: /admin/v1/endgame GET & POST routes (auth check, upgradeUmbral, socketGem, respecMastery).
 
-#include <cstdlib>
 #include <algorithm>
 #include <filesystem>
 #include <future>
@@ -28,6 +28,7 @@
 #include "support/check.h"
 #include "support/crafting_fixture.h"
 #include "support/server_host.h"
+#include "world/crafting.h"
 #include "world/inventory.h"
 #include "world/skills.h"
 
@@ -36,15 +37,10 @@ namespace {
 
 using nlohmann::json;
 
-std::string public_game_data_dir() {
-    if (const char* dir = std::getenv("SOULWARDEN_GAMEDATA_DIR"); dir != nullptr && dir[0] != '\0') {
-        return dir;
-    }
+std::string sw_game_data_dir() {
     const char* home = std::getenv("HOME");
-    return (std::filesystem::path(home != nullptr ? home : ".") / ".local/share/soulwarden/gamedata").string();
+    return std::string(home != nullptr ? home : ".") + "/.local/share/soulwarden/gamedata/";
 }
-
-const std::string kGameData = public_game_data_dir() + "/";
 constexpr const char* kSteamIdA = "76561198000009001";
 constexpr const char* kCharacterA = "9a000000-0000-4000-8000-0000000000a1";
 constexpr float kHeight = 100.0F;
@@ -61,10 +57,10 @@ int find_bag_slot(const world::Holdings& h, std::string_view itemId) {
 void artifact_kiln_recipes(const Options&) {
     using crafting::Crafter;
     Crafter shop(false, false);
-    check(shop.host.progression.load(std::string(kGameData) + "progression-tables.json"), "P9A1: load progression-tables.json");
-    check(shop.host.catalog.load(std::string(kGameData) + "item-catalog.json"), "P9A1: load item-catalog.json");
-    check(shop.host.perks.load(std::string(kGameData) + "perk-data.json"), "P9A1: load perk-data.json");
-    check(shop.host.crafting.load(kGameData), "P9A1: load crafting-data.json");
+    check(shop.host.progression.load(sw_game_data_dir() + "progression-tables.json"), "P9A1: load progression-tables.json");
+    check(shop.host.catalog.load(sw_game_data_dir() + "item-catalog.json"), "P9A1: load item-catalog.json");
+    check(shop.host.perks.load(sw_game_data_dir() + "perk-data.json"), "P9A1: load perk-data.json");
+    check(shop.host.crafting.load(sw_game_data_dir()), "P9A1: load crafting-data.json");
 
     stations::StationParts parts = stations::station_parts();
     parts.templates[0].assembly = gamedata::InteractionAssembly{"GypsumStation1", true, stations::kFunctional, stations::kAssemblyComponent, true};
@@ -74,7 +70,10 @@ void artifact_kiln_recipes(const Options&) {
     const gamedata::CraftingData& data = shop.host.crafting;
     std::size_t artifactKilnTotal = 0;
     std::size_t artifactKilnUnblocked = 0;
-    std::size_t namedCraftingStillUnsupported = 0;
+    std::size_t namedCraftingTotal = 0;
+    std::size_t namedCraftingKnown = 0;
+    std::size_t gatedKilnTotal = 0;
+    std::size_t gatedKilnUnsupported = 0;
     for (const gamedata::Recipe& recipe : data.recipes()) {
         if (recipe.stations.size() == 1 && recipe.stations.front() == "gypsumstation1") {
             if (recipe.category == "ArtifactCrafting" && !recipe.unsupported.empty()) {
@@ -83,10 +82,19 @@ void artifact_kiln_recipes(const Options&) {
                 if (preview.verdict != world::CraftVerdict::unsupported) {
                     ++artifactKilnUnblocked;
                 }
-            } else if (recipe.category == "NamedCrafting" && !recipe.unsupported.empty() && namedCraftingStillUnsupported < 5) {
+            } else if (recipe.category == "NamedCrafting" && !recipe.unsupported.empty()) {
+                // Phase 20R: NamedCrafting kiln recipes with no learning item and no achievement rule are known.
+                ++namedCraftingTotal;
+                const world::CraftPreview preview = shop.crafting().preview(crafting::kCharacterA, recipe.id, 1);
+                if (preview.verdict != world::CraftVerdict::unsupported && world::unteachable_recipe_known(recipe)) {
+                    ++namedCraftingKnown;
+                }
+            } else if (recipe.category != "ArtifactCrafting" &&
+                       (!recipe.requiredAchievement.empty() || !recipe.hiddenByAchievement.empty() || !recipe.unlockedAchievement.empty())) {
+                ++gatedKilnTotal;
                 const world::CraftPreview preview = shop.crafting().preview(crafting::kCharacterA, recipe.id, 1);
                 if (preview.verdict == world::CraftVerdict::unsupported) {
-                    ++namedCraftingStillUnsupported;
+                    ++gatedKilnUnsupported;
                 }
             }
         }
@@ -94,8 +102,12 @@ void artifact_kiln_recipes(const Options&) {
     note("ArtifactCrafting kiln recipes unblocked: " + std::to_string(artifactKilnUnblocked) + "/" + std::to_string(artifactKilnTotal));
     check(artifactKilnTotal == 73 && artifactKilnUnblocked == 73,
           "P9A1: all 73 ArtifactCrafting Gypsum Kiln recipes are unblocked");
-    check(namedCraftingStillUnsupported == 5,
-          "P9A1: non-Artifact achievement-gated NamedCrafting recipes remain unsupported");
+    check(namedCraftingTotal == 1004 && namedCraftingKnown == namedCraftingTotal,
+          "P9A1: NamedCrafting kiln recipes with no learning item and no achievement rule are known: "
+              + std::to_string(namedCraftingKnown) + "/" + std::to_string(namedCraftingTotal));
+    check(gatedKilnTotal > 0 && gatedKilnUnsupported == gatedKilnTotal,
+          "P9A1: non-Artifact achievement-gated kiln recipes remain unsupported: "
+              + std::to_string(gatedKilnUnsupported) + "/" + std::to_string(gatedKilnTotal));
 
     // End-to-end craft of Artifact_Set1_1hFlail at GypsumStation1 -> GS 725 output.
     shop.host.world.inventory().set_coin(crafting::kCharacterA, 1000000);
@@ -146,9 +158,9 @@ void umbral_upgrades_700_to_800(const Options&) {
           "P9A2: Umbral cost curve is additive across multi-step upgrades");
 
     ServerHost host;
-    check(host.progression.load(std::string(kGameData) + "progression-tables.json"), "P9A2: load progression tables");
-    check(host.catalog.load(std::string(kGameData) + "item-catalog.json"), "P9A2: load item catalog");
-    check(host.perks.load(std::string(kGameData) + "perk-data.json"), "P9A2: load perk data");
+    check(host.progression.load(sw_game_data_dir() + "progression-tables.json"), "P9A2: load progression tables");
+    check(host.catalog.load(sw_game_data_dir() + "item-catalog.json"), "P9A2: load item catalog");
+    check(host.perks.load(sw_game_data_dir() + "perk-data.json"), "P9A2: load perk data");
     add_player(host.store, kSteamIdA, "Tester A", kCharacterA, "Alpha", state::WorldPosition{100.0F, 200.0F, kHeight});
     world::Inventory& inv = host.world.inventory();
 
@@ -221,10 +233,10 @@ void umbral_upgrades_700_to_800(const Options&) {
 
 void gem_and_runeglass_socketing(const Options&) {
     ServerHost host;
-    check(host.progression.load(std::string(kGameData) + "progression-tables.json"), "P9A3: load progression tables");
-    check(host.catalog.load(std::string(kGameData) + "item-catalog.json"), "P9A3: load item catalog");
-    check(host.perks.load(std::string(kGameData) + "perk-data.json"), "P9A3: load perk data");
-    check(host.crafting.load(kGameData), "P9A3: load crafting data");
+    check(host.progression.load(sw_game_data_dir() + "progression-tables.json"), "P9A3: load progression tables");
+    check(host.catalog.load(sw_game_data_dir() + "item-catalog.json"), "P9A3: load item catalog");
+    check(host.perks.load(sw_game_data_dir() + "perk-data.json"), "P9A3: load perk data");
+    check(host.crafting.load(sw_game_data_dir()), "P9A3: load crafting data");
     add_player(host.store, kSteamIdA, "Tester A", kCharacterA, "Alpha", state::WorldPosition{100.0F, 200.0F, kHeight});
     world::Inventory& inv = host.world.inventory();
 
@@ -302,7 +314,7 @@ void gem_and_runeglass_socketing(const Options&) {
 
 void azoth_weapon_mastery_respec(const Options&) {
     ServerHost host;
-    check(host.progression.load(std::string(kGameData) + "progression-tables.json"), "P9A4: load progression tables");
+    check(host.progression.load(sw_game_data_dir() + "progression-tables.json"), "P9A4: load progression tables");
     add_player(host.store, kSteamIdA, "Tester A", kCharacterA, "Alpha", state::WorldPosition{100.0F, 200.0F, kHeight});
     world::Skills& skills = host.world.skills();
     const std::uint32_t sword = gamedata::progression_id("SwordAbilityTable");
@@ -355,10 +367,10 @@ void azoth_weapon_mastery_respec(const Options&) {
 
 void endgame_admin_routes(const Options&) {
     ServerHost host;
-    check(host.progression.load(std::string(kGameData) + "progression-tables.json"), "P9A5: load progression tables");
-    check(host.catalog.load(std::string(kGameData) + "item-catalog.json"), "P9A5: load item catalog");
-    check(host.perks.load(std::string(kGameData) + "perk-data.json"), "P9A5: load perk data");
-    check(host.crafting.load(kGameData), "P9A5: load crafting data");
+    check(host.progression.load(sw_game_data_dir() + "progression-tables.json"), "P9A5: load progression tables");
+    check(host.catalog.load(sw_game_data_dir() + "item-catalog.json"), "P9A5: load item catalog");
+    check(host.perks.load(sw_game_data_dir() + "perk-data.json"), "P9A5: load perk data");
+    check(host.crafting.load(sw_game_data_dir()), "P9A5: load crafting data");
     add_player(host.store, kSteamIdA, "Tester A", kCharacterA, "Alpha", state::WorldPosition{100.0F, 200.0F, kHeight});
 
     world::GiveOptions gs700;

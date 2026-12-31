@@ -195,7 +195,6 @@ void p19d3(const Options&) {
     c = base; c["screenshot"]["mime"] = "image/png"; cases.push_back({"mime mismatch", c});
     c = base; c["screenshot"]["mime"] = "image/gif"; cases.push_back({"unsupported mime", c});
     c = base; c["screenshot"]["data"] = "!!!not base64!!!"; cases.push_back({"not base64", c});
-    c = base; c.erase("screenshot"); cases.push_back({"missing screenshot", c});
     c = base; c["client"]["launcherVersion"] = "C:\\Users\\someone\\launcher"; cases.push_back({"path in client", c});
     c = base; c["client"]["launcherKind"] = "macos"; cases.push_back({"unknown launcherKind", c});
     c = base; c["screenshot"]["data"] = encoding::base64(std::string("\xFF\xD8\xFF\xE0", 4) + std::string(3U * 1024U * 1024U, 'a'));
@@ -215,6 +214,17 @@ void p19d3(const Options&) {
     check(p.call("POST", "/admin/v1/bugreports", std::string(5U * 1024U * 1024U, ' '), kAdminA).status == 413,
           "P19D3: body over the body cap is 413");
     check(service::bug_report_store().count() == 0, "P19D3: rejected reports stored nothing");
+    c = base; c.erase("screenshot");
+    {
+        json g = c;
+        g.erase("character");
+        const auto gr = guest(g.dump());
+        const auto ar = admin(c);
+        check(gr.status == 201 && ar.status == 201, "P20A: missing screenshot is accepted by guest and admin (guest "
+                                                         + std::to_string(gr.status) + ", admin " + std::to_string(ar.status) + ")");
+        check(service::bug_report_store().count() == 2, "P20A: both text-only reports are stored");
+        server::http::reset_bug_report_rate_limiter_for_tests();
+    }
     c = base; c["description"] = std::string(4000, 'y');
     check(admin(c).status == 201, "P19D3: 4000 characters is accepted");
     server::http::reset_bug_report_rate_limiter_for_tests();
@@ -301,6 +311,24 @@ void p19d5(const Options&) {
 
 }  // namespace
 
+
+void p20a_admin_text_only(const Options&) {
+    P19D p("textonly");
+    json body = json::parse(admin_body(kCharacterA));
+    body.erase("screenshot");
+    const service::HttpResponse res = p.call("POST", "/admin/v1/bugreports", body.dump(), kAdminA);
+    const json doc = body19d(res);
+    check(res.status == 201 && doc.contains("id"), "P20A: text-only admin report is 201");
+    const std::string id = doc.value("id", "");
+    const json view = body19d(p.call("GET", "/admin/v1/bugreports/" + id, "", kAdminA));
+    check(view.contains("report") && view["report"].contains("screenshot") && view["report"]["screenshot"].is_null(),
+          "P20A: text-only admin report view has screenshot null");
+    check(p.call("GET", "/admin/v1/bugreports/" + id + "/screenshot", "", kAdminA).status == 404,
+          "P20A: text-only admin screenshot is 404");
+    const json list = body19d(p.call("GET", "/admin/v1/bugreports", "", kAdminA));
+    check(list.dump().find(id) != std::string::npos, "P20A: text-only admin report is listed");
+}
+
 std::vector<Case> phase19d_cases() {
     return {
         {"P19D1_admin_bugreport_auth", "Phase 19D: admin filing needs the admin token and registered admin routes", p19d1},
@@ -308,6 +336,7 @@ std::vector<Case> phase19d_cases() {
         {"P19D3_admin_bugreport_validation", "Phase 19D: admin filing shares the guest validation and caps", p19d3},
         {"P19D4_admin_bugreport_stored", "Phase 19D: stored admin report has the character, source admin, and shows in the list", p19d4},
         {"P19D5_admin_bugreport_rate_limit", "Phase 19D: admin filing is rate limited per admin token", p19d5},
+        {"P20A4_text_only_admin_bugreport", "Phase 20A: an admin report without a screenshot is stored, listed, and its screenshot route is 404", p20a_admin_text_only},
     };
 }
 

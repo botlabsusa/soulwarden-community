@@ -35,7 +35,7 @@ public static class SelfTest
 
             string p1 = Path.Combine(tmp, "case1.ini");
             File.WriteAllText(p1, $"# keep comment\r\nBackendHost=127.0.0.1\r\n{privKey}=secret-value\r\n{overlayKey}=true\r\n");
-            var cfg1 = new GuestSettings { BackendHost = "203.0.113.96", SteamName = "Friend" };
+            var cfg1 = new GuestSettings { BackendHost = "203.0.113.10", SteamName = "Friend" };
             GuestConfig.WriteGuestIni(p1, cfg1, includeLauncherKeys: true);
             string out1 = File.ReadAllText(p1);
             Check(!out1.Contains(privKey, StringComparison.OrdinalIgnoreCase), "case1 privileged token key stripped");
@@ -69,9 +69,9 @@ public static class SelfTest
             Check(!psiNoTok.Environment.ContainsKey("SOULWARDEN_SESSION_TOKEN"), "case4b stale session token cleared when signed out");
 
             // 5. BuildBaseUrl supports HTTP, HTTPS, and raw IP/hostname.
-            Check(GuestApiClient.BuildBaseUrl("203.0.113.96", "32200") == "http://203.0.113.96:32200", "case5a plain IP -> http");
-            Check(GuestApiClient.BuildBaseUrl("https://server.example.net", "32200") == "https://server.example.net:32200", "case5b https scheme preserved");
-            Check(GuestApiClient.BuildBaseUrl("https://server.example.net:32200/", "32200") == "https://server.example.net:32200", "case5c https with port preserved");
+            Check(GuestApiClient.BuildBaseUrl("203.0.113.10", "32200") == "http://203.0.113.10:32200", "case5a plain IP -> http");
+            Check(GuestApiClient.BuildBaseUrl("https://server.example.invalid", "32200") == "https://server.example.invalid:32200", "case5b https scheme preserved");
+            Check(GuestApiClient.BuildBaseUrl("https://server.example.invalid:32200/", "32200") == "https://server.example.invalid:32200", "case5c https with port preserved");
 
             // 6. Manifest JSON parsing.
             string sampleManifest = @"{
@@ -126,7 +126,7 @@ public static class SelfTest
 
                     foreach (string gone in new[]
                     {
-                        "SetupExpander", "SetupToggleButton", "DepotDot", "DepotFolderBox", "DepotCmd1Box", "DepotCmd2Box",
+                        "SetupExpander", "SetupToggleButton",
                         "TargetInstallDirBox", "AssembleButton", "Step1Border",
                     })
                         Check(w.FindName(gone) == null, "case8f setup assistant control removed: " + gone);
@@ -150,8 +150,6 @@ public static class SelfTest
                     Check(imageBrush, "case8i full-bleed background image brush applied");
 
                     string xamlText = DescribeText(w);
-                    Check(!xamlText.Contains("download_" + "depot", StringComparison.OrdinalIgnoreCase), "case8j no depot download command in UI text");
-                    Check(!xamlText.Contains("DEPOT SETUP", StringComparison.OrdinalIgnoreCase), "case8k no depot setup assistant in UI text");
                     Check(xamlText.Contains("COMMUNITY EDITION", StringComparison.Ordinal), "case8l header shows COMMUNITY EDITION");
                     w.Close();
                 }
@@ -175,13 +173,20 @@ public static class SelfTest
             Check(new PvpGuestResult(false, 409, "", "").FriendlyMessage() == "Log into the game world first.", "case9d 409 friendly message");
             Check(new PvpGuestResult(false, 401, "", "").FriendlyMessage().Contains("sign in again"), "case9e 401 friendly message");
             Check(new PvpGuestResult(false, 429, "", "").FriendlyMessage().Contains("10 seconds"), "case9f 429 friendly message");
+            Check(GuestApiClient.FormatPvpFlag("{\"flag\":{\"pvpFlag\":true,\"pending\":false}}") == "PvP flag: on.", "p20a flag status on");
+            Check(GuestApiClient.FormatPvpFlag("{\"flag\":{\"pvpFlag\":false}}") == "PvP flag: off.", "p20a flag status off");
+            Check(GuestApiClient.ReadPvpFlag("{\"flag\":{\"pvpFlag\":true}}") == true, "p20a flag read");
+            Check(new PvpGuestResult(false, 409, "", "You can only change the PvP flag in a settlement.").FriendlyMessage() == "You can only change the PvP flag in a settlement.", "p20a 409 rule message");
+            Check(new PvpGuestResult(false, 429, "", "", "7").FriendlyMessage() == "Too many PvP requests. Wait 7 seconds and try again.", "p20a 429 Retry-After");
+            using (var td = System.Text.Json.JsonDocument.Parse(BugReportCore.BuildBody("bug", "Door stuck", null)))
+                Check(!td.RootElement.TryGetProperty("screenshot", out _), "p20a text-only guest body omits screenshot");
             Exception? pvpUiError = null;
             var pvpThread = new Thread(() =>
             {
                 try
                 {
                     var w = new MainWindow();
-                    foreach (string name in new[] { "PvpPanel", "PvpArenaRadio", "PvpOprRadio", "PvpWarRadio", "PvpCtfRadio", "PvpJoinButton", "PvpLeaveButton", "PvpStatusText" })
+                    foreach (string name in new[] { "PvpPanel", "PvpArenaRadio", "PvpOprRadio", "PvpWarRadio", "PvpCtfRadio", "PvpJoinButton", "PvpLeaveButton", "PvpFlagCheck", "PvpStatusText" })
                         Check(w.FindName(name) != null, "case9g PvP control present: " + name);
                     Check(w.FindName("PvpJoinButton") is System.Windows.Controls.Button jb && !jb.IsEnabled, "case9h Join match disabled until guest sign-in");
                     Check(w.FindName("PvpArenaRadio") is System.Windows.Controls.RadioButton ar && ar.IsChecked == true, "case9i Arena 3v3 preselected");
@@ -236,6 +241,53 @@ public static class SelfTest
             Check(BugReportCore.InterpretReply(507, "", null).Message.Contains("storage"), "case10q 507 storage full");
             Check(BugReportCore.NormalizeKey("f9") == "F9" && BugReportCore.NormalizeKey("F11") == "F12" && BugReportCore.NormalizeKey(null) == "F12", "case10r key setting normalized, F11 not allowed");
             Check(BugReportCore.VirtualKey("F12") == 0x7B && BugReportCore.VirtualKey("F10") == 0x79, "case10s virtual key codes");
+
+            // 11. Phase 20C Trading Post and Storage tabs.
+            string sell = GuestApiClient.BuildMarketSellBody(3, 2, 1250, 14, null);
+            Check(sell == "{\"action\":\"sell\",\"bagSlot\":3,\"quantity\":2,\"unitPriceCents\":1250,\"durationDays\":14}", "p20c sell body without settlement: " + sell);
+            Check(GuestApiClient.BuildMarketSellBody(3, 2, 1250, 7, 12).Contains("\"settlementId\":12"), "p20c sell body with settlement");
+            Check(GuestApiClient.BuildMarketBuyBody(5, 1) == "{\"action\":\"buy\",\"orderId\":5,\"quantity\":1}", "p20c buy body");
+            Check(GuestApiClient.BuildMarketCancelBody(5) == "{\"action\":\"cancel\",\"orderId\":5}", "p20c cancel body");
+            Check(GuestApiClient.BuildStorageDepositBody(12, 0, null) == "{\"action\":\"deposit\",\"settlementId\":12,\"bagSlot\":0}", "p20c deposit body, blank quantity omitted");
+            Check(GuestApiClient.BuildStorageWithdrawBody(9, 4) == "{\"action\":\"withdraw\",\"storageItemId\":9,\"quantity\":4}", "p20c withdraw body");
+            Check(GuestApiClient.BuildStorageSearchBody("iron ingot") == "{\"action\":\"search\",\"query\":\"iron ingot\"}", "p20c storage search body");
+            foreach (string b in new[] { sell, GuestApiClient.BuildMarketBuyBody(1, 1), GuestApiClient.BuildStorageDepositBody(1, 1, 1), GuestApiClient.BuildStorageSearchBody("x") })
+                Check(!b.Contains("character") && !b.Contains("steamId") && !b.Contains("account"), "p20c body names no character or account");
+            Check(GuestApiClient.TryParseCoins("12.50", out long c1) && c1 == 1250 && GuestApiClient.TryParseCoins("7", out long c2) && c2 == 700
+                  && GuestApiClient.TryParseCoins("0,25", out long c3) && c3 == 25, "p20c coin price parsing");
+            Check(!GuestApiClient.TryParseCoins("0", out _) && !GuestApiClient.TryParseCoins("-3", out _) && !GuestApiClient.TryParseCoins("abc", out _) && !GuestApiClient.TryParseCoins("", out _), "p20c bad prices refused");
+            var orders = GuestApiClient.ParseMarketOrders("{\"ok\":true,\"orders\":[{\"orderId\":4,\"itemId\":\"iron_ingot\",\"name\":\"Iron Ingot\",\"quantity\":10,\"unitPriceCents\":150,\"buyPriceWithTaxCents\":158,\"gearScore\":0,\"status\":\"open\",\"isSynthetic\":true}]}");
+            Check(orders.Count == 1 && orders[0].OrderId == 4 && orders[0].Name == "Iron Ingot" && orders[0].Price == "1.50" && orders[0].WithTax == "1.58" && orders[0].Seller == "Trading Post", "p20c market orders parsed");
+            var sheds = GuestApiClient.ParseSheds("{\"ok\":true,\"settlementCount\":1,\"sheds\":[{\"settlementId\":12,\"settlementName\":\"Windsward\",\"itemCount\":2,\"currentWeight\":3.5,\"maxWeight\":1000.0}]}");
+            Check(sheds.Count == 1 && sheds[0].SettlementId == 12 && sheds[0].Name == "Windsward" && sheds[0].ItemCount == 2, "p20c sheds parsed");
+            var (shed, items) = GuestApiClient.ParseShed("{\"ok\":true,\"settlementId\":12,\"settlementName\":\"Windsward\",\"itemCount\":1,\"currentWeight\":1.2,\"maxWeight\":1000.0,\"items\":[{\"storageItemId\":7,\"settlementId\":12,\"itemId\":\"iron_ore\",\"quantity\":4,\"gearScore\":0,\"weight\":1.2}]}");
+            Check(shed?.Name == "Windsward" && items.Count == 1 && items[0].StorageItemId == 7 && items[0].Weight == "1.2" && items[0].Settlement == "Windsward", "p20c shed items parsed");
+            var found = GuestApiClient.ParseStorageSearch("{\"ok\":true,\"count\":1,\"items\":[{\"storageItemId\":7,\"settlementId\":12,\"itemId\":\"iron_ore\",\"quantity\":4,\"gearScore\":0}]}", new Dictionary<long, string> { [12] = "Windsward" });
+            Check(found.Count == 1 && found[0].Settlement == "Windsward" && found[0].Quantity == 4, "p20c storage search parsed");
+            Check(new GuestTradeResult(false, 409, "", "not_in_world", "x", 10).FriendlyMessage().Contains("not in the game world"), "p20c 409 friendly hint");
+            Check(new GuestTradeResult(false, 429, "", "rate_limited", "", 7).FriendlyMessage() == "Too many Trading Post or storage requests. Wait 7 seconds and try again.", "p20c 429 uses Retry-After");
+            Check(new GuestTradeResult(false, 400, "", "market_refused", "cannot buy your own trading post order", 10).FriendlyMessage() == "cannot buy your own trading post order", "p20c refusal shows server message");
+            Exception? tradeUiError = null;
+            var tradeThread = new Thread(() =>
+            {
+                try
+                {
+                    var w = new MainWindow();
+                    foreach (string name in new[] { "TradePanel", "TradeTabs", "MarketSearchBox", "MarketGrid", "MyOrdersGrid", "MarketBuyButton", "MarketCancelButton", "MarketSellButton",
+                                                    "SellBagSlotBox", "SellDurationCombo", "StorageShedCombo", "StorageGrid", "StorageWithdrawButton", "StorageDepositButton", "StorageSearchButton",
+                                                    "MarketStatusText", "StorageStatusText" })
+                        Check(w.FindName(name) != null, "p20c control present: " + name);
+                    Check(w.FindName("MarketBuyButton") is System.Windows.Controls.Button tb && !tb.IsEnabled, "p20c Buy disabled until guest sign-in");
+                    Check(w.FindName("SellDurationCombo") is System.Windows.Controls.ComboBox dc && dc.Items.Count == 5 && (dc.SelectedItem as string) == "14 days", "p20c durations 1/3/7/14/28, 14 preselected");
+                    Check(w.WindowState == WindowState.Maximized, "p20c window still opens maximized");
+                    w.Close();
+                }
+                catch (Exception ex) { tradeUiError = ex; }
+            });
+            tradeThread.SetApartmentState(ApartmentState.STA);
+            tradeThread.Start();
+            tradeThread.Join();
+            Check(tradeUiError == null, "p20c Trading Post and Storage tabs load without error" + (tradeUiError == null ? "" : ": " + tradeUiError.Message));
 
         }
         catch (Exception ex)

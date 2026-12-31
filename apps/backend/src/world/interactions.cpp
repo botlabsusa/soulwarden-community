@@ -9,6 +9,7 @@
 
 #include "core/logging/log.h"
 #include "world/world.h"
+#include "gamedata/teleporter_destinations.h"
 
 namespace soulwarden::backend::world {
 namespace {
@@ -255,10 +256,62 @@ const char* service_error_text(ServiceError error) {
     return "?";
 }
 
+/**
+ * Phase 20B-2: the teleporters of the main world (the option InteractTeleporter, action 82, on objects of the kind "other" and
+ * "gathering"). The destination of each teleporter is compiled in (gamedata/teleporter_destinations.cpp). The player moves with
+ * World::travel, the path of fast travel. The requirement gates of the base (achievement, conditional, only-on-quest) stay.
+ * A teleporter with no single destination, a teleporter whose requirement the server cannot evaluate, and a teleporter with no
+ * row are refused. A teleporter in an instance is refused: the destinations are places of the main world.
+ */
+class TeleporterHandler final : public InteractionHandler {
+public:
+    explicit TeleporterHandler(World& world) : m_world(world) {}
+
+    [[nodiscard]] const char* name() const override {
+        return "teleporter";
+    }
+
+    [[nodiscard]] InteractionVerdict begin(Entity& character, const InteractionContext& context) override {
+        const std::string key = context.object != nullptr ? context.object->key : std::string{};
+        if (character.space != kMainSpace) {
+            log::write("world: teleporter %s refused for %s: not in the main world", key.c_str(), character.characterId.c_str());
+            return InteractionVerdict::refused;
+        }
+        const gamedata::TeleporterDestination* row = gamedata::teleporter_destination(key);
+        // Phase 20: the Necropolis complex has one destination for each pad (by the slot of the bound).
+        const state::WorldPosition* pad = key == "b93dc1c6-4c92-5a50-986a-9889275dc2d5" && context.bound != nullptr
+                                             ? gamedata::necropolis_pad_destination(context.bound->slot)
+                                             : nullptr;
+        if (row == nullptr && pad == nullptr) {
+            log::write("world: teleporter %s refused for %s: %s", key.c_str(), character.characterId.c_str(),
+                       gamedata::teleporter_refused(key) ? "no single destination, or a requirement the server cannot evaluate"
+                                                         : "no destination in the teleporter table");
+            return InteractionVerdict::refused;
+        }
+        const state::WorldPosition from = character.position;
+        const state::WorldPosition& destination = pad != nullptr ? *pad : row->destination;
+        const TravelResult moved = m_world.travel(character.characterId, destination, TravelScreen::automatic);
+        if (moved.error != TravelError::none) {
+            log::write("world: teleporter %s of %s did not move the character (error %d)", key.c_str(), character.characterId.c_str(),
+                       static_cast<int>(moved.error));
+            return InteractionVerdict::refused;
+        }
+        log::write("world: teleporter %s moved %s from %.2f %.2f %.2f to %.2f %.2f %.2f", key.c_str(), character.characterId.c_str(),
+                   static_cast<double>(from.x), static_cast<double>(from.y), static_cast<double>(from.z),
+                   static_cast<double>(destination.x), static_cast<double>(destination.y),
+                   static_cast<double>(destination.z));
+        return InteractionVerdict::accepted;
+    }
+
+private:
+    World& m_world;
+};
+
 Interactions::Interactions(World& world, const gamedata::InteractionData* data)
     : m_world(world), m_data(data), m_lore(std::make_unique<LoreHandler>(world)), m_presentation(std::make_unique<PresentationHandler>()),
       m_station(std::make_unique<StationHandler>()), m_fixture(std::make_unique<TimedFixtureHandler>()),
-      m_campBind(std::make_unique<CampBindHandler>(world)) {
+      m_campBind(std::make_unique<CampBindHandler>(world)),
+      m_teleporter(std::make_unique<TeleporterHandler>(world)) {
     for (const char* name : kLoreOptions) {
         register_handler(gamedata::InteractionKind::lorePage, gamedata::interaction_option_id(name), *m_lore);
     }
@@ -279,6 +332,9 @@ Interactions::Interactions(World& world, const gamedata::InteractionData* data)
     for (const char* name : kTimedFixtureOptions) {
         register_handler(gamedata::InteractionKind::other, gamedata::interaction_option_id(name), *m_fixture);
     }
+    // Phase 20B-2: the teleporters (action 82) of the objects of the kind "other" and of the gathering objects.
+    register_handler(gamedata::InteractionKind::other, gamedata::interaction_option_id("InteractTeleporter"), *m_teleporter);
+    register_handler(gamedata::InteractionKind::gathering, gamedata::interaction_option_id("InteractTeleporter"), *m_teleporter);
 }
 
 Interactions::~Interactions() = default;
@@ -544,8 +600,25 @@ InteractionVerdict Interactions::check(Entity& character, const InteractionReque
     // A handler that owns the sight rule of its bounds checks it itself (stage 3.5b.1: a chest).
     InteractionHandler* const owner = handler_of(object.kind, option->id);
     const bool sightOwned = owner != nullptr && owner->owns_sight();
-    if (!bound.unresolved.empty() || !option->unresolved.empty() || option->statusRules || (bound.onlyOnQuest && bound.tag.empty())
-        || bound.condition || (bound.lineOfSight && !sightOwned) || bound.arcRequired) {
+    // Phase 20 teleporters: three teleporters have a requirement that the data marks unresolved, a quest-state achievement (a
+    // non-persisted achievement of the quest data). Only these three (the allowlist) evaluate it, with Quests::conditional; a requirement
+    // that is not met is refused as before (unsupported). Every other unresolved bound stays unsupported.
+    bool questStateRequirement = false;
+    if (!bound.unresolved.empty() && option->unresolved.empty() && option->action == 82) {
+        for (const char* key : {"e2b5f68a-5a48-7059-6b91-801ceebb4ddb", "e72506be-837a-0fee-fbdc-0d5494bb38e4",
+                                "606f1ab9-ad1a-b86c-01fd-6077ea93c2c3"}) {
+            questStateRequirement = questStateRequirement || object.key == key;
+        }
+    }
+    if (questStateRequirement) {
+        for (const std::string& name : bound.unresolved) {
+            if (!m_world.quests().conditional(character, name)) {
+                return InteractionVerdict::unsupported;
+            }
+        }
+    }
+    if ((!bound.unresolved.empty() && !questStateRequirement) || !option->unresolved.empty() || option->statusRules
+        || (bound.onlyOnQuest && bound.tag.empty()) || bound.condition || (bound.lineOfSight && !sightOwned) || bound.arcRequired) {
         return InteractionVerdict::unsupported;
     }
     // Stage 1.8c: InteractOnlyOnQuest (client 0x8261FC0): the bound is open while an active task of the character has its tag.
@@ -569,7 +642,13 @@ InteractionVerdict Interactions::check(Entity& character, const InteractionReque
     }
     for (const std::int32_t required : {option->requiredAchievement, bound.requiredAchievement}) {
         if (required >= 0) {
-            const std::uint32_t bit = rows->achievements()[static_cast<std::size_t>(required)].index;
+            const auto& ach = rows->achievements()[static_cast<std::size_t>(required)];
+            // Phase 20M: waive only S_hearthhome (requiredAchievement 139) on OpenTradingPostOption (action 21); do not grant it.
+            if (option->name == "OpenTradingPostOption" && option->action == 21
+                && (required == 139 || ach.id == "S_hearthhome")) {
+                continue;
+            }
+            const std::uint32_t bit = ach.index;
             if (!std::binary_search(character.achievements.begin(), character.achievements.end(), bit)) {
                 return InteractionVerdict::requirement;
             }

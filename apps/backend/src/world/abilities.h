@@ -371,6 +371,11 @@ struct AbilityPress {
     bool self{false};
     /** The ability that the press must find on the place of the bar (the confirm of an aim: the ability of the aim). 0: any. */
     std::uint32_t expected{0};
+    /**
+     * Phase 20B-1: the world position of the target data of the input that confirms the aim (a click). No value: no target data
+     * (or the self cast). Sacred Ground puts its area there, clamped to the CastDistance of its spell.
+     */
+    std::optional<state::WorldPosition> target;
 };
 
 /** One shot of a client (an item of the second list of its input entry): the projectile of an ability. */
@@ -727,7 +732,8 @@ public:
      * @param yaw The look yaw of the confirm (the direction of the cast).
      * @return True when an aim of the session started its cast.
      */
-    bool confirm(SessionId session, std::uint16_t input, bool self, float yaw, bool locked = false);
+    bool confirm(SessionId session, std::uint16_t input, bool self, float yaw, bool locked = false,
+                 std::optional<state::WorldPosition> target = std::nullopt);
     /**
      * Ends the aim of a character (a change of its bar or of its nodes, a travel; code review of stage 3.3b-S6, S6-R2 and S6-R8), and the shots
      * of the volley of its cast that did not fly (code review of stage B1, finding B1-R1: a shot item after a travel shot from the new place).
@@ -976,6 +982,8 @@ private:
         WorldClock::time_point ends{};
         state::WorldPosition place;
         float yaw{0.0F};
+        /** Phase 20B-1: the aimed point of the confirm of Sacred Ground. No value: the area stays at the caster. */
+        std::optional<state::WorldPosition> aimPoint;
         std::string itemId;
         /** The paperdoll slot of the weapon of the cast (finding F1 of the review of stage 1.3b: the gem of that instance). */
         std::uint32_t slot{0};
@@ -1040,6 +1048,8 @@ private:
         bool byShot{false};
         std::uint32_t shotAttack{0};
         std::uint32_t shotRow{0};
+        /** Phase 20B-1: the target point of the confirm that starts this aim (set by the confirm; no value: none). */
+        std::optional<state::WorldPosition> target;
     };
     /** The values of one character: its cooldowns, its cast, and its aim. */
     struct CharacterState {

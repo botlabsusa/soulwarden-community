@@ -747,6 +747,7 @@ void LootBags::refresh(Entity& character, bool panel) {
     for (auto& [distance, key] : keys) {
         map.push_back(std::move(key));
     }
+    m_world.storage_shed().append_replicated_keys(character.characterId, map);
     if (!(map == character.storageMap)) {
         character.storageMap = std::move(map);
         m_world.touch(character.id, ComponentKey::globalStorage);

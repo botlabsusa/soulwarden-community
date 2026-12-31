@@ -1,7 +1,5 @@
 # Instances and spaces
 
-> **Soulwarden Community status:** Soulwarden Community runs three expeditions with solo entry: Amrine Excavation, Starstone Barrows (boss progression from Alectos the Relentless to Greundgul the Regent, exit portals), and The Depths. The Starstone Barrows boss data comes from `tools/gamedata/expedition_bosses.py`. See [COMMUNITY-EDITION.md](../../COMMUNITY-EDITION.md).
-
 Read this document before a change of the spaces of the world, the instances (the story instances of the quests and the expeditions),
 the move of a character between two spaces, the level change of a session in one connection, or the entrance, the membership, and the
 leave of a game mode. The wire contracts are in the protocol notes (section 4.66, section 4.67 for the entrance and the membership, and
@@ -573,6 +571,44 @@ Stage QG9a corrected each one; cases DG1R1 to DG1R8 fail on the tree of stage DG
   remaining player gets a crate only if the match logic awards that player the win: an Arena forfeit or departure ends the match for
   the other team, while an Outpost Rush match goes on after one player disconnects, so no crate is given then.
 - The checks are `P18T8_opr_reward_crates` and `P18T9_arena_reward_cache`.
+
+### PvP crate tiers (Phase 20B-2)
+
+- `Instances::grant_pvp_match_crates` now gives crates for Outpost Rush, Capture the Flag, and War (3v3 Arena is unchanged). A finished match returns early in `finish_pvp_match`, so a crate is still granted once per match. A match with no winner gives no crate.
+- There is no per-player score. The tier of Outpost Rush and Capture the Flag uses the team result and the presence of the player:
+  - **Loss:** the loss table of the mode (`OutpostRushRewardLossT1`, `CaptureTheFlagRewardLossT1`).
+  - **Win:** `T2` by default. `T3` if the winning margin (winner score minus loser score) is at least 25% of the score cap (the target score of the match) and the player was present for at least 50% of the match. `T4` if the margin is at least 50% of the score cap, with the same presence rule.
+  - The presence is the time from the join of the member (`InstanceMember::joinedAt`, set at the launch of the match) to the end of the match, over the time from the start of the instance to the end.
+- **War:** both sides get `WarEvent` (a level-based `WarRewardContainer`). The events `war_t1` to `war_t4` and their defender-bonus variants all map to `WarEvent`, and the data has no separate loser table.
+- The checks are `P20B2C1` to `P20B2C5`.
+
+### Teleporters (Phase 20B-2)
+
+- The option `InteractTeleporter` (action 82) of the objects of the kind `other` (109 options) and `gathering` (10 options) has a handler (`TeleporterHandler` in `interactions.cpp`). It moves the player with `World::travel` (the path of fast travel). The requirement gates of the interaction base stay: an achievement, a conditional (the Mammoth trial gate needs `09A_M11_MammothTrialComplete`), and only-on-quest.
+- The destinations are compiled into the backend: `apps/backend/src/gamedata/teleporter_destinations.cpp` (and `.h`), generated from the extracted transformed world position of the `TeleportDestination`, `SpawnPoint`, or `TeleportExit` entity of each teleporter. 87 of the 90 teleporter objects resolve to one destination. 3 of the 87 have a requirement that the server cannot evaluate, so 84 teleporters can move a player.
+- Refused cleanly (the player stays at its place):
+  - No single destination: the Necropolis complex `b93dc1c6-4c92-5a50-986a-9889275dc2d5`, the MSQ3 Ebonscale exit `abf63990-3056-a97d-4e0a-e651e353dac8`, and the Season 4 door exit `87ea00e2-d282-4499-8feb-e3c313360c7a`.
+  - A requirement the server cannot evaluate (`requires.unresolved`): `e2b5f68a-5a48-7059-6b91-801ceebb4ddb` and `e72506be-837a-0fee-fbdc-0d5494bb38e4` (the Asena trial exits), and `606f1ab9-ad1a-b86c-01fd-6077ea93c2c3` (the Morgaine boat).
+  - A teleporter used in an instance: the destinations are places of the main world.
+- The other options of action 82 (`TeleportDoorEnter`, `TeleportDoorExit`, `InteractPortkeyLetters`, `InteractWereravenLift`) are not handled by this stage.
+- The checks are `P20B2T1` (the Mammoth trial teleporter) and `P20B2T2` (an unresolved teleporter).
+
+#### Five teleporters (Phase 20)
+
+- The two Asena trial exits `e2b5f68a-5a48-7059-6b91-801ceebb4ddb` and `e72506be-837a-0fee-fbdc-0d5494bb38e4`, and the Morgaine boat `606f1ab9-ad1a-b86c-01fd-6077ea93c2c3`, keep their destinations of the table ([2498.18, 4796.406, 122.976], [4317.09, 6036.301, 67.827], and [2817.757, 4435.058, 41.55]). Their bound has a quest-state requirement that the data marks unresolved (a non-persisted achievement): `*17_MSQ_Quest_18012_Asena1TrialComplete` (`u:Quest_18012/Quest_18012_Task_14:c`), `*17_MSQ_Quest_18018_Asena2TrialComplete` (`u:Quest_18018/Quest_18018_Task_18:c`), and `*SwapActive_18035_Morgaine` (`u:Quest_18009/Quest_18009_Task_1,l:Quest_18013`). The interaction base evaluates these requirements with `Quests::conditional`, only for these three objects (an explicit allowlist, action 82). A requirement that is not met is refused as before (unsupported), and every other unresolved bound stays unsupported.
+- The MSQ3 Ebonscale exit `abf63990-3056-a97d-4e0a-e651e353dac8` lands at [6105.62, 4255.11, 80.66]. **From the data:** the paired entrance teleporter `33d9b3be` (`io_teleport_greatcleave_1725437858`) stands there and goes up to [6368.03, 4693.53, 440.48], beside the exit; the quest volume `99F_ReuniteFamily_UsePortal` of "Reunite Family" is at [6111.75, 4261.92, 84.25].
+- The Season 4 door exit `87ea00e2-d282-4499-8feb-e3c313360c7a` lands at [6323.086, 6421.009, 87.847]. **Hand-picked:** the data gives no destination, no paired `door_4_entrance`, and no quest reference. CastleDoor3 (`IO_95_s04_03_CastleDoor3`) is the nearest door on the same floor, at [6321.32, 6420.07, 87.85]; the landing is 2 m past it, away from the door exit.
+- The checks are `P20TA1` to `P20TA6` (`phase20t_tests.cpp`). `P20B2T2` now expects only the Necropolis teleporter to be refused.
+
+#### Necropolis pads (Phase 20, our documented rule)
+
+- The Necropolis complex `b93dc1c6-4c92-5a50-986a-9889275dc2d5` is one object with 30 teleporter pads: the puzzle start (slot 118), 9 groups of 3 pads (each group has one `CORRECT_` pad and the number spawner num_1 to num_9), the trial-complete pad (slot 115), and the exit portal (slot 117). The resolved data names these entities and the landing `TeleportExit` of each platform, but not the link of each pad, so the backend uses this rule, by the slot of the bound (`necropolis_pad_destination`):
+  - The start pad goes to the landing of group 1 ([4584.165, 9107.949, 402.371]).
+  - In group N, the `CORRECT_` pad goes to the landing of group N+1. The `CORRECT_` pad of group 9 (slot 49) goes to the trial-complete platform, which is the puzzle start ([4590.205, 9210.449, 365.021]), where the TRIAL COMPLETE pad is.
+  - A wrong pad goes back to the puzzle-start landing ([4590.205, 9210.449, 365.021]).
+  - The trial-complete pad goes to the landing of the exit portal ([4708.505, 9077.919, 417.021], its `TeleportExit`). The exit portal goes back to the puzzle start ([4590.205, 9210.449, 366.021], its `TeleportExit`).
+  - The achievement gates of the data stay: the start pad needs `Lore_unlock_Tales_of_Brimstone_Sands_Title_17_01`, and the trial-complete pad and the exit portal need `16_NecropolisComplete`.
+- The checks are `P20TB1` and `P20TB2`. `P20B2T2` now uses a wrong Necropolis pad and expects the puzzle-start landing.
 
 ## Commands
 

@@ -1659,7 +1659,8 @@ QuestSupport::Row QuestSupport::evaluate(std::uint32_t at, const BoardMission* m
     }
     // Stage QG2a, decision B of the orchestrator: the push of PushObjectiveOnReqMet (18 rows; not the old start 01_SoleSurvivor2 and the two
     // debug seasonal rows). A push row with ExclusiveTerritory needs the character in that territory (no history has a territory).
-    if (objective.pushOnRequirement) {
+    // Phase 20D-2: the 9 quests that start by the push rule without PushObjectiveOnReqMet (Quests::pushed).
+    if (objective.pushOnRequirement || Quests::pushed(objective)) {
         const bool pushed = Quests::pushed(objective);
         const bool territory = objective.exclusiveTerritory.value_or(0) != 0;
         add_grant("push", objective.required, pushed && !territory,

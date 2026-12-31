@@ -666,3 +666,31 @@ tools/test-soulwarden-backend.sh --write-trace BTD1   # the stored trace of the 
   at its place`). Give it a height (`DZ` 0.5) to put it on the free floor.
 - The faminegeists of Mosswater Bourg walk at 0.07 m/s (the ambient speed of their slice):
   use an alligator of that place (1.81 m/s, a route of 56 m in the water) for a video.
+
+## Generic attacks for creatures with no attack (Phase 20E)
+
+At the load of the creature data, a slice that has behavior data with a sight distance, and no melee attack, no basic shot and no area
+attack, gets a generic attack:
+
+- A slice with a ranged attack uses the ranged attack with the fewest releases as its basic shot (the declared-cast pattern of
+  kDeclaredCasts). It fights with the band of a caster unless that attack is FireBow.
+- Else an attack action of its action list with a fragment becomes one melee attack with one contact (factor 1 of the damage of the
+  kind, reach 2.5 m, Light). The damage is scaled by the level and the damage factor of the vitals row, as for each creature
+  attack. The choice is Attack, Attack_Primary or Attack_Peck, else the first usable Attack* action. Attack_Structure, Attack_Cooldown,
+  Attack_Lasers and the Intro, Outro, Loop, Start and End parts of a sequence are not used. Pecks, stabs and spears deal Thrust;
+  slams, strikes, bucks, charges and shield bashes deal Strike; the others deal Slash.
+- Declared archetype attacks cover the undead berserkers, cryptkeepers and gravediggers, reindeer, elk, stags and bison. Elk, stags and
+  bison use one of their authored attacks, and bison, which have no behavior data, get default behavior values.
+- A slice with no combat speed (run speed 0) that gets an attack gets a run speed of 4 m/s and a walk speed of 2 m/s.
+- Passive creatures get no generic attack. The exported data has no separate aggro or flee flag, so the rule uses the server behavior
+  tree of the slice: `critter/` (rabbits), `cow/`, `domestic/` (pigs) and `prey/armadillo/`. A slice whose file name contains
+  rabbit is also excluded. Turkeys, elk and bison use other prey trees and can attack.
+- Totems, nests, monoliths and slices with no usable attack action stay without an attack.
+
+A player in a settlement (a sanctuary, World::in_settlement) takes no damage from a creature: neither direct hits
+(Health::creature_hit: melee contacts, creature projectiles and area casts) nor damage over time (Health::status_damage). Unflagged
+players stay immune to PvP (Phase 17A).
+
+Main creature file (4,151 kinds): 791 kinds had no attack before and 102 after. Of the 3,901 open-world kinds, 757 -> 99; of the 250
+encounter member kinds, 34 -> 3. The separate level files have 18 of 213 kind entries without an attack before and 2 after: expeditions
+17 -> 2, story and tutorial levels 1 -> 0. The backend has 4,163 kinds for the main data, of which 3,366 fought before and 4,061 fight after. Tests P20E1 and P20E2.

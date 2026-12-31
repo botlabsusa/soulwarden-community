@@ -9,7 +9,8 @@ namespace SoulwardenGuestLauncher;
 /// <summary>Phase 19B: small always-on-top bug report form.</summary>
 public sealed class BugReportWindow : Window
 {
-    private readonly BugScreenshot _shot;
+    private readonly BugScreenshot? _shot;
+    private readonly CheckBox _includeShot = new() { Content = "Include screenshot", IsChecked = true, Margin = new Thickness(0, 0, 0, 8) };
     private readonly Func<(string host, string port)> _target;
     private readonly Func<GuestSession?> _session;
     private readonly Func<string, string, Task<GuestSession?>> _signIn;
@@ -28,7 +29,7 @@ public sealed class BugReportWindow : Window
     private bool _sending;
     private bool _sessionRejected;
 
-    public BugReportWindow(BugScreenshot shot, Func<(string host, string port)> target, Func<GuestSession?> session,
+    public BugReportWindow(BugScreenshot? shot, Func<(string host, string port)> target, Func<GuestSession?> session,
                            Func<string, string, Task<GuestSession?>> signIn, IntPtr gameHwnd, string? lastUsername)
     {
         _shot = shot;
@@ -53,7 +54,7 @@ public sealed class BugReportWindow : Window
 
         var top = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
         var thumb = new Image { Width = 200, Height = 112, Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Left };
-        try
+        if (shot != null) try
         {
             var bmp = new BitmapImage();
             using var ms = new System.IO.MemoryStream(shot.Jpeg);
@@ -72,7 +73,7 @@ public sealed class BugReportWindow : Window
         info.Children.Add(new TextBlock { Text = "Report a problem", FontSize = 17, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(Color.FromRgb(0xF1, 0xD3, 0x8E)) });
         info.Children.Add(new TextBlock
         {
-            Text = $"Screenshot attached: {shot.Width}×{shot.Height}, JPEG quality {shot.Quality}, {shot.Jpeg.Length / 1024} KB",
+            Text = shot == null ? "No screenshot was captured. This report will be text only." : $"Screenshot attached: {shot.Width}×{shot.Height}, JPEG quality {shot.Quality}, {shot.Jpeg.Length / 1024} KB",
             Foreground = new SolidColorBrush(Color.FromRgb(0xAE, 0xB8, 0xC6)), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0),
         });
         info.Children.Add(new TextBlock
@@ -82,6 +83,13 @@ public sealed class BugReportWindow : Window
         });
         top.Children.Add(info);
         root.Children.Add(top);
+        if (shot == null)
+        {
+            _includeShot.IsChecked = false;
+            _includeShot.IsEnabled = false;
+            _includeShot.Content = "Include screenshot (none was captured)";
+        }
+        root.Children.Add(_includeShot);
 
         // Sign-in (only when not signed in)
         _signInPanel.Orientation = Orientation.Vertical;
@@ -192,7 +200,8 @@ public sealed class BugReportWindow : Window
         string desc = _description.Text.Trim();
         if (desc.Length == 0) { SetStatus("Describe the problem before sending.", warn: true); return; }
         string category = BugReportCore.Categories[Math.Max(0, _category.SelectedIndex)];
-        string body = BugReportCore.BuildBody(category, desc, _shot.Jpeg);
+        byte[]? jpeg = _includeShot.IsChecked == true && _shot != null ? _shot.Jpeg : null;
+        string body = BugReportCore.BuildBody(category, desc, jpeg);
         _sending = true;
         _send.IsEnabled = false;
         _cancel.IsEnabled = false;

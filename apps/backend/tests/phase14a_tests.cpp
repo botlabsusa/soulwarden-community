@@ -1422,10 +1422,28 @@ void phase14e_support_manifest(const Options&) {
         }
         return false;
     };
-    for (const char* qid : {"0525_EXP_AncientHearts", "0699_0101_Barkimedes_v2", "0699_0102_Barkimedes2_v2",
-                            "0699_0103_BarkimedesPup_v2", "0726_0102_IsabellaDeLeon", "0726_0103_IsabellasCorruption"}) {
+    // Phase 20D-2: 0525_EXP_AncientHearts, 0699_0101, 0699_0103, 0726_0102 and 0726_0103 start by the push rule; their levelScript
+    // instance-NPC offer stays unsupported. 0699_0102_Barkimedes2_v2 is not auto-started and stays blocked.
+    for (const char* qid : {"0699_0102_Barkimedes2_v2"}) {
         check(!grant_supported(qid), std::string("P14E3: levelScript instance-NPC grant stays blocked: ") + qid);
         check(blocked_by(qid, "a person of an instance"), std::string("P14E3: instance grant reason kept: ") + qid);
+    }
+    for (const char* qid : {"0525_EXP_AncientHearts", "0699_0101_Barkimedes_v2", "0699_0103_BarkimedesPup_v2", "0726_0102_IsabellaDeLeon",
+                            "0726_0103_IsabellasCorruption"}) {
+        const json* row = row_of(manifest, qid);
+        bool offerSupported = false;
+        bool pushSupported = false;
+        if (row != nullptr && row->contains("grants")) {
+            for (const json& g : (*row)["grants"]) {
+                if (g.value("source", "") == "offer" && g.value("supported", false)) {
+                    offerSupported = true;
+                }
+                if (g.value("source", "") == "push" && g.value("supported", false)) {
+                    pushSupported = true;
+                }
+            }
+        }
+        check(!offerSupported && pushSupported, std::string("P14E3: auto-start by the push, not by the instance NPC: ") + qid);
     }
     const json* msq09 = row_of(manifest, "09A_M5_DefendSettlement");
     check(msq09 != nullptr && !msq09->value("supported", false), "P14E3: MSQ 09A_M5_DefendSettlement stays blocked");
@@ -1631,12 +1649,14 @@ void phase15_dynamic_town_board_lifecycle(const Options&) {
     check(done.ok(), "P15B: Town Board complete (CM_ReturnToGiver) succeeded: " + done.detail);
 
     // Verify SQLite v34 persistence across reload.
-    check(live.store.schema_version() == 34, "P15B: SQLite schema stays v34");
+    check(live.store.schema_version() == 35, "P15B: SQLite schema stays v34");
     check(live.world->leave(1), "P15B: character leaves cleanly");
     const world::EnterResult reloaded = live.world->enter(2, live.sink, kCharA, persona);
     check(reloaded.entity != nullptr, "P15B: character reloaded cleanly");
-    check(reloaded.entity->quests.active.empty(),
-          "P15B: completed dynamic Town Board mission stays completed after reload");
+    // Phase 20D-2: the auto-start quests with no giver start by the push rule on entry; the completed mission must not be active again.
+    const bool missionBack = std::any_of(reloaded.entity->quests.active.begin(), reloaded.entity->quests.active.end(),
+                                         [&](const auto& q) { return merchantObj != nullptr && q.objectiveCrc == merchantObj->crc; });
+    check(!missionBack, "P15B: completed dynamic Town Board mission stays completed after reload");
 }
 
 void phase15_fm_timetrial_binding(const Options&) {
@@ -1806,7 +1826,7 @@ void phase15_support_manifest(const Options&) {
         }
     }
     // Phase 18D Herihor stand-in: +1 (challengingpharaoh chain)
-    check(msqSup == 326 && msqTot == 358, "P15D: MainStoryQuest exact 326 / 358 (Phase 16 Quest_18030)");
+    check(msqSup == 328 && msqTot == 358, "P15D: MainStoryQuest exact 328 / 358 (Phase 20D-1 Quest_18028)");
     check(mountUnlockSup == 14 && mountUnlockTot == 14, "P15D: MountUnlock exact 14 / 14");
     check(pvpSup >= 125, "P15D: Phase 17A open-world PvP Faction Missions supported (>= 125)");
     check(devSup == 0, "P15D: developer supported count stays 0");
@@ -1957,7 +1977,7 @@ void phase15_faction_r5_stand_ins(const Options&) {
     check(marSup == 15, "P15R5: FactionStory_Marauders 15 / 18");
     check(synSup == 15, "P15R5: FactionStory_Syndicate 15 / 18");
     // Phase 18D Herihor stand-in: +1 (challengingpharaoh chain)
-    check(msqSup == 326 && msqTot == 358, "P15R5: MainStoryQuest exact 326 / 358 (Phase 16 Quest_18030)");
+    check(msqSup == 328 && msqTot == 358, "P15R5: MainStoryQuest exact 328 / 358 (Phase 20D-1 Quest_18028)");
     const json* kim = row_of(manifest, "09A_M6_FindKim");
     check(kim != nullptr && !kim->value("supported", false), "P15R5: MSQ 09A_M6_FindKim stays blocked");
     check(mountUnlockSup == 14 && mountUnlockTot == 14, "P15R5: MountUnlock exact 14 / 14");
@@ -2122,8 +2142,9 @@ void phase16_quest_18030_and_09a_m5_audit(const Options&) {
     const json* t6 = task_of(q18030, "Quest_18030_Task_6");
     check(t6 != nullptr && t6->value("supported", false), "P16A: Quest_18030_Task_6 chest drop task supported");
     const json* m5 = row_of(manifest, "09A_M5_DefendSettlement");
-    check(m5 != nullptr && !m5->value("supported", false),
-          "P16A: 09A_M5_DefendSettlement stays blocked by refused Enc_Defense_09A_M5_WaveEvent encounter");
+    // Phase 20E-2: the approved substitute gives the 09A_M5 drop, so 09A_M5_DefendSettlement is supported.
+    check(m5 != nullptr && m5->value("supported", false),
+          "P16A: 09A_M5_DefendSettlement is supported by the approved substitute of Phase 20E-2");
 }
 
 void phase16_runtime_chain_bridge(const Options&) {
@@ -2172,12 +2193,14 @@ void phase16_runtime_chain_bridge(const Options&) {
           "P16B: Brimstone Faction Mission FM_1604_objective gate unlocks immediately after 16_BSMSQ_09");
 
     // 3. Multi-hop transitive bridge: 09A_M4 -> blocked 09A_M5 -> blocked 09A_M6 -> 09A_M7_ExtractKim.
+    // Phase 20E-2: 09A_M5 is supported by its approved substitute, so the chain is no longer bridged: after 09A_M4 the player
+    // plays 09A_M5, and 09A_M6 and 09A_M7 stay locked until 09A_M5 and 09A_M6 are done.
     check(!world.quests().conditional(hero, "09A_M6"), "P16B: 09A_M6 false before 09A_M4");
     grant_ach("09A_M4");
-    check(world.quests().conditional(hero, "09A_M5"), "P16B: 09A_M5 bridged true after 09A_M4");
-    check(world.quests().conditional(hero, "09A_M6"), "P16B: 09A_M6 transitively bridged true after 09A_M4");
-    check(world.quests().available(hero, *extractKim) == world::QuestError::none,
-          "P16B: 09A_M7_ExtractKim unlocks immediately after 09A_M4");
+    check(!world.quests().conditional(hero, "09A_M5"), "P16B: 09A_M5 is not bridged after 09A_M4 (supported since Phase 20E-2)");
+    check(!world.quests().conditional(hero, "09A_M6"), "P16B: 09A_M6 is not bridged after 09A_M4 (09A_M5 supported since Phase 20E-2)");
+    check(world.quests().available(hero, *extractKim) != world::QuestError::none,
+          "P16B: 09A_M7_ExtractKim stays locked after 09A_M4 (09A_M5 supported since Phase 20E-2)");
 
     // 4. Root-blocked bridge: 12_getoffbeach (!S_introtosettlement && !Watched_IGC_Aelstrom_WW) -> S_getoffbeach_mb -> 12_skinningknife.
     check(world.quests().conditional(hero, "S_getoffbeach_mb"),
@@ -2267,7 +2290,7 @@ void phase16_full_catalog_zero_stranded(const Options&) {
     }
     check(unbridgedStranded == 0, "P16C: 0 supported quests stranded behind unbridged blocked-only prerequisites");
     // Phase 18D Herihor stand-in: +1 (challengingpharaoh chain)
-    check(msqSup == 326 && msqTot == 358, "P16C: MainStoryQuest exact 326 / 358");
+    check(msqSup == 328 && msqTot == 358, "P16C: MainStoryQuest exact 328 / 358");
     check(mountUnlockSup == 14 && mountUnlockTot == 14, "P16C: MountUnlock exact 14 / 14");
     check(pvpSup >= 125, "P16C: Phase 17A open-world PvP Faction Missions supported (>= 125)");
     check(devSup == 0, "P16C: developer supported count stays 0");
@@ -2537,7 +2560,7 @@ void phase17a_full_catalog_invariants(const Options&) {
     check(pvpSup >= 125, "P17A4: open-world PvP Faction Missions supported >= 125 (got " + std::to_string(pvpSup) + ")");
     check(controlPointSup >= 3, "P17A4: Fort Control Point (taskcontrolpoint) PvP missions unlocked in Phase 17B");
     // Phase 18D Herihor stand-in: +1 (challengingpharaoh chain)
-    check(msqSup == 326 && msqTot == 358, "P17A4: MainStoryQuest untouched (326 / 358)");
+    check(msqSup == 328 && msqTot == 358, "P17A4: MainStoryQuest untouched (328 / 358)");
     check(mountSup == 14 && mountTot == 14, "P17A4: MountUnlock untouched (14 / 14)");
     check(devSup == 0, "P17A4: developer supported count stays 0");
     const json* ftue = row_of(manifest, "01_SoleSurvivor2");
@@ -2856,7 +2879,7 @@ void phase17b_full_catalog_invariants(const Options&) {
         return n;
     }();
     // Phase 18D Herihor stand-in: +1 (challengingpharaoh chain)
-    check(msqSup == 326, "P17B4: MainStoryQuest untouched (326)");
+    check(msqSup == 328, "P17B4: MainStoryQuest untouched (328 / 358, Phase 20D-1)");
     const json* ftue = row_of(manifest, "01_SoleSurvivor2");
     const json* cap = task_of(ftue, "01_SoleSurvivor2_KillCaptain");
     check(cap != nullptr && !cap->value("supported", false), "P17B4: Damned_Commander_FTUE stays blocked");
@@ -3182,7 +3205,7 @@ void phase17c_full_catalog_invariants(const Options&) {
     }
     check(devSup == 0, "P17C5: developer supported count stays 0");
     // Phase 18D Herihor stand-in: +1 (challengingpharaoh chain)
-    check(msqSup == 326, "P17C5: MainStoryQuest untouched (326)");
+    check(msqSup == 328, "P17C5: MainStoryQuest untouched (328 / 358, Phase 20D-1)");
     check(mountSup == 14, "P17C5: MountUnlock untouched (14)");
     const json* ftue = row_of(manifest, "01_SoleSurvivor2");
     const json* cap = task_of(ftue, "01_SoleSurvivor2_KillCaptain");

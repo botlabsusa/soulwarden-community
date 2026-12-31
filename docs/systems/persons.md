@@ -264,7 +264,10 @@ tools/world persons NAME [METERS]                  # the person conversation of 
   topics of the close can count.
 - Two persons can stand at one place with one slice and one yaw bucket: their ids are equal, and only the first slot is in the file.
 - A backend that is older than the route answers 404 to `tools/world persons`: build the backend of the run again.
-- The Inn option of an innkeeper closes the conversation with no inn screen: the backend has no handler of OpenInnScreen (action 70) yet.
+- Phase 20B-1: the backend accepts OpenInnScreen (action 70) of an innkeeper, as it accepts the mission board option, so that the client can
+  open its inn screen (test P20B1B; needs an in-client check). The handler stores no inn recall point and grants no rest bonus: the
+  client requests for setting an inn recall point and for recalling to that inn are not implemented. Rested experience stays the existing
+  separate rule.
 - A person child near a border of the id rule has more than one object (`KEY`, `KEY~1`, ...): the list of `tools/world persons` shows each.
 - Stage 1.8b: the client shows an offer and a hand-in from its own state of the person. When the server refuses (a stale bit, a reward
   that it cannot pay), the client gets no answer: it removes the option and waits in the conversation. Compare `tools/world persons` and

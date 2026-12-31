@@ -31,12 +31,11 @@ constexpr std::uint8_t kEmptyMap[] = {0x00, 0x01, 0x01, 0x00};
 } // namespace
 
 hub::Bytes encode_social_state(const world::Entity& entity, View view, const world::WorldClock&) {
-    (void)entity;
     if (view != View::owner) {
         return {};
     }
     StateWriter state(kSocialGroups);
-    state.field(0, 0).u32(0);
+    state.field(0, 0).u32(entity.equippedTitleCrc);
     state.field(0, 1).u8(0);
     state.field(0, 2).u32(0);
     for (const unsigned field : {0U, 4U, 5U, 6U}) {

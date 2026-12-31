@@ -11,6 +11,7 @@
 
 #include "gamedata/slice_ids.h"
 #include "server/carrier/carrier.h"
+#include "server/rep/chat_messages.h"
 #include "server/rep/client_input.h"
 #include "server/rep/health_messages.h"
 #include "server/rep/item_requests.h"
@@ -195,6 +196,10 @@ public:
     void interaction_cancelled() override;
     /** Stage 1.8b: the whisper 5070 of a game event of a quest task (world/quests.h). */
     void whisper(std::uint32_t whisperCrc) override;
+    /** Phase 20F-1: a public chat line, sent as message 293 to the Chat component of this session's character. */
+    void public_chat(const std::string& senderId, const std::string& senderName, std::uint32_t channel, const std::string& text) override;
+    void title_unlocked(std::uint32_t titleCrc) override;
+    void meta_achievements_unlocked(const std::vector<std::uint32_t>& crcs) override;
     /** Stage QG9a: the result 3094 of an entry request at the entrance of a game mode (world/instances.h). */
     void dungeon_result(std::uint64_t target, std::uint64_t entity, std::uint32_t result) override;
 
@@ -287,6 +292,11 @@ private:
     };
 
     void send_message(std::uint32_t type, std::span<const std::uint8_t> body);
+    /** Phase 20B-3: stores the client settings payload (2515, 4272) of the character of the session. */
+    void handle_chat(std::span<const std::uint8_t> route, std::span<const std::uint8_t> body);
+    void handle_client_settings(std::span<const std::uint8_t> route, std::uint32_t type, std::span<const std::uint8_t> body);
+    /** Phase 20B-3: sends the stored PlayerSettings payload (2515) after the first local player record. */
+    void replay_client_settings(const world::Entity& own);
     void handle_registration(std::uint32_t type, std::span<const std::uint8_t> body);
     [[nodiscard]] Registration read_registration(std::span<const std::uint8_t> body);
     void check_identity(const Registration& request);
@@ -427,7 +437,16 @@ private:
     void handle_mount_request(std::span<const std::uint8_t> body, std::uint32_t type);
     /** Stage 2.5c: the topic request 3158 and the finished topics 5397 of the Conversation component (docs/systems/persons.md). */
     void handle_conversation_topics(std::span<const std::uint8_t> body, std::uint32_t type);
+    void handle_storage_request(std::uint32_t type, std::span<const std::uint8_t> body);
     void handle_storage_search(std::uint32_t type, std::span<const std::uint8_t> body);
+    void handle_trading_post_request(std::uint32_t type, std::span<const std::uint8_t> body);
+    void handle_pvp_flag_request(std::uint32_t type, std::span<const std::uint8_t> body);
+    void handle_pvp_queue_request(std::uint32_t type, std::span<const std::uint8_t> body);
+    void handle_title_request(std::uint32_t type, std::span<const std::uint8_t> body);
+    void handle_achievement_request(std::uint32_t type, std::span<const std::uint8_t> body);
+    void handle_group_request(std::uint32_t type, std::span<const std::uint8_t> body);
+    void handle_trade_request(std::uint32_t type, std::span<const std::uint8_t> body);
+    void handle_company_request(std::uint32_t type, std::span<const std::uint8_t> body);
     /**
      * @return True when a facet call names a component of the character of the session: its entity, and with the ids of the player slice
      *         the facet target of the named component.
@@ -621,6 +640,13 @@ private:
     std::uint64_t m_storageSearchTarget{0};
 
     Observer m_observer;
+    ChatRateLimit m_chatRate;
+    std::uint64_t m_socialTitleTarget{0};
+    std::uint64_t m_metaAchievementTarget{0};
+    std::uint64_t m_groupsTarget{0};
+    std::uint64_t m_tradeTarget{0};
+    std::uint64_t m_guildTarget{0};
+    std::uint8_t m_groupRole{0};
     /** Interest numbers whose stop did not go out. */
     std::vector<std::uint32_t> m_pendingStops;
     /** Counts of the creatures of this session, for the log line at its end. */

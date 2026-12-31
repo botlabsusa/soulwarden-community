@@ -280,3 +280,11 @@ tools/world remove NAME              # take that entity out of the world
 - A game process that is stopped (`kill -STOP`) sends no datagram: its session ends after
   30 s (`cause: idle`). `kill -STOP` only the process with the name `NewWorld.exe`: a `kill`
   of the game process stops the backend too (the launcher does this).
+
+## The client settings of a character (Phase 20B-3)
+
+- The client sends the component calls 2515 (`PlayerSettingsComponent`, 20 bytes: the facet target, the entity, and 4 bytes) and 4272 (`TraversalComponent`, 17 bytes: the facet target, the entity, and 1 byte). Before this stage both were logged as "has no handler".
+- The session stores the latest payload of each type for the character of the session (`Store::set_client_settings`), in the table `character_client_settings` (schema v35: character_id, message_type, payload, updated_at_ms). A payload of another size, or on a route that is not the actor of the character, is not stored.
+- After the first local player record of a login, the stored 2515 payload goes to the client as message 2515, with the facet target of the PlayerSettings component and the entity group id of this session (`RepSession::replay_client_settings`).
+- The stored 4272 payload is not replayed: it can be an auto-traversal toggle, and sending it back could start a movement of the character that the player did not ask for. It stays stored for a later stage.
+- Whether the client applies the replayed 2515 needs an in-client check.

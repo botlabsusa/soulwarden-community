@@ -1,7 +1,9 @@
 #include "world/crafting.h"
 
 #include <algorithm>
+#include <initializer_list>
 #include <cctype>
+#include <cstring>
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -222,6 +224,105 @@ bool kiln_causes_supported(const gamedata::Recipe& recipe) {
     return true;
 }
 
+
+std::string lower_text(std::string_view text) {
+    std::string out(text);
+    for (char& c : out) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return out;
+}
+
+constexpr const char* kCauseUnlock = "recipe unlock or achievement rule (a later stage)";
+constexpr const char* kCauseHouseIngredient = "an ingredient is not an item of the item tables";
+constexpr const char* kCauseGearScoreRange = "output has a gear score range, no override, and no BaseGearScore (no rule)";
+
+bool only_causes(const gamedata::Recipe& recipe, std::initializer_list<const char*> allowed) {
+    if (recipe.unsupported.empty()) {
+        return false;
+    }
+    for (const std::string& cause : recipe.unsupported) {
+        bool found = false;
+        for (const char* one : allowed) {
+            found = found || cause == one;
+        }
+        if (!found) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/** Phase 20R: rows that stay out of recipe learning (the scope left them out). */
+bool learning_excluded(const gamedata::Recipe& recipe) {
+    return recipe.category == "Salvage" || recipe.table == "CraftingRecipesSeasonalServers" || recipe.category == "BetaRewards"
+           || recipe.id.find("Voidbent") != std::string::npos;
+}
+
+bool takes_pattern(const gamedata::Recipe& recipe) {
+    for (const gamedata::RecipeIngredient& ingredient : recipe.ingredients) {
+        if (ingredient.type == gamedata::IngredientType::item && lower_text(ingredient.id).find("pattern") != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool learned_recipe_supported(const gamedata::Recipe& recipe) {
+    if (!only_causes(recipe, {kCauseUnlock}) || learning_excluded(recipe) || !recipe.hiddenByAchievement.empty()
+        || !recipe.unlockedAchievement.empty()) {
+        return false;
+    }
+    if (!recipe.requiredAchievement.empty()) {
+        // Phase 20R: the 8 recipes whose achievement nothing in the data grants stay locked.
+        const std::string required = lower_text(recipe.requiredAchievement);
+        return required != "16_side_19" && required != "lore_unlock_memorials_title_01_01";
+    }
+    return !recipe.known && takes_pattern(recipe);
+}
+
+bool unteachable_recipe_known(const gamedata::Recipe& recipe) {
+    // Phase 20R: the client check IsRecipeKnown (0x2E5E720) does not read bKnownByDefault. A recipe that is only not known by default,
+    // with no learning item and no achievement rule, is known. The two deprecated outputs besides Voidbent stay out.
+    if (!only_causes(recipe, {kCauseUnlock}) || recipe.known || learning_excluded(recipe) || !recipe.requiredAchievement.empty()
+        || !recipe.hiddenByAchievement.empty() || !recipe.unlockedAchievement.empty() || takes_pattern(recipe)) {
+        return false;
+    }
+    return recipe.id != "2hGreatSword_ToughTimesT5" && recipe.id != "2hSpear_DjaOfBesT5_600";
+}
+
+bool trophy_upgrade_supported(const gamedata::Recipe& recipe) {
+    return recipe.category == "Furniture" && recipe.id.rfind("House_HousingItem_Buff_", 0) == 0
+           && only_causes(recipe, {kCauseUnlock, kCauseHouseIngredient})
+           && std::find(recipe.unsupported.begin(), recipe.unsupported.end(), kCauseHouseIngredient) != recipe.unsupported.end();
+}
+
+bool rune_upgrade_supported(const gamedata::Recipe& recipe, const gamedata::ItemCatalog* catalog) {
+    if (recipe.unsupported.size() != 1 || recipe.unsupported.front() != kCauseGearScoreRange || catalog == nullptr) {
+        return false;
+    }
+    const gamedata::ItemDefinition* output = catalog->find(recipe.item);
+    return output != nullptr && output->minGearScore != 0 && output->minGearScore == output->maxGearScore;
+}
+
+const char* learn_verdict_text(LearnVerdict verdict) {
+    switch (verdict) {
+    case LearnVerdict::learned:
+        return "learned";
+    case LearnVerdict::notLearningItem:
+        return "not a schematic or recipe item";
+    case LearnVerdict::noEntity:
+        return "no character";
+    case LearnVerdict::emptySlot:
+        return "the slot has no item";
+    case LearnVerdict::alreadyKnown:
+        return "already learned: the item stays";
+    case LearnVerdict::storage:
+        return "the database did not take the change";
+    }
+    return "unknown";
+}
+
 bool quest_recipe_supported(const gamedata::Recipe& recipe) {
     if (recipe.category != "CraftingQuestRecipe" || !recipe.temporary || recipe.known || recipe.unsupported.empty()
         || !recipe.requiredAchievement.empty() || !recipe.hiddenByAchievement.empty() || !recipe.unlockedAchievement.empty()) {
@@ -257,9 +358,23 @@ CraftVerdict Crafting::check(Entity& character, const gamedata::Recipe*& recipe,
         return CraftVerdict::unknownRecipe;
     }
     if (!recipe->unsupported.empty() && !kiln_causes_supported(*recipe)
-        && !(quest_recipe_supported(*recipe) && m_world.quests().recipe_quest_active(character, recipe->id, recipe->item))) {
-        detail = recipe->unsupported.front();
-        return CraftVerdict::unsupported;
+        && !(quest_recipe_supported(*recipe) && m_world.quests().recipe_quest_active(character, recipe->id, recipe->item))
+        && !trophy_upgrade_supported(*recipe) && !rune_upgrade_supported(*recipe, catalog)
+        && !unteachable_recipe_known(*recipe)) {
+        // Phase 20R: a recipe learned from a schematic or recipe item needs the Recipe achievement of the character; a pattern recipe
+        // takes its pattern item as an ingredient.
+        bool learned = learned_recipe_supported(*recipe);
+        if (learned && !recipe->requiredAchievement.empty()) {
+            const std::optional<std::uint32_t> bit = m_world.ownership().achievement_bit(recipe->requiredAchievement);
+            learned = bit && std::binary_search(character.achievements.begin(), character.achievements.end(), *bit);
+        }
+        if (!learned) {
+            detail = recipe->unsupported.front();
+            if (learned_recipe_supported(*recipe)) {
+                detail = "recipe not learned: the achievement " + recipe->requiredAchievement + " is missing";
+            }
+            return CraftVerdict::unsupported;
+        }
     }
     if (row != nullptr && !gamedata::CraftingData::permits(*row, *recipe)) {
         detail = row->name;
@@ -371,7 +486,10 @@ CraftVerdict Crafting::check(Entity& character, const gamedata::Recipe*& recipe,
     // 3.7c (the tool gives such a recipe a cause; the loader compares the file with the catalog). A file and a catalog that do not agree
     // give no plain item of the lowest gear score: the recipe has a rule that the backend does not have.
     // Stage 3.7c: a recipe with a BaseGearScore has the craft gear score rule (gear_score_of).
-    if (result->maxGearScore != 0 && result->gearScoreOverride == 0 && (m_data->format() < 3 || recipe->baseGearScore == 0)) {
+    // Phase 20R: an output whose gear score range is one value (a rune upgrade: 700 to 700) gets that value (the default of the item).
+    const bool fixedGearScore = result->minGearScore != 0 && result->minGearScore == result->maxGearScore;
+    if (result->maxGearScore != 0 && result->gearScoreOverride == 0 && (m_data->format() < 3 || recipe->baseGearScore == 0)
+        && !fixedGearScore) {
         detail = "the output " + result->id + " has a gear score range and no override, and the recipe has no craft gear score rule";
         return CraftVerdict::unsupported;
     }
@@ -1376,4 +1494,80 @@ CraftingView Crafting::view(const std::string& characterId) const {
     return view;
 }
 
+
+std::string Crafting::recipe_taught_by(std::string_view itemId) const {
+    // Phase 20R: the item -> Recipe achievement names of the design (section 4): a furniture or recipe item is its achievement
+    // (Schematic_House_..., Recipe_...), a weapon schematic drops "Schematic_" (Schematic_X -> X), and a Hercyne schematic adds
+    // "Learn_" (SchematicHercyne_X -> Learn_SchematicHercyne_X). The achievement counts only when a recipe that learning supports
+    // requires it.
+    if (m_data == nullptr || itemId.empty()) {
+        return {};
+    }
+    const std::string item = lower_text(itemId);
+    std::vector<std::string> candidates{item};
+    if (item.rfind("schematic_", 0) == 0) {
+        candidates.push_back(item.substr(std::strlen("schematic_")));
+    }
+    candidates.push_back("learn_" + item);
+    for (const gamedata::Recipe& recipe : m_data->recipes()) {
+        if (recipe.requiredAchievement.empty() || !learned_recipe_supported(recipe)) {
+            continue;
+        }
+        const std::string required = lower_text(recipe.requiredAchievement);
+        if (std::find(candidates.begin(), candidates.end(), required) != candidates.end()) {
+            return recipe.requiredAchievement;
+        }
+    }
+    return {};
+}
+
+LearnVerdict Crafting::learn_from_bag(const std::string& characterId, std::uint32_t slot) {
+    Entity* character = m_world.find_character(characterId);
+    if (character == nullptr) {
+        return LearnVerdict::noEntity;
+    }
+    if (slot >= character->bag.slots.size() || !character->bag.slots[slot].item) {
+        return LearnVerdict::emptySlot;
+    }
+    const std::string itemId = character->bag.slots[slot].item->itemId;
+    const std::string achievement = recipe_taught_by(itemId);
+    if (achievement.empty()) {
+        return LearnVerdict::notLearningItem;
+    }
+    const std::optional<std::uint32_t> bit = m_world.ownership().achievement_bit(achievement);
+    if (!bit) {
+        return LearnVerdict::notLearningItem;
+    }
+    if (std::binary_search(character->achievements.begin(), character->achievements.end(), *bit)) {
+        return LearnVerdict::alreadyKnown;
+    }
+    // The achievement row first: a database that does not take it keeps the item. Then one unit of the item goes away.
+    if (!m_world.ownership().write_achievements(characterId, {achievement})) {
+        return LearnVerdict::storage;
+    }
+    character = m_world.find_character(characterId);
+    if (character != nullptr) {
+        m_world.ownership().achievements_written(*character, {achievement});
+        m_world.quests().achievements_changed(*character);
+    }
+    const std::string lowerItem = lower_text(itemId);
+    const ItemResult taken = m_world.inventory().take_one(characterId, false, slot, [&](const ItemInstance& item) {
+        return lower_text(item.itemId) == lowerItem ? ItemError::none : ItemError::wrongInstance;
+    });
+    log::write("world: character %s learned the recipe achievement %s from %s (bag slot %u)%s", characterId.c_str(), achievement.c_str(),
+               itemId.c_str(), slot, taken.ok() ? "" : ": the item was not taken");
+    return LearnVerdict::learned;
+}
+
+std::size_t craftable_recipe_count(const gamedata::CraftingData& data) {
+    std::size_t count = 0;
+    for (const gamedata::Recipe& recipe : data.recipes()) {
+        const bool rune = recipe.unsupported.size() == 1 && recipe.unsupported.front() == kCauseGearScoreRange;
+        if (recipe.unsupported.empty() || kiln_causes_supported(recipe) || quest_recipe_supported(recipe) || learned_recipe_supported(recipe)
+            || trophy_upgrade_supported(recipe) || rune || unteachable_recipe_known(recipe)) {
+            ++count;
+        }
+    }
+    return count;
+}
 } // namespace soulwarden::backend::world

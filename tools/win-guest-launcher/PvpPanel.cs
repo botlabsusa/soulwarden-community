@@ -49,6 +49,7 @@ public partial class MainWindow
         bool signedIn = _session != null;
         PvpJoinButton.IsEnabled = signedIn && !_pvpBusy;
         PvpLeaveButton.IsEnabled = signedIn && !_pvpBusy;
+        if (PvpFlagCheck != null) PvpFlagCheck.IsEnabled = signedIn && !_pvpBusy;
         if (!signedIn)
             PvpStatusText.Text = "Sign in with your guest account to use PvP matches.";
         else if (PvpStatusText.Text.StartsWith("Sign in", StringComparison.Ordinal))
@@ -110,13 +111,84 @@ public partial class MainWindow
             var res = await GuestApiClient.GetPvpStatusAsync(host, port, token);
             if (_session == null || _session.SessionToken != token || _pvpBusy) return;
             if (res.Ok)
+            {
                 PvpStatusText.Text = GuestApiClient.FormatPvpStatus(res.Body);
+                ApplyPvpFlag(res.Body);
+            }
             else if (res.StatusCode != 429) // a rate-limit reply keeps the last status on screen
                 PvpStatusText.Text = res.FriendlyMessage();
         }
         finally
         {
             _pvpPollInFlight = false;
+        }
+    }
+
+    private bool _pvpFlagSync;
+
+    private void ApplyPvpFlag(string body)
+    {
+        if (PvpFlagCheck == null) return;
+        bool? on = GuestApiClient.ReadPvpFlag(body);
+        if (on == null) return;
+        _pvpFlagSync = true;
+        PvpFlagCheck.IsChecked = on;
+        _pvpFlagSync = false;
+    }
+
+    private async void PvpFlagCheck_Click(object sender, RoutedEventArgs e)
+    {
+        if (_pvpFlagSync || PvpFlagCheck == null) return;
+        bool want = PvpFlagCheck.IsChecked == true;
+        if (_session == null)
+        {
+            PvpStatusText.Text = "Sign in with your guest account to use PvP matches.";
+            ApplyPvpFlag("{\"flag\":{\"pvpFlag\":" + (want ? "false" : "true") + "}}");
+            return;
+        }
+        if (_pvpBusy)
+        {
+            _pvpFlagSync = true;
+            PvpFlagCheck.IsChecked = !want;
+            _pvpFlagSync = false;
+            return;
+        }
+        _pvpBusy = true;
+        PvpJoinButton.IsEnabled = false;
+        PvpLeaveButton.IsEnabled = false;
+        PvpFlagCheck.IsEnabled = false;
+        PvpStatusText.Text = want ? "Turning the PvP flag on…" : "Turning the PvP flag off…";
+        try
+        {
+            var (host, port) = PvpTarget();
+            var res = await GuestApiClient.SetPvpFlagAsync(host, port, _session.SessionToken, want);
+            if (!res.Ok)
+            {
+                PvpStatusText.Text = res.FriendlyMessage();
+                _pvpFlagSync = true;
+                PvpFlagCheck.IsChecked = !want;
+                _pvpFlagSync = false;
+                AppendLog("PvP flag: " + PvpStatusText.Text, LogLevel.Warn);
+                return;
+            }
+            ApplyPvpFlag(res.Body);
+            PvpStatusText.Text = GuestApiClient.FormatPvpStatus(res.Body);
+            AppendLog("PvP flag: " + (GuestApiClient.FormatPvpFlag(res.Body)), LogLevel.Ok);
+        }
+        catch (Exception ex)
+        {
+            PvpStatusText.Text = "PvP request failed: " + ex.Message;
+            _pvpFlagSync = true;
+            PvpFlagCheck.IsChecked = !want;
+            _pvpFlagSync = false;
+        }
+        finally
+        {
+            _pvpBusy = false;
+            bool signedIn = _session != null;
+            PvpJoinButton.IsEnabled = signedIn;
+            PvpLeaveButton.IsEnabled = signedIn;
+            PvpFlagCheck.IsEnabled = signedIn;
         }
     }
 
@@ -172,6 +244,7 @@ public partial class MainWindow
                 prefix = leftQueue || leftMatch ? "Left the PvP queue or match." : "You were not queued or in a match.";
             }
             PvpStatusText.Text = GuestApiClient.FormatPvpStatus(res.Body, prefix);
+            ApplyPvpFlag(res.Body);
             AppendLog("PvP: " + prefix, LogLevel.Ok);
         }
         catch (Exception ex)
@@ -184,6 +257,7 @@ public partial class MainWindow
             bool signedIn = _session != null;
             PvpJoinButton.IsEnabled = signedIn;
             PvpLeaveButton.IsEnabled = signedIn;
+            if (PvpFlagCheck != null) PvpFlagCheck.IsEnabled = signedIn;
         }
     }
 
@@ -207,3 +281,4 @@ public partial class MainWindow
         catch { return false; }
     }
 }
+

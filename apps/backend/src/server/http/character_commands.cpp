@@ -14,6 +14,7 @@
 
 #include "server/http/router.h"
 #include "state/store.h"
+#include "world/titles.h"
 #include "world/world.h"
 #include "world/interactions.h"
 #include "world/behavior.h"
@@ -320,22 +321,8 @@ WorldCommand remove_item(const std::string& character, const Arguments& argument
     };
 }
 
-/** Phase 10A: the 14 Title achievements of the quest data (category Title). */
-constexpr std::array<const char*, 14> kTitleAchievements{
-    "TerritoryPermanentOwner02", "TerritoryPermanentOwner04", "TerritoryPermanentOwner05", "TerritoryPermanentOwner06",
-    "TerritoryPermanentOwner08", "TerritoryPermanentOwner09", "TerritoryPermanentOwner10", "TerritoryPermanentOwner11",
-    "TerritoryPermanentOwner12", "TerritoryPermanentOwner13", "TerritoryPermanentOwner14", "TerritoryPermanentOwner15",
-    "TerritoryPermanentOwner16", "TerritoryPermanentOwner17"};
-
 std::vector<std::string> unlocked_titles(world::World& target, const std::string& character) {
-    const std::vector<std::string> have = target.store().list_achievements(character);
-    std::vector<std::string> titles;
-    for (const char* title : kTitleAchievements) {
-        if (std::find(have.begin(), have.end(), title) != have.end()) {
-            titles.emplace_back(title);
-        }
-    }
-    return titles;
+    return world::unlocked_title_ids(target.store().list_achievements(character));
 }
 
 service::HttpResponse titles_reply(world::World& target, const std::string& character) {
@@ -417,8 +404,7 @@ WorldCommand equip_title(const std::string& character, const Arguments& argument
                 return message(400, "the character has not unlocked the title " + title);
             }
         }
-        const auto atMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-        if (!target.store().set_equipped_title(character, title, static_cast<std::int64_t>(atMs))) {
+        if (!target.set_equipped_title(character, title)) {
             return message(500, "the equipped title was not saved");
         }
         return titles_reply(target, character);

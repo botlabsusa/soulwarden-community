@@ -1,4 +1,5 @@
 #include "world/rewards.h"
+#include "world/learning_loot.h"
 
 #include <algorithm>
 #include <cmath>
@@ -574,6 +575,14 @@ std::vector<KillReward> Rewards::killed(Entity& creature) {
                         reward.items.push_back(std::move(artDrop));
                     }
                 }
+            }
+        }
+        // Phase 20R: a creature of the master loot table can add one sourceless learning item of the level band of the creature, at a low
+        // chance, when the loot gate of the kill passed (world/learning_loot.h). The drops of the table and the quest drops stay as they are.
+        if (vitals != nullptr && reward.lootGate && vitals->table) {
+            LearningLootSource source{};
+            if (learning_loot_source_of(m_tables->table(*vitals->table).id, true, source)) {
+                add_learning_loot(reward.items, source, body.level, vitals->tags, m_world.random_unit(), m_world.random_unit());
             }
         }
         // The quest drops of the character (stage 1.8c, world/quests.h): an item of a possession task whose ItemDropVC names a vitals

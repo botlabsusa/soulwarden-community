@@ -178,6 +178,8 @@ struct InstanceMember {
     /** The place in the main world where the character goes at the exit: its position at the entry. */
     state::WorldPosition returnPlace;
     WorldClock::time_point entered{};
+    /** Phase 20B-2: when the member joined a PvP match (its presence for the reward tier). Epoch: the match start. */
+    WorldClock::time_point joinedAt{};
     /** Phase 17C: pre-match open-world PvP flag state restored cleanly on leave/completion. */
     bool savedPvpFlag{false};
     bool savedFfaFlag{false};
@@ -557,6 +559,9 @@ public:
     void on_pvp_match_kill(Entity& killer, Entity& victim);
     [[nodiscard]] PvpModeStatus pvp_mode_status(const std::string& characterId = {}) const;
     [[nodiscard]] const PvpQueueEntry* queued_pvp(const std::string& characterId) const;
+    /** Phase 20P: create a pending match offer for queued entrants (replicated via 3312 group 1) and accept/decline via 5741. */
+    [[nodiscard]] std::string offer_pvp_match(std::string_view mode, const std::vector<std::string>& entrants, PvpMatchOptions options = {});
+    [[nodiscard]] PvpQueueResult accept_pvp_match(const std::string& characterId, const std::string& matchId, bool accept);
 
 private:
     void end_instance(std::uint64_t id, const char* cause);
@@ -627,7 +632,17 @@ private:
     void on_pvp_member_departed(Instance& instance, const std::string& characterId, std::uint8_t departedTeam);
     void restore_pvp_member_state(Entity& character, const InstanceMember& member);
 
+    struct PendingPvpOffer {
+        std::string matchId;
+        PvpModeKind kind{PvpModeKind::none};
+        std::string mode;
+        PvpMatchOptions options;
+        std::vector<std::string> entrants;
+        std::vector<std::string> accepted;
+    };
     std::vector<PvpQueueEntry> m_pvpQueue;
+    std::map<std::string, PendingPvpOffer> m_pvpOffers;
+    std::uint64_t m_nextOfferId{1};
 };
 
 } // namespace soulwarden::backend::world

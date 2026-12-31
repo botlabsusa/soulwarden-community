@@ -33,8 +33,6 @@ constexpr std::uint64_t kFlagValue35C = 1ULL << 18;
 constexpr std::size_t kProjectileHitSize = 104;
 constexpr std::size_t kShotSize = 192;
 constexpr std::size_t kContactSize = 96;
-/** Bytes of the target data after its kind: one byte, a world position, and three 16-bit values. */
-constexpr std::size_t kTargetDataSize = 17;
 /** Height range of a world position on the wire (client reader at image RVA 0x2A19B20). */
 constexpr float kWorldHeightMin = -100.0F;
 constexpr float kWorldHeightMax = 1000.0F;
@@ -287,7 +285,18 @@ void read_tail(hub::Reader& reader, std::uint32_t mask, EntryBase& base, ClientI
     const auto has = [mask](unsigned bit) { return (mask & (1U << bit)) != 0; };
     input.targetKind = reader.u8();
     if (input.targetKind != kInputTargetNone) {
-        reader.raw(kTargetDataSize);
+        // Phase 20B-1: keep the world position of the target data (one byte, x and y as f32, the height as 16 bits, three u16).
+        reader.u8();
+        const float targetX = reader.f32();
+        const float targetY = reader.f32();
+        const std::uint16_t targetHeight = reader.u16();
+        reader.raw(6);
+        if (reader.ok()) {
+            step.hasTarget = true;
+            step.targetX = targetX;
+            step.targetY = targetY;
+            step.targetZ = kWorldHeightMin + static_cast<float>(targetHeight) / 65535.0F * (kWorldHeightMax - kWorldHeightMin);
+        }
     }
     if ((mask & kEntryInteraction) != 0 && !read_interaction(reader, base.interaction)) {
         input.tail = reader.ok() ? InputTail::badValue : InputTail::shortBody;

@@ -473,11 +473,15 @@ def build_pvp_request(base: str, action: str, token: str = "", mode: str = "",
         data = _json.dumps({"username": username.strip(), "password": password},
                            separators=(",", ":")).encode("utf-8")
         headers["Content-Type"] = "application/json"
-    elif action in ("join", "leave", "status"):
+    elif action in ("join", "leave", "status", "flag_on", "flag_off"):
         if not token:
             return None
         headers["X-Soulwarden-Session"] = token
-        if action == "join":
+        if action in ("flag_on", "flag_off"):
+            method, path = "POST", "/v1/pvp/flag"
+            data = _json.dumps({"enabled": action == "flag_on"}, separators=(",", ":")).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        elif action == "join":
             if mode not in dict(PVP_MODES):
                 return None
             method, path = "POST", "/v1/pvp/join"
@@ -493,7 +497,7 @@ def build_pvp_request(base: str, action: str, token: str = "", mode: str = "",
     return _urlrequest.Request(base + path, data=data, headers=headers, method=method)
 
 
-def parse_pvp_response(code: int, body: str, detail: str = "") -> dict:
+def parse_pvp_response(code: int, body: str, detail: str = "", retry_after: str = "") -> dict:
     """Return {"ok", "code", "data", "message"}; message is friendly text for failures."""
     try:
         data = _json.loads(body) if body else {}
@@ -515,9 +519,12 @@ def parse_pvp_response(code: int, body: str, detail: str = "") -> dict:
     elif code == 403:
         message = "The server refused this request."
     elif code == 409:
-        message = "Log into the game world first."
+        message = server_msg or "Log into the game world first."
     elif code == 429:
-        message = "Too many PvP requests. Wait 10 seconds and try again."
+        wait = retry_after.strip() if isinstance(retry_after, str) else ""
+        if not wait.isdigit() or int(wait) <= 0:
+            wait = "10"
+        message = f"Too many PvP requests. Wait {wait} seconds and try again."
     else:
         message = server_msg or f"PvP request failed (HTTP {code})."
     return {"ok": False, "code": code, "data": {}, "message": message}
@@ -532,7 +539,8 @@ def send_pvp_request(req, timeout: float = 8.0) -> dict:
     try:
         opener = _urlrequest.build_opener(_urlrequest.ProxyHandler({}), _PvpNoRedirect())
         with opener.open(req, timeout=timeout) as resp:
-            return parse_pvp_response(resp.status, resp.read().decode("utf-8", errors="replace"))
+            return parse_pvp_response(resp.status, resp.read().decode("utf-8", errors="replace"),
+                                      retry_after=resp.headers.get("Retry-After", "") or "")
     except _urlerror.HTTPError as ex:
         try:
             body = ex.read().decode("utf-8", errors="replace")
@@ -540,7 +548,12 @@ def send_pvp_request(req, timeout: float = 8.0) -> dict:
             body = ""
         finally:
             ex.close()
-        return parse_pvp_response(ex.code, body)
+        retry = ""
+        try:
+            retry = ex.headers.get("Retry-After", "") or ""
+        except Exception:  # noqa: BLE001
+            retry = ""
+        return parse_pvp_response(ex.code, body, retry_after=retry)
     except Exception as ex:  # noqa: BLE001
         if isinstance(ex, TimeoutError) or isinstance(getattr(ex, "reason", None), TimeoutError):
             return parse_pvp_response(0, "", "timed out")
@@ -580,7 +593,16 @@ def format_pvp_status(data, prefix: str = "") -> str:
     if isinstance(queues, dict):
         tail = "  ·  Queued players: " + ", ".join(
             f"{label} {_pvp_int(queues, key)}" for key, label in PVP_MODES)
-    return (prefix + " " if prefix else "") + head + tail
+    flag = data.get("flag") if isinstance(data, dict) else None
+    flag_text = ""
+    if isinstance(flag, dict):
+        on = flag.get("pvpFlag") is True
+        pending = flag.get("pending") is True
+        if pending:
+            flag_text = "PvP flag: on, turning off." if on else "PvP flag: off, turning on."
+        else:
+            flag_text = "PvP flag: on." if on else "PvP flag: off."
+    return (prefix + " " if prefix else "") + head + tail + (("  ·  " + flag_text) if flag_text else "")
 
 
 class PvpController:
@@ -595,6 +617,7 @@ class PvpController:
         self._token = ""
         self._base = ""
         self.username = ""
+        self.flag_on = False
         self.status = PVP_SIGNED_OUT
         self.busy = False
         self.closed = False
@@ -691,6 +714,10 @@ class PvpController:
             self.status = f"Joining {pvp_mode_label(mode)}…"
         elif action == "leave":
             self.status = "Leaving…"
+        elif action == "flag_on":
+            self.status = "Turning the PvP flag on…"
+        elif action == "flag_off":
+            self.status = "Turning the PvP flag off…"
         self._start(action, req, self._base, mode=mode)
         return True
 
@@ -761,6 +788,8 @@ class PvpController:
                 prefix = ("Left the PvP queue or match." if data.get("leftQueue") is True or data.get("leftMatch") is True
                           else "You were not queued or in a match.")
             self.status = format_pvp_status(data, prefix)
+            flag = data.get("flag") if isinstance(data, dict) else None
+            self.flag_on = isinstance(flag, dict) and flag.get("pvpFlag") is True
         if changed and not self.closed:
             self.render()
         if refresh and not self.closed:
@@ -810,7 +839,17 @@ def pvp_selftest() -> list[str]:
     check(status is not None and status.get_method() == "GET" and status.full_url == base + "/v1/pvp/status"
           and status.data is None and hdr(status, "X-Soulwarden-Session") == secret, "status request")
 
-    check(parse_pvp_response(409, '{"error":"not_in_world"}')["message"] == "Log into the game world first.", "409 message")
+    check(parse_pvp_response(409, '{"error":"not_in_world"}')["message"] == "not_in_world", "409 message")
+    flag_on = build_pvp_request(base, "flag_on", token=secret)
+    flag_off = build_pvp_request(base, "flag_off", token=secret)
+    check(flag_on is not None and flag_on.get_method() == "POST" and flag_on.full_url == base + "/v1/pvp/flag"
+          and flag_on.data == b'{"enabled":true}', "flag on request")
+    check(flag_off is not None and flag_off.data == b'{"enabled":false}', "flag off request")
+    check(parse_pvp_response(409, '{"error":"not_in_settlement","message":"You can only change the PvP flag in a settlement."}')["message"]
+          == "You can only change the PvP flag in a settlement.", "409 rule message")
+    check(parse_pvp_response(429, "", retry_after="7")["message"] == "Too many PvP requests. Wait 7 seconds and try again.", "429 Retry-After")
+    check("PvP flag: on." in format_pvp_status({"state": "idle", "flag": {"pvpFlag": True, "pending": False}}), "status shows flag on")
+    check("PvP flag: off." in format_pvp_status({"state": "idle", "flag": {"pvpFlag": False}}), "status shows flag off")
     check(parse_pvp_response(401, "")["message"] == "Your sign-in has expired. Please sign in again.", "401 message")
     check(parse_pvp_response(429, "")["message"] == "Too many PvP requests. Wait 10 seconds and try again.", "429 message")
     check(not parse_pvp_response(200, "not json")["ok"], "invalid JSON rejected")
@@ -894,11 +933,16 @@ BUG_MAX_WIDTH = 2560
 BUG_LAUNCHER_VERSION = "1.0.0"
 BUG_LAUNCHER_KIND = "linux-guest"
 BUG_CLIENT_BUILD = "22469132"
-BUG_NO_SCREENSHOT = "No screenshot could be taken, and the server requires one. Install grim, scrot, or ImageMagick, then try again."
+BUG_NO_SCREENSHOT = "No screenshot could be taken. You can still send a text-only report."
 
 
 def bug_key_file() -> Path:
     return CONFIG_FILE.parent / "linux-launcher-bugkey"
+
+
+def bug_report_command() -> str:
+    """Exact command a player can bind to a desktop shortcut when the X11 hotkey cannot be grabbed."""
+    return "python3 " + shlex.quote(str(Path(__file__).resolve())) + " --bug-report"
 
 
 def read_bug_key() -> str:
@@ -1105,7 +1149,7 @@ class BugHotkeyMonitor:
             return f"{self.key} bug report: active (X11 XGrabKey)."
         why = getattr(self.hotkey, "error", "") or "hotkey unavailable"
         return (f"{self.key} hotkey unavailable: {why}. Use the Report a bug button, or bind "
-                "soulwarden-launcher-gui.py --bug-report to a desktop shortcut key.")
+                f"{bug_report_command()} to a desktop shortcut key.")
 
     def close(self) -> None:
         self.hotkey.close()
@@ -1546,16 +1590,17 @@ def bug_looks_like_path(text: str) -> bool:
     return False
 
 
-def build_bug_report_body(category: str, description: str, image: bytes, mime: str) -> bytes:
+def build_bug_report_body(category: str, description: str, image: bytes | None, mime: str) -> bytes:
     cat = category if category in dict(BUG_CATEGORIES) else "other"
     desc = (description or "").strip()[:BUG_MAX_DESCRIPTION]
     body = {
         "category": cat,
         "description": desc,
-        "screenshot": {"mime": mime, "data": _b64.b64encode(image).decode("ascii")},
         "client": {"launcherVersion": BUG_LAUNCHER_VERSION, "launcherKind": BUG_LAUNCHER_KIND,
                    "clientBuild": BUG_CLIENT_BUILD},
     }
+    if image:
+        body["screenshot"] = {"mime": mime, "data": _b64.b64encode(image).decode("ascii")}
     return _json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
@@ -1753,6 +1798,7 @@ class BugFormModel:
         self._own_base = ""
         self.shot: tuple[bytes, str] | None = None
         self.shot_note = "Taking screenshot…"
+        self.include_screenshot = True
         self.status = ""
         self.busy = False
         self.sent = False
@@ -1826,11 +1872,15 @@ class BugFormModel:
             self.status = "Describe the problem before sending."
             self.render()
             return
-        if not self.shot:
-            self.status = self.shot_note if self.shot_note != "Taking screenshot…" else "Wait for the screenshot."
+        if self.shot_note == "Taking screenshot…":
+            self.status = "Wait for the screenshot."
             self.render()
             return
-        body = build_bug_report_body(category, description, self.shot[0], self.shot[1])
+        include = bool(getattr(self, "include_screenshot", True)) and bool(self.shot)
+        if include:
+            body = build_bug_report_body(category, description, self.shot[0], self.shot[1])
+        else:
+            body = build_bug_report_body(category, description, None, "")
         req = build_bug_report_request(self.get_server(), token, body)
         if req is None:
             self.status = "Set a valid server address first."
@@ -1911,6 +1961,10 @@ def open_bug_form_tk(parent, get_server, get_session, default_username: str = ""
     tk.Label(info, text="Report a problem", bg=CARD, fg=GOLD_HI, font=("Noto Sans", 14, "bold")).pack(anchor="w")
     shot_note = tk.Label(info, text=model.shot_note, bg=CARD, fg=MUTED, wraplength=280, justify="left")
     shot_note.pack(anchor="w", pady=(4, 0))
+    include_var = tk.BooleanVar(value=True)
+    include_box = ttk.Checkbutton(info, text="Include screenshot", variable=include_var,
+                                  command=lambda: setattr(model, "include_screenshot", bool(include_var.get())))
+    include_box.pack(anchor="w", pady=(4, 0))
     tk.Label(info, text=_bug_context_text(), bg=CARD, fg=MUTED, wraplength=280, justify="left").pack(anchor="w", pady=(4, 0))
 
     signin = tk.Frame(frame, bg=CARD)
@@ -2053,7 +2107,10 @@ def open_bug_form_gtk(parent, get_server, get_session, default_username: str = "
     shot_note = Gtk.Label(label=model.shot_note, xalign=0)
     shot_note.set_line_wrap(True)
     ctx = Gtk.Label(label=_bug_context_text(), xalign=0)
-    for w in (title, shot_note, ctx):
+    include_box = Gtk.CheckButton(label="Include screenshot")
+    include_box.set_active(True)
+    include_box.connect("toggled", lambda btn: setattr(model, "include_screenshot", bool(btn.get_active())))
+    for w in (title, shot_note, include_box, ctx):
         info.pack_start(w, False, False, 0)
     top.pack_start(info, True, True, 0)
     frame.pack_start(top, False, False, 0)
@@ -2376,7 +2433,10 @@ def bug_selftest() -> list[str]:
     check("3 minutes" in parse_bug_report_response(429, "", "125")["message"], "429 shows wait time from Retry-After")
     check("storage" in parse_bug_report_response(507, "")["message"], "507 storage full")
     shot, note = prepare_bug_screenshot(capture=lambda: (None, ""))
-    check(shot is None and "requires one" in note, "no screenshot: clear message (server requires one)")
+    check(shot is None and "text-only" in note, "no screenshot: text-only report is allowed")
+    text_body = _json.loads(build_bug_report_body("bug", "Door stuck", None, ""))
+    check("screenshot" not in text_body and sorted(text_body) == ["category", "client", "description"], "text-only body omits screenshot")
+    check("--bug-report" in bug_report_command() and bug_report_command().startswith("python3 "), "fallback command is exact")
 
     # Screenshot tool selection (mocked).
     check(screenshot_tools(which=lambda n: "/usr/bin/" + n if n in ("scrot", "import") else None)
@@ -2765,7 +2825,11 @@ def run_tk() -> None:
     pvp_join.pack(side="left", padx=(0, px(8)))
     pvp_leave = ttk.Button(pvp_actions, text="Leave", style="Ghost.TButton",
                            command=lambda: pvp_ctl.request("leave"))
-    pvp_leave.pack(side="left")
+    pvp_leave.pack(side="left", padx=(0, px(12)))
+    pvp_flag = tk.BooleanVar(value=False)
+    pvp_flag_box = ttk.Checkbutton(pvp_actions, text="PvP flag", variable=pvp_flag,
+                                   command=lambda: pvp_ctl.request("flag_on" if pvp_flag.get() else "flag_off"))
+    pvp_flag_box.pack(side="left")
     pvp_status = ttk.Label(c_pvp, text=PVP_SIGNED_OUT, style="TLabel", wraplength=px(740), justify="left")
     pvp_status.pack(anchor="w", fill="x", pady=(px(8), 0))
 
@@ -2779,6 +2843,8 @@ def run_tk() -> None:
             entry.configure(state="disabled" if signed else "normal")
         for b in (pvp_join, pvp_leave):
             b.configure(state="normal" if signed and not pvp_ctl.busy else "disabled")
+        pvp_flag.set(bool(getattr(pvp_ctl, "flag_on", False)) if signed else False)
+        pvp_flag_box.configure(state="normal" if signed and not pvp_ctl.busy else "disabled")
 
     def pvp_tk_visible() -> bool:
         return (root.state() not in ("iconic", "withdrawn") and bool(root.winfo_viewable())
@@ -2799,6 +2865,16 @@ def run_tk() -> None:
 
     pvp_render()
 
+    # Trading Post & Storage (Phase 20C)
+    c_trade = card("TRADING POST & STORAGE")
+    trade_row = ttk.Frame(c_trade, style="Card.TFrame")
+    trade_row.pack(fill="x")
+    ttk.Button(trade_row, text="Open Trading Post & Storage", style="Ghost.TButton",
+               command=lambda: open_trade_window_tk(root, TradeSession(pvp_ctl))).pack(side="left", padx=(0, px(12)))
+    ttk.Label(trade_row, text="Buy and sell on the Trading Post, and deposit or withdraw storage, for your own character. "
+              "Sign in with the PvP MATCH panel and log into the game world first.",
+              style="Muted.TLabel", wraplength=px(740), justify="left").pack(side="left", fill="x", expand=True)
+
     # Bug report (Phase 19C)
     c_bug = card("BUG REPORT")
     bug_row = ttk.Frame(c_bug, style="Card.TFrame")
@@ -2811,8 +2887,8 @@ def run_tk() -> None:
     bug_key_combo.pack(side="left")
     bug_status = ttk.Label(c_bug, text="", style="TLabel", wraplength=px(740), justify="left")
     bug_status.pack(anchor="w", fill="x", pady=(px(6), 0))
-    ttk.Label(c_bug, text="The hotkey works while the game is running. If it is unavailable, use Report a bug, or bind "
-              "\"python3 soulwarden-launcher-gui.py --bug-report\" to a desktop shortcut key.",
+    ttk.Label(c_bug, text="The hotkey works while the game is running. On pure Wayland without an XWayland grab it cannot be captured. Use Report a bug, or bind "
+              "" + bug_report_command() + " to a desktop shortcut key.",
               style="Muted.TLabel", wraplength=px(740), justify="left").pack(anchor="w", fill="x")
     bug_link_tk = BugLauncherLink("tk", root, lambda ms, fn: root.after(ms, fn),
                                   lambda: server_base_from(mode_var.get(), custom_var.get()), pvp_ctl,
@@ -3060,6 +3136,7 @@ def run_tk() -> None:
         "game": canvas.create_window(0, 0, window=c_game, anchor="nw"),
         "rt": canvas.create_window(0, 0, window=c_rt, anchor="nw"),
         "pvp": canvas.create_window(0, 0, window=c_pvp, anchor="nw"),
+        "trade": canvas.create_window(0, 0, window=c_trade, anchor="nw"),
         "bug": canvas.create_window(0, 0, window=c_bug, anchor="nw"),
         "actions": canvas.create_window(0, 0, window=actions, anchor="nw"),
         "log": canvas.create_window(0, 0, window=log_frame, anchor="nw"),
@@ -3106,6 +3183,12 @@ def run_tk() -> None:
         pvp_h = c_pvp.winfo_reqheight()
         canvas.itemconfigure(placed["pvp"], width=content_w, height=pvp_h)
         y += pvp_h + gap
+
+        c_trade.update_idletasks()
+        canvas.coords(placed["trade"], x0, y)
+        trade_h = c_trade.winfo_reqheight()
+        canvas.itemconfigure(placed["trade"], width=content_w, height=trade_h)
+        y += trade_h + gap
 
         c_bug.update_idletasks()
         bug_status.configure(wraplength=max(px(300), content_w - px(32)))
@@ -3396,7 +3479,9 @@ def run_gtk() -> None:
     pvp_mode_combo.set_active(0)
     pvp_join = Gtk.Button(label="Join match")
     pvp_leave = Gtk.Button(label="Leave")
-    for w in (pvp_mode_combo, pvp_join, pvp_leave):
+    pvp_flag_box = Gtk.CheckButton(label="PvP flag")
+    pvp_flag_sync = {"on": False}
+    for w in (pvp_mode_combo, pvp_join, pvp_leave, pvp_flag_box):
         pvp_actions.pack_start(w, False, False, 0)
     c_pvp.pack_start(pvp_actions, False, False, 0)
     pvp_status = Gtk.Label(label=PVP_SIGNED_OUT, xalign=0)
@@ -3405,6 +3490,18 @@ def run_gtk() -> None:
     grid.attach(c_pvp, 0, 2, 2, 1)
 
     # Bug report (Phase 19C)
+    # Trading Post & Storage (Phase 20C)
+    c_trade = make_card("TRADING POST & STORAGE")
+    trade_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+    trade_btn = Gtk.Button(label="Open Trading Post & Storage")
+    trade_row.pack_start(trade_btn, False, False, 0)
+    trade_hint = Gtk.Label(label="Buy and sell on the Trading Post, and deposit or withdraw storage, for your own character. Sign in with the PvP MATCH panel and log into the game world first.", xalign=0)
+    trade_hint.set_line_wrap(True)
+    trade_row.pack_start(trade_hint, True, True, 0)
+    c_trade.pack_start(trade_row, False, False, 0)
+    grid.attach(c_trade, 0, 4, 2, 1)
+    trade_btn.connect("clicked", lambda *_: open_trade_window_gtk(win, TradeSession(pvp_gtk)))
+
     c_bug = make_card("BUG REPORT")
     bug_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
     bug_report_btn = Gtk.Button(label="Report a bug")
@@ -3419,8 +3516,7 @@ def run_gtk() -> None:
     bug_status = Gtk.Label(label="", xalign=0)
     bug_status.set_line_wrap(True)
     c_bug.pack_start(bug_status, False, False, 0)
-    bug_hint = Gtk.Label(label="The hotkey works while the game is running. If it is unavailable, use Report a bug, or bind "
-                         "\"python3 soulwarden-launcher-gui.py --bug-report\" to a desktop shortcut key.", xalign=0)
+    bug_hint = Gtk.Label(label="The hotkey works while the game is running. On pure Wayland without an XWayland grab it cannot be captured. Use Report a bug, or bind " + bug_report_command() + " to a desktop shortcut key.", xalign=0)
     bug_hint.set_line_wrap(True)
     bug_hint.get_style_context().add_class("muted")
     c_bug.pack_start(bug_hint, False, False, 0)
@@ -3666,6 +3762,10 @@ def run_gtk() -> None:
         pvp_user.set_sensitive(not signed)
         pvp_pass.set_sensitive(not signed)
         pvp_join.set_sensitive(signed and not pvp_gtk.busy)
+        pvp_flag_sync["on"] = True
+        pvp_flag_box.set_active(bool(getattr(pvp_gtk, "flag_on", False)) if signed else False)
+        pvp_flag_sync["on"] = False
+        pvp_flag_box.set_sensitive(signed and not pvp_gtk.busy)
         pvp_leave.set_sensitive(signed and not pvp_gtk.busy)
 
     def pvp_gtk_visible() -> bool:
@@ -3715,6 +3815,13 @@ def run_gtk() -> None:
 
     pvp_signin.connect("clicked", pvp_gtk_toggle_signin)
     pvp_join.connect("clicked", lambda *_: pvp_gtk.request("join", pvp_mode_combo.get_active_id() or ""))
+
+    def pvp_flag_toggled(_btn):
+        if pvp_flag_sync["on"]:
+            return
+        pvp_gtk.request("flag_on" if pvp_flag_box.get_active() else "flag_off")
+
+    pvp_flag_box.connect("toggled", pvp_flag_toggled)
     pvp_leave.connect("clicked", lambda *_: pvp_gtk.request("leave"))
     win.connect("destroy", pvp_gtk_destroyed)
     pvp_gtk_render()
@@ -3728,6 +3835,1067 @@ def run_gtk() -> None:
     GLib.timeout_add(900, lambda: (auto_update("startup"), False)[1])
     Gtk.main()
 
+
+
+# ------------------------------------------------- guest Trading Post and storage
+# Phase 20C: friend-safe guest routes /v1/market and /v1/storage. They reuse the guest
+# session of the PvP panel (kept in memory only) and act only on the signed-in guest's
+# own in-world character. No character, Steam id or account is ever sent.
+TRADE_DURATIONS = (1, 3, 7, 14, 28)
+TRADE_SIGNED_OUT = "Sign in with the PvP MATCH panel above to use the Trading Post and storage."
+TRADE_BAG_NOTE = ("Enter the bag slot number shown by your in-game bag. Slots start at 0. "
+                  "This launcher cannot list your bag.")
+
+
+def trade_parse_coins(text):
+    """Coin amount such as '12', '12.5' or '12,50' to cents, or None."""
+    t = str(text or "").strip().replace(",", ".")
+    if not t or t.count(".") > 1 or not t.replace(".", "").isdigit():
+        return None
+    try:
+        coins = float(t)
+    except ValueError:
+        return None
+    if coins <= 0 or coins > 100000000:
+        return None
+    cents = int(coins * 100 + 0.5)
+    return cents if cents >= 1 else None
+
+
+def trade_coins(cents) -> str:
+    try:
+        return f"{int(cents) / 100:.2f}"
+    except (TypeError, ValueError):
+        return "0.00"
+
+
+def trade_whole(text, minimum: int):
+    t = str(text or "").strip()
+    if not t.isdigit():
+        return None
+    v = int(t)
+    return v if v >= minimum else None
+
+
+def build_trade_request(base: str, token: str, method: str, path: str, body=None):
+    if not base or not base.startswith(("http://", "https://")) or not token:
+        return None
+    headers = {"Accept": "application/json", "X-Soulwarden-Session": token}
+    data = None
+    if body is not None:
+        for key in ("character", "characterId", "steamId", "steam_id", "account"):
+            if key in body:
+                return None
+        data = _json.dumps(body, separators=(",", ":")).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    return _urlrequest.Request(base.rstrip("/") + path, data=data, headers=headers, method=method)
+
+
+def parse_trade_response(code: int, body: str, detail: str = "", retry_after: str = "") -> dict:
+    """Return {"ok", "code", "data", "message", "retry"}; message is friendly text for failures."""
+    try:
+        data = _json.loads(body) if body else {}
+    except (ValueError, TypeError):
+        data = None
+    valid = isinstance(data, dict)
+    retry = 10
+    if isinstance(retry_after, str) and retry_after.strip().isdigit() and int(retry_after.strip()) > 0:
+        retry = min(int(retry_after.strip()), 600)
+    if 200 <= code < 300:
+        if not valid:
+            return {"ok": False, "code": code, "data": {}, "message": "Unexpected reply from the server.", "retry": retry}
+        return {"ok": True, "code": code, "data": data, "message": "", "retry": retry}
+    data = data if valid else {}
+    server_msg = data.get("message") or data.get("error") or ""
+    if not isinstance(server_msg, str):
+        server_msg = ""
+    if code == 0:
+        message = f"Could not reach the Soulwarden server ({detail or 'connection failed'})."
+    elif code == 401:
+        message = "Your sign-in has expired. Please sign in again."
+    elif code == 403:
+        message = "The server refused this request."
+    elif code == 409:
+        message = "Your character is not in the game world. Log into the game, then try again."
+    elif code == 429:
+        message = f"Too many Trading Post or storage requests. Wait {retry} seconds and try again."
+    else:
+        message = server_msg or f"Request failed (HTTP {code})."
+    return {"ok": False, "code": code, "data": data, "message": message, "retry": retry}
+
+
+def send_trade_request(req, timeout: float = 8.0) -> dict:
+    try:
+        opener = _urlrequest.build_opener(_urlrequest.ProxyHandler({}), _PvpNoRedirect())
+        with opener.open(req, timeout=timeout) as resp:
+            return parse_trade_response(resp.status, resp.read().decode("utf-8", errors="replace"),
+                                        retry_after=resp.headers.get("Retry-After", "") or "")
+    except _urlerror.HTTPError as ex:
+        try:
+            body = ex.read().decode("utf-8", errors="replace")
+        except Exception:  # noqa: BLE001
+            body = ""
+        finally:
+            ex.close()
+        try:
+            retry = ex.headers.get("Retry-After", "") or ""
+        except Exception:  # noqa: BLE001
+            retry = ""
+        return parse_trade_response(ex.code, body, retry_after=retry)
+    except Exception as ex:  # noqa: BLE001
+        if isinstance(ex, TimeoutError) or isinstance(getattr(ex, "reason", None), TimeoutError):
+            return parse_trade_response(0, "", "timed out")
+        return parse_trade_response(0, "", "connection failed")
+
+
+def _trade_int(obj, key) -> int:
+    v = obj.get(key) if isinstance(obj, dict) else None
+    if isinstance(v, bool):
+        return 0
+    if isinstance(v, (int, float)):
+        return int(round(v))
+    return 0
+
+
+def _trade_num(obj, key) -> float:
+    v = obj.get(key) if isinstance(obj, dict) else None
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0
+
+
+def _trade_str(obj, key) -> str:
+    v = obj.get(key) if isinstance(obj, dict) else None
+    if isinstance(v, str):
+        return v
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return str(v)
+    return ""
+
+
+def trade_market_rows(data) -> list:
+    rows = []
+    orders = data.get("orders") if isinstance(data, dict) else None
+    for o in orders if isinstance(orders, list) else []:
+        if not isinstance(o, dict):
+            continue
+        unit = _trade_int(o, "unitPriceCents")
+        with_tax = _trade_int(o, "buyPriceWithTaxCents") if "buyPriceWithTaxCents" in o else unit
+        rows.append({
+            "orderId": _trade_int(o, "orderId"),
+            "name": _trade_str(o, "name") or _trade_str(o, "itemId"),
+            "quantity": _trade_int(o, "quantity"),
+            "price": trade_coins(unit),
+            "withTax": trade_coins(with_tax),
+            "gearScore": _trade_int(o, "gearScore"),
+            "status": _trade_str(o, "status"),
+            "seller": "Trading Post" if o.get("isSynthetic") is True else "Player",
+        })
+    return rows
+
+
+def trade_rates_text(data) -> str:
+    if not isinstance(data, dict) or not isinstance(data.get("taxRate"), (int, float)):
+        return ""
+    text = f"Trading tax {data['taxRate'] * 100:g}%"
+    if isinstance(data.get("listingFeeRate"), (int, float)):
+        text += f" · listing fee {data['listingFeeRate'] * 100:g}%"
+    return text
+
+
+def trade_sheds(data) -> list:
+    sheds = data.get("sheds") if isinstance(data, dict) else None
+    out = []
+    for s in sheds if isinstance(sheds, list) else []:
+        if isinstance(s, dict):
+            out.append({"settlementId": _trade_int(s, "settlementId"), "name": _trade_str(s, "settlementName"),
+                        "itemCount": _trade_int(s, "itemCount")})
+    return out
+
+
+def trade_storage_rows(items, names=None, settlement_name: str = "") -> list:
+    out = []
+    for i in items if isinstance(items, list) else []:
+        if not isinstance(i, dict):
+            continue
+        sid = _trade_int(i, "settlementId")
+        name = settlement_name or ((names or {}).get(sid)) or str(sid)
+        out.append({"storageItemId": _trade_int(i, "storageItemId"), "itemId": _trade_str(i, "itemId"),
+                    "quantity": _trade_int(i, "quantity"), "gearScore": _trade_int(i, "gearScore"),
+                    "weight": f"{_trade_num(i, 'weight'):.1f}" if "weight" in i else "", "settlement": name})
+    return out
+
+
+def trade_balance_text(data) -> str:
+    if isinstance(data, dict) and isinstance(data.get("newBalanceCents"), (int, float)):
+        return f" Your balance: {trade_coins(data['newBalanceCents'])} coins."
+    return ""
+
+
+class TradeSession:
+    """Reads the in-memory guest session of the PvP panel."""
+
+    def __init__(self, pvp):
+        self.pvp = pvp
+
+    def get(self):
+        ctl = self.pvp
+        token = getattr(ctl, "_token", "") if ctl is not None else ""
+        base = getattr(ctl, "_base", "") if ctl is not None else ""
+        if token and base and ctl.get_server() != base:
+            return "", ""
+        return token or "", base or ""
+
+
+def trade_selftest() -> list:
+    failures = []
+
+    def check(cond, name):
+        if not cond:
+            failures.append(name)
+
+    check(trade_parse_coins("12.50") == 1250 and trade_parse_coins("7") == 700 and trade_parse_coins("0,25") == 25, "coins")
+    check(all(trade_parse_coins(x) is None for x in ("0", "-3", "abc", "", "1.2.3")), "bad coins")
+    req = build_trade_request("http://127.0.0.1:32200/", "tok", "POST", "/v1/market",
+                              {"action": "sell", "bagSlot": 3, "quantity": 2, "unitPriceCents": 1250, "durationDays": 14})
+    check(req is not None and req.get_header("X-soulwarden-session") == "tok" and req.get_method() == "POST", "request header")
+    check(req is not None and req.full_url == "http://127.0.0.1:32200/v1/market", "request url")
+    check(req is not None and _json.loads(req.data.decode()) == {"action": "sell", "bagSlot": 3, "quantity": 2,
+                                                                 "unitPriceCents": 1250, "durationDays": 14}, "request body")
+    check(build_trade_request("http://x", "tok", "POST", "/v1/market", {"action": "buy", "character": "a"}) is None, "no character field")
+    check(build_trade_request("http://x", "", "GET", "/v1/market") is None, "no token")
+    r = parse_trade_response(409, '{"ok":false,"error":"not_in_world","message":"x"}')
+    check(not r["ok"] and "not in the game world" in r["message"], "409 hint")
+    r = parse_trade_response(429, "{}", retry_after="7")
+    check(r["retry"] == 7 and "7 seconds" in r["message"], "429 retry-after")
+    r = parse_trade_response(400, '{"ok":false,"error":"market_refused","message":"cannot buy your own trading post order"}')
+    check(r["message"] == "cannot buy your own trading post order", "refusal message")
+    rows = trade_market_rows({"orders": [{"orderId": 4, "itemId": "iron_ingot", "name": "Iron Ingot", "quantity": 10,
+                                          "unitPriceCents": 150, "buyPriceWithTaxCents": 158, "isSynthetic": True}]})
+    check(len(rows) == 1 and rows[0]["price"] == "1.50" and rows[0]["withTax"] == "1.58" and rows[0]["seller"] == "Trading Post", "orders")
+    sheds = trade_sheds({"sheds": [{"settlementId": 12, "settlementName": "Windsward", "itemCount": 2}]})
+    check(sheds == [{"settlementId": 12, "name": "Windsward", "itemCount": 2}], "sheds")
+    srows = trade_storage_rows([{"storageItemId": 7, "settlementId": 12, "itemId": "iron_ore", "quantity": 4}], {12: "Windsward"})
+    check(len(srows) == 1 and srows[0]["settlement"] == "Windsward" and srows[0]["storageItemId"] == 7, "storage rows")
+    return failures
+
+
+_TRADE_USER_ACTIONS = ("market_load", "market_buy", "market_cancel", "market_sell", "storage_refresh",
+                       "storage_load_shed", "storage_search", "storage_withdraw", "storage_deposit")
+
+
+def _trade_user_action(fn):
+    def wrapper(self, *args, **kwargs):
+        if self.a.busy:
+            return None
+        if not self._auto:
+            self.notice = None
+        return fn(self, *args, **kwargs)
+    wrapper.__name__ = fn.__name__
+    wrapper.__doc__ = fn.__doc__
+    return wrapper
+
+
+class TradeActions:
+    """Runs Trading Post / storage calls on a worker thread and delivers results on the UI thread."""
+
+    def __init__(self, session: "TradeSession", schedule, transport=None):
+        self.session = session
+        self.schedule = schedule  # schedule(fn): run fn on the UI thread soon
+        self.transport = transport or send_trade_request
+        self.busy = False
+        self.blocked_until = 0.0
+        self.events: queue.Queue = queue.Queue()
+        self.on_state = lambda: None
+        self.model = None
+
+    def signed_in(self) -> bool:
+        return bool(self.session.get()[0])
+
+    def cooldown_left(self) -> int:
+        left = self.blocked_until - _time.monotonic()
+        return int(left + 0.999) if left > 0 else 0
+
+    def call(self, method, path, body, done, status) -> bool:
+        """done(data) on success; status(text) shows progress and errors. Returns False if not started."""
+        if self.busy:
+            return False
+        token, base = self.session.get()
+        if not token:
+            status(TRADE_SIGNED_OUT)
+            return False
+        left = self.cooldown_left()
+        if left:
+            status(f"Too many Trading Post or storage requests. Wait {left} seconds and try again.")
+            return False
+        req = build_trade_request(base, token, method, path, body)
+        if req is None:
+            status("Set a valid server address first.")
+            return False
+        self.busy = True
+        auto = bool(self.model is not None and self.model._auto)
+        self.on_state()
+
+        def work():
+            try:
+                res = self.transport(req)
+            except Exception:  # noqa: BLE001
+                res = parse_trade_response(0, "")
+            self.events.put((token, res, done, status, auto))
+
+        threading.Thread(target=work, daemon=True).start()
+        return True
+
+    def pump(self) -> None:
+        while True:
+            try:
+                token, res, done, status, auto = self.events.get_nowait()
+            except queue.Empty:
+                return
+            self.busy = False
+            previous = self.model._auto if self.model is not None else False
+            if self.model is not None:
+                self.model._auto = auto
+            try:
+                if self.session.get()[0] != token:
+                    status(TRADE_SIGNED_OUT)
+                elif res["ok"]:
+                    try:
+                        done(res["data"])
+                    except Exception as ex:  # noqa: BLE001
+                        status("Could not show the reply: " + str(ex))
+                else:
+                    if res["code"] == 429:
+                        self.blocked_until = _time.monotonic() + res["retry"]
+                    status(res["message"])
+            finally:
+                if self.model is not None:
+                    self.model._auto = previous
+            self.on_state()
+
+
+def _trade_quote(text: str) -> str:
+    import urllib.parse
+    return urllib.parse.quote(text, safe="")
+
+
+class _TradeResultView:
+    """View wrapper that keeps the result of a completed action in front of later reload messages."""
+
+    def __init__(self, view, model):
+        self._view = view
+        self._model = model
+
+    def __getattr__(self, name):
+        return getattr(self._view, name)
+
+    def _combine(self, text, market):
+        notice = self._model.notice
+        if not notice or notice[0] != market or not text or text == TRADE_SIGNED_OUT:
+            return text
+        return notice[1] + "  " + text
+
+    def market_status(self, text):
+        self._view.market_status(self._combine(text, True))
+
+    def storage_status(self, text):
+        self._view.storage_status(self._combine(text, False))
+
+    def __setattr__(self, name, value):
+        object.__setattr__(self, name, value)
+
+
+class TradeModel:
+    """Toolkit-neutral state and actions of the Trading Post and Storage tabs. The view supplies widgets."""
+
+    def __init__(self, actions: TradeActions, view):
+        self.a = actions
+        self.notice = None
+        self._auto = False
+        self.v = _TradeResultView(view, self)
+        actions.model = self
+        self.sheds = []
+        self.showing_search = False
+        self.market_rows = []
+        self.mine_rows = []
+        self.storage_rows = []
+
+    def _reload_keeping(self, message: str, reload, market: bool = False) -> None:
+        self.notice = (market, message)
+        self._auto = True
+        try:
+            show = self.v._view.market_status if market else self.v._view.storage_status
+            show(message)
+            reload()
+        finally:
+            self._auto = False
+
+    # ---- Trading Post
+    def market_load(self, mine: bool) -> None:
+        if mine:
+            path = "/v1/market?mine=1"
+        else:
+            q = self.v.market_query().strip()
+            path = "/v1/market?limit=200" + ("&query=" + _trade_quote(q) if q else "")
+
+        def done(data):
+            rows = trade_market_rows(data)
+            if mine:
+                self.mine_rows = rows
+                self.v.show_mine(rows)
+            else:
+                self.market_rows = rows
+                self.v.show_market(rows)
+            rates = trade_rates_text(data)
+            self.v.market_status((f"Your orders: {len(rows)}." if mine else f"Listings: {len(rows)}.") + ("  " + rates if rates else ""))
+
+        self.a.call("GET", path, None, done, self.v.market_status)
+
+    def market_buy(self) -> None:
+        row = self.v.selected_market()
+        if row is None:
+            self.v.market_status("Select a listing first.")
+            return
+        qty = trade_whole(self.v.buy_qty(), 1)
+        if qty is None:
+            self.v.market_status("Enter a buy quantity of 1 or more.")
+            return
+        if qty > row["quantity"]:
+            self.v.market_status(f"That listing has only {row['quantity']}.")
+            return
+
+        def done(data):
+            bought = _trade_int(data, "quantity") or qty
+            cost = f" for {trade_coins(data['totalCostCents'])} coins" if isinstance(data.get("totalCostCents"), (int, float)) else ""
+            text = f"Bought {bought} × {row['name']}{cost}." + trade_balance_text(data)
+            self._reload_keeping(text, lambda: self.market_load(False), market=True)
+
+        self.a.call("POST", "/v1/market", {"action": "buy", "orderId": row["orderId"], "quantity": qty}, done, self.v.market_status)
+
+    def market_cancel(self) -> None:
+        row = self.v.selected_mine()
+        if row is None:
+            self.v.market_status("Open My Orders and select one of your orders first.")
+            return
+
+        def done(data):
+            where = " to your storage" if data.get("returnedToStorage") is True else ""
+            text = f"Cancelled order {row['orderId']}: {_trade_int(data, 'returnedQuantity')} × {row['name']} returned{where}."
+
+            self._reload_keeping(text, lambda: self.market_load(True), market=True)
+
+        self.a.call("POST", "/v1/market", {"action": "cancel", "orderId": row["orderId"]}, done, self.v.market_status)
+
+    def market_sell(self) -> None:
+        slot = trade_whole(self.v.sell_slot(), 0)
+        if slot is None:
+            self.v.market_status("Enter the bag slot number of the item (slots start at 0).")
+            return
+        qty = trade_whole(self.v.sell_qty(), 1)
+        if qty is None:
+            self.v.market_status("Enter a sell quantity of 1 or more.")
+            return
+        cents = trade_parse_coins(self.v.sell_price())
+        if cents is None:
+            self.v.market_status("Enter a price per unit in coins, for example 12.50.")
+            return
+        days = self.v.sell_days()
+        if days not in TRADE_DURATIONS:
+            days = 14
+        body = {"action": "sell", "bagSlot": slot, "quantity": qty, "unitPriceCents": cents, "durationDays": days}
+        settle = self.v.sell_settlement().strip()
+        if settle:
+            sid = trade_whole(settle, 0)
+            if sid is None:
+                self.v.market_status("Settlement must be a number, or leave it blank for the default.")
+                return
+            body["settlementId"] = sid
+
+        def done(data):
+            fee = f" Listing fee {trade_coins(data['listingFeeCents'])} coins." if isinstance(data.get("listingFeeCents"), (int, float)) else ""
+            earn = (f" You earn {trade_coins(data['earningPerUnitCents'])} coins per unit when it sells."
+                    if isinstance(data.get("earningPerUnitCents"), (int, float)) else "")
+            self.v.market_status(f"Listed {qty} from bag slot {slot} at {trade_coins(cents)} coins each for {days} days."
+                                 + fee + earn + trade_balance_text(data))
+
+        self.a.call("POST", "/v1/market", body, done, self.v.market_status)
+
+    # ---- Storage
+    def storage_refresh(self) -> None:
+        keep = self.v.selected_shed()
+
+        def done(data):
+            self.sheds = trade_sheds(data)
+            self.v.show_sheds(self.sheds, keep)
+            self.storage_load_shed()
+
+        self.a.call("GET", "/v1/storage", None, done, self.v.storage_status)
+
+    def storage_load_shed(self) -> None:
+        sid = self.v.selected_shed()
+        if sid is None:
+            self.v.storage_status("No storage sheds were returned." if not self.sheds else "Pick a settlement.")
+            return
+
+        def done(data):
+            name = _trade_str(data, "settlementName")
+            rows = trade_storage_rows(data.get("items"), settlement_name=name)
+            self.storage_rows = rows
+            self.showing_search = False
+            self.v.show_storage(rows)
+            self.v.storage_status(f"{name}: {len(rows)} item(s), weight {_trade_num(data, 'currentWeight'):.1f} / {_trade_num(data, 'maxWeight'):.1f}.")
+
+        self.a.call("GET", f"/v1/storage?settlement={sid}", None, done, self.v.storage_status)
+
+    def storage_search(self) -> None:
+        q = self.v.storage_query().strip()
+
+        def done(data):
+            names = {s["settlementId"]: s["name"] for s in self.sheds}
+            rows = trade_storage_rows(data.get("items"), names)
+            self.storage_rows = rows
+            self.showing_search = True
+            self.v.show_storage(rows)
+            self.v.storage_status(f'Search "{q}": {len(rows)} match(es) across your sheds. Pick a settlement to go back to one shed.')
+
+        self.a.call("POST", "/v1/storage", {"action": "search", "query": q}, done, self.v.storage_status)
+
+    def storage_refresh_keep(self) -> None:
+        keep = self.v.selected_shed()
+
+        def done(data):
+            self.sheds = trade_sheds(data)
+            self.v.show_sheds(self.sheds, keep)
+            self.storage_load_shed()
+
+        if not self.a.call("GET", "/v1/storage", None, done, self.v.storage_status):
+            self.storage_load_shed()
+
+    def storage_withdraw(self) -> None:
+        row = self.v.selected_storage()
+        if row is None:
+            self.v.storage_status("Select a stored item first.")
+            return
+        text = self.v.withdraw_qty().strip()
+        body = {"action": "withdraw", "storageItemId": row["storageItemId"]}
+        if text:
+            qty = trade_whole(text, 1)
+            if qty is None:
+                self.v.storage_status("Withdraw quantity must be 1 or more, or blank for the whole stack.")
+                return
+            body["quantity"] = qty
+
+        def done(data):
+            left = _trade_int(data, "remainingQuantity")
+            msg = f"Withdrew {row['itemId']} ({text or 'whole stack'}); {left} left in storage."
+            self._reload_keeping(msg, self.storage_search if self.showing_search else self.storage_refresh_keep)
+
+        self.a.call("POST", "/v1/storage", body, done, self.v.storage_status)
+
+    def storage_deposit(self) -> None:
+        sid = self.v.selected_shed()
+        if sid is None:
+            self.v.storage_status("Click Refresh and pick a settlement first.")
+            return
+        slot = trade_whole(self.v.deposit_slot(), 0)
+        if slot is None:
+            self.v.storage_status("Enter the bag slot number of the item (slots start at 0).")
+            return
+        body = {"action": "deposit", "settlementId": sid, "bagSlot": slot}
+        text = self.v.deposit_qty().strip()
+        if text:
+            qty = trade_whole(text, 1)
+            if qty is None:
+                self.v.storage_status("Deposit quantity must be 1 or more, or blank for the whole stack.")
+                return
+            body["quantity"] = qty
+
+        def done(data):
+            item = _trade_str(data, "itemId")
+            msg = f"Deposited bag slot {slot}" + (f" ({item})" if item else "") + f"; the stack in storage now holds {_trade_int(data, 'quantity')}."
+            self._reload_keeping(msg, self.storage_refresh_keep)
+
+        self.a.call("POST", "/v1/storage", body, done, self.v.storage_status)
+
+
+for _name in _TRADE_USER_ACTIONS:
+    setattr(TradeModel, _name, _trade_user_action(getattr(TradeModel, _name)))
+
+
+MARKET_COLS = (("orderId", "Order", 70), ("name", "Item", 260), ("quantity", "Qty", 60), ("price", "Price", 80),
+               ("withTax", "With tax", 80), ("gearScore", "Gear score", 80), ("seller", "Seller", 90))
+MINE_COLS = (("orderId", "Order", 70), ("name", "Item", 260), ("quantity", "Qty", 60), ("price", "Price", 80),
+             ("status", "Status", 90), ("gearScore", "Gear score", 80))
+STORAGE_COLS = (("storageItemId", "Storage id", 80), ("itemId", "Item", 260), ("quantity", "Qty", 60),
+                ("gearScore", "Gear score", 80), ("weight", "Weight", 70), ("settlement", "Settlement", 140))
+
+
+class _TkTradeView:
+    def __init__(self, w):
+        self.w = w
+
+    def market_query(self): return self.w["mq"].get()
+    def buy_qty(self): return self.w["buyqty"].get()
+    def sell_slot(self): return self.w["sellslot"].get()
+    def sell_qty(self): return self.w["sellqty"].get()
+    def sell_price(self): return self.w["sellprice"].get()
+    def sell_settlement(self): return self.w["sellsettle"].get()
+    def storage_query(self): return self.w["sq"].get()
+    def withdraw_qty(self): return self.w["wdqty"].get()
+    def deposit_slot(self): return self.w["depslot"].get()
+    def deposit_qty(self): return self.w["depqty"].get()
+
+    def sell_days(self):
+        try:
+            return TRADE_DURATIONS[max(0, self.w["days"].current())]
+        except Exception:  # noqa: BLE001
+            return 14
+
+    def market_status(self, text): self.w["mstatus"].configure(text=text)
+    def storage_status(self, text): self.w["sstatus"].configure(text=text)
+
+    @staticmethod
+    def _fill(tree, rows, cols):
+        tree.delete(*tree.get_children())
+        for idx, r in enumerate(rows):
+            tree.insert("", "end", iid=str(idx), values=[r.get(c[0], "") for c in cols])
+
+    @staticmethod
+    def _sel(tree, rows):
+        sel = tree.selection()
+        if not sel:
+            return None
+        try:
+            i = int(sel[0])
+        except ValueError:
+            return None
+        return rows[i] if 0 <= i < len(rows) else None
+
+    def show_market(self, rows):
+        self._fill(self.w["mtree"], rows, MARKET_COLS)
+        self.w["mtabs"].select(0)
+
+    def show_mine(self, rows):
+        self._fill(self.w["otree"], rows, MINE_COLS)
+        self.w["mtabs"].select(1)
+
+    def selected_market(self): return self._sel(self.w["mtree"], self.w["model"].market_rows)
+    def selected_mine(self): return self._sel(self.w["otree"], self.w["model"].mine_rows)
+    def selected_storage(self): return self._sel(self.w["stree"], self.w["model"].storage_rows)
+
+    def show_storage(self, rows):
+        self._fill(self.w["stree"], rows, STORAGE_COLS)
+
+    def show_sheds(self, sheds, keep):
+        combo = self.w["shed"]
+        labels = [f"{s['name']} ({s['itemCount']})" for s in sheds]
+        combo.configure(values=labels)
+        self.w["shed_ids"] = [s["settlementId"] for s in sheds]
+        if sheds:
+            idx = self.w["shed_ids"].index(keep) if keep in self.w["shed_ids"] else 0
+            combo.current(idx)
+        else:
+            combo.set("")
+
+    def selected_shed(self):
+        ids = self.w.get("shed_ids") or []
+        i = self.w["shed"].current()
+        return ids[i] if 0 <= i < len(ids) else None
+
+
+def open_trade_window_tk(parent, session: "TradeSession"):
+    import tkinter as tk
+    from tkinter import ttk
+
+    win = tk.Toplevel(parent)
+    win.title("Soulwarden Community Edition · Trading Post & Storage")
+    win.configure(bg=BG)
+    try:
+        win.state("zoomed")
+    except tk.TclError:
+        try:
+            win.attributes("-zoomed", True)
+        except tk.TclError:
+            pass
+    w: dict = {"shed_ids": []}
+
+    def tree(parent_, cols, height=10):
+        frame = ttk.Frame(parent_)
+        t = ttk.Treeview(frame, columns=[c[0] for c in cols], show="headings", height=height, selectmode="browse")
+        for key, label, width in cols:
+            t.heading(key, text=label)
+            t.column(key, width=width, anchor="w")
+        sb = ttk.Scrollbar(frame, orient="vertical", command=t.yview)
+        t.configure(yscrollcommand=sb.set)
+        t.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        return frame, t
+
+    outer = ttk.Frame(win, padding=14)
+    outer.pack(fill="both", expand=True)
+    ttk.Label(outer, text="TRADING POST & STORAGE", style="TLabel").pack(anchor="w")
+    ttk.Label(outer, text="Buy, sell and manage storage for your own character. Sign in with the PvP MATCH panel and log into the game world first.",
+              style="Muted.TLabel").pack(anchor="w", pady=(2, 8))
+    nb = ttk.Notebook(outer)
+    nb.pack(fill="both", expand=True)
+
+    # Trading Post tab
+    mt = ttk.Frame(nb, padding=10)
+    nb.add(mt, text="Trading Post")
+    row = ttk.Frame(mt); row.pack(fill="x")
+    w["mq"] = tk.StringVar()
+    mqe = ttk.Entry(row, textvariable=w["mq"])
+    mqe.pack(side="left", fill="x", expand=True)
+    buttons = []
+    b = ttk.Button(row, text="Search", command=lambda: model.market_load(False)); b.pack(side="left", padx=(6, 0)); buttons.append(b)
+    b = ttk.Button(row, text="Refresh", command=lambda: model.market_load(False)); b.pack(side="left", padx=(6, 0)); buttons.append(b)
+    b = ttk.Button(row, text="My Orders", command=lambda: model.market_load(True)); b.pack(side="left", padx=(6, 0)); buttons.append(b)
+    mqe.bind("<Return>", lambda _e: model.market_load(False))
+    mtabs = ttk.Notebook(mt)
+    mtabs.pack(fill="both", expand=True, pady=(8, 0))
+    w["mtabs"] = mtabs
+    f1, w["mtree"] = tree(mtabs, MARKET_COLS)
+    mtabs.add(f1, text="Listings")
+    f2, w["otree"] = tree(mtabs, MINE_COLS)
+    mtabs.add(f2, text="My Orders")
+    row = ttk.Frame(mt); row.pack(fill="x", pady=(8, 0))
+    ttk.Label(row, text="Buy quantity").pack(side="left")
+    w["buyqty"] = tk.StringVar(value="1")
+    ttk.Entry(row, textvariable=w["buyqty"], width=6).pack(side="left", padx=(6, 8))
+    b = ttk.Button(row, text="Buy selected", command=lambda: model.market_buy()); b.pack(side="left", padx=(0, 16)); buttons.append(b)
+    b = ttk.Button(row, text="Cancel selected order", command=lambda: model.market_cancel()); b.pack(side="left"); buttons.append(b)
+    ttk.Label(mt, text="SELL FROM YOUR BAG").pack(anchor="w", pady=(10, 0))
+    ttk.Label(mt, text=TRADE_BAG_NOTE, style="Muted.TLabel").pack(anchor="w")
+    row = ttk.Frame(mt); row.pack(fill="x", pady=(4, 0))
+    for label, key, default, width in (("Bag slot", "sellslot", "", 6), ("Quantity", "sellqty", "1", 6),
+                                       ("Price each (coins)", "sellprice", "", 10)):
+        ttk.Label(row, text=label).pack(side="left", padx=(0, 4))
+        w[key] = tk.StringVar(value=default)
+        ttk.Entry(row, textvariable=w[key], width=width).pack(side="left", padx=(0, 10))
+    ttk.Label(row, text="Duration").pack(side="left", padx=(0, 4))
+    w["days"] = ttk.Combobox(row, state="readonly", width=9, values=[f"{d} day" + ("" if d == 1 else "s") for d in TRADE_DURATIONS])
+    w["days"].current(TRADE_DURATIONS.index(14))
+    w["days"].pack(side="left", padx=(0, 10))
+    ttk.Label(row, text="Settlement (optional)").pack(side="left", padx=(0, 4))
+    w["sellsettle"] = tk.StringVar()
+    ttk.Entry(row, textvariable=w["sellsettle"], width=8).pack(side="left", padx=(0, 10))
+    b = ttk.Button(row, text="Sell", command=lambda: model.market_sell()); b.pack(side="left"); buttons.append(b)
+    w["mstatus"] = ttk.Label(mt, text="", wraplength=1100, justify="left")
+    w["mstatus"].pack(anchor="w", pady=(8, 0))
+
+    # Storage tab
+    st = ttk.Frame(nb, padding=10)
+    nb.add(st, text="Storage")
+    row = ttk.Frame(st); row.pack(fill="x")
+    ttk.Label(row, text="Settlement").pack(side="left", padx=(0, 6))
+    w["shed"] = ttk.Combobox(row, state="readonly", width=36)
+    w["shed"].pack(side="left", fill="x", expand=True)
+    b = ttk.Button(row, text="Refresh", command=lambda: model.storage_refresh()); b.pack(side="left", padx=(6, 0)); buttons.append(b)
+    f3, w["stree"] = tree(st, STORAGE_COLS, height=12)
+    f3.pack(fill="both", expand=True, pady=(8, 0))
+    row = ttk.Frame(st); row.pack(fill="x", pady=(8, 0))
+    ttk.Label(row, text="Withdraw quantity (blank = all)").pack(side="left", padx=(0, 4))
+    w["wdqty"] = tk.StringVar()
+    ttk.Entry(row, textvariable=w["wdqty"], width=8).pack(side="left", padx=(0, 8))
+    b = ttk.Button(row, text="Withdraw selected", command=lambda: model.storage_withdraw()); b.pack(side="left", padx=(0, 20)); buttons.append(b)
+    ttk.Label(row, text="Search storage").pack(side="left", padx=(0, 4))
+    w["sq"] = tk.StringVar()
+    sqe = ttk.Entry(row, textvariable=w["sq"], width=22)
+    sqe.pack(side="left", padx=(0, 6))
+    sqe.bind("<Return>", lambda _e: model.storage_search())
+    b = ttk.Button(row, text="Search", command=lambda: model.storage_search()); b.pack(side="left"); buttons.append(b)
+    ttk.Label(st, text="DEPOSIT FROM YOUR BAG").pack(anchor="w", pady=(10, 0))
+    ttk.Label(st, text="Deposits into the settlement picked above. " + TRADE_BAG_NOTE, style="Muted.TLabel").pack(anchor="w")
+    row = ttk.Frame(st); row.pack(fill="x", pady=(4, 0))
+    ttk.Label(row, text="Bag slot").pack(side="left", padx=(0, 4))
+    w["depslot"] = tk.StringVar()
+    ttk.Entry(row, textvariable=w["depslot"], width=6).pack(side="left", padx=(0, 10))
+    ttk.Label(row, text="Quantity (blank = all)").pack(side="left", padx=(0, 4))
+    w["depqty"] = tk.StringVar()
+    ttk.Entry(row, textvariable=w["depqty"], width=8).pack(side="left", padx=(0, 10))
+    b = ttk.Button(row, text="Deposit", command=lambda: model.storage_deposit()); b.pack(side="left"); buttons.append(b)
+    w["sstatus"] = ttk.Label(st, text="", wraplength=1100, justify="left")
+    w["sstatus"].pack(anchor="w", pady=(8, 0))
+
+    view = _TkTradeView(w)
+    actions = TradeActions(session, lambda fn: win.after(0, fn))
+    model = TradeModel(actions, view)
+    w["model"] = model
+
+    state = {"closed": False, "was_signed": None}
+
+    def refresh_state():
+        if state["closed"]:
+            return
+        signed = actions.signed_in()
+        enabled = signed and not actions.busy and not actions.cooldown_left()
+        for btn in buttons:
+            btn.configure(state="normal" if enabled else "disabled")
+        if not signed and state["was_signed"] is not False:
+            for t in (w["mtree"], w["otree"], w["stree"]):
+                t.delete(*t.get_children())
+            w["mstatus"].configure(text=TRADE_SIGNED_OUT)
+            w["sstatus"].configure(text=TRADE_SIGNED_OUT)
+        state["was_signed"] = signed
+
+    actions.on_state = refresh_state
+
+    def tick():
+        if state["closed"]:
+            return
+        actions.pump()
+        refresh_state()
+        win.after(200, tick)
+
+    def on_shed(_e=None):
+        if not actions.busy:
+            model.storage_load_shed()
+
+    w["shed"].bind("<<ComboboxSelected>>", on_shed)
+
+    def closed():
+        state["closed"] = True
+        win.destroy()
+
+    win.protocol("WM_DELETE_WINDOW", closed)
+    refresh_state()
+    tick()
+    return win
+
+
+class _GtkTradeView:
+    def __init__(self, w):
+        self.w = w
+
+    def market_query(self): return self.w["mq"].get_text()
+    def buy_qty(self): return self.w["buyqty"].get_text()
+    def sell_slot(self): return self.w["sellslot"].get_text()
+    def sell_qty(self): return self.w["sellqty"].get_text()
+    def sell_price(self): return self.w["sellprice"].get_text()
+    def sell_settlement(self): return self.w["sellsettle"].get_text()
+    def storage_query(self): return self.w["sq"].get_text()
+    def withdraw_qty(self): return self.w["wdqty"].get_text()
+    def deposit_slot(self): return self.w["depslot"].get_text()
+    def deposit_qty(self): return self.w["depqty"].get_text()
+
+    def sell_days(self):
+        i = self.w["days"].get_active()
+        return TRADE_DURATIONS[i] if 0 <= i < len(TRADE_DURATIONS) else 14
+
+    def market_status(self, text): self.w["mstatus"].set_text(text)
+    def storage_status(self, text): self.w["sstatus"].set_text(text)
+
+    @staticmethod
+    def _fill(store, rows, cols):
+        store.clear()
+        for idx, r in enumerate(rows):
+            store.append([str(idx)] + [str(r.get(c[0], "")) for c in cols])
+
+    @staticmethod
+    def _sel(tree, rows):
+        model, it = tree.get_selection().get_selected()
+        if it is None:
+            return None
+        try:
+            i = int(model[it][0])
+        except (ValueError, TypeError):
+            return None
+        return rows[i] if 0 <= i < len(rows) else None
+
+    def show_market(self, rows):
+        self._fill(self.w["mstore"], rows, MARKET_COLS)
+        self.w["mtabs"].set_current_page(0)
+
+    def show_mine(self, rows):
+        self._fill(self.w["ostore"], rows, MINE_COLS)
+        self.w["mtabs"].set_current_page(1)
+
+    def selected_market(self): return self._sel(self.w["mtree"], self.w["model"].market_rows)
+    def selected_mine(self): return self._sel(self.w["otree"], self.w["model"].mine_rows)
+    def selected_storage(self): return self._sel(self.w["stree"], self.w["model"].storage_rows)
+
+    def show_storage(self, rows):
+        self._fill(self.w["sstore"], rows, STORAGE_COLS)
+
+    def show_sheds(self, sheds, keep):
+        combo = self.w["shed"]
+        self.w["shed_sync"] = True
+        combo.remove_all()
+        self.w["shed_ids"] = [s["settlementId"] for s in sheds]
+        for s in sheds:
+            combo.append_text(f"{s['name']} ({s['itemCount']})")
+        if sheds:
+            combo.set_active(self.w["shed_ids"].index(keep) if keep in self.w["shed_ids"] else 0)
+        self.w["shed_sync"] = False
+
+    def selected_shed(self):
+        ids = self.w.get("shed_ids") or []
+        i = self.w["shed"].get_active()
+        return ids[i] if 0 <= i < len(ids) else None
+
+
+def open_trade_window_gtk(parent, session: "TradeSession"):
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk, GLib
+
+    win = Gtk.Window(title="Soulwarden Community Edition · Trading Post & Storage")
+    win.set_default_size(1100, 760)
+    if parent is not None:
+        win.set_transient_for(parent)
+    win.maximize()
+    w: dict = {"shed_ids": [], "shed_sync": False}
+
+    def tree(cols):
+        store = Gtk.ListStore(*([str] * (len(cols) + 1)))
+        tv = Gtk.TreeView(model=store)
+        for i, (_key, label, width) in enumerate(cols):
+            col = Gtk.TreeViewColumn(label, Gtk.CellRendererText(), text=i + 1)
+            col.set_resizable(True)
+            col.set_min_width(width)
+            tv.append_column(col)
+        tv.get_selection().set_mode(Gtk.SelectionMode.SINGLE)
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_min_content_height(220)
+        scroll.add(tv)
+        return scroll, tv, store
+
+    def hbox(*items):
+        b = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        for it in items:
+            b.pack_start(it, False, False, 0)
+        return b
+
+    def entry(width=8, text=""):
+        e = Gtk.Entry()
+        e.set_width_chars(width)
+        e.set_text(text)
+        return e
+
+    outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=14)
+    win.add(outer)
+    outer.pack_start(Gtk.Label(label="TRADING POST & STORAGE", xalign=0), False, False, 0)
+    outer.pack_start(Gtk.Label(label="Buy, sell and manage storage for your own character. Sign in with the PvP MATCH panel and log into the game world first.",
+                               xalign=0), False, False, 0)
+    nb = Gtk.Notebook()
+    outer.pack_start(nb, True, True, 0)
+    buttons = []
+
+    def button(text, fn):
+        b = Gtk.Button(label=text)
+        b.connect("clicked", lambda *_: fn())
+        buttons.append(b)
+        return b
+
+    # Trading Post
+    mt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin=10)
+    nb.append_page(mt, Gtk.Label(label="Trading Post"))
+    w["mq"] = Gtk.Entry()
+    w["mq"].set_placeholder_text("Item name (blank lists everything)")
+    search_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+    search_row.pack_start(w["mq"], True, True, 0)
+    search_row.pack_start(button("Search", lambda: model.market_load(False)), False, False, 0)
+    search_row.pack_start(button("Refresh", lambda: model.market_load(False)), False, False, 0)
+    search_row.pack_start(button("My Orders", lambda: model.market_load(True)), False, False, 0)
+    w["mq"].connect("activate", lambda *_: model.market_load(False))
+    mt.pack_start(search_row, False, False, 0)
+    mtabs = Gtk.Notebook()
+    w["mtabs"] = mtabs
+    s1, w["mtree"], w["mstore"] = tree(MARKET_COLS)
+    mtabs.append_page(s1, Gtk.Label(label="Listings"))
+    s2, w["otree"], w["ostore"] = tree(MINE_COLS)
+    mtabs.append_page(s2, Gtk.Label(label="My Orders"))
+    mt.pack_start(mtabs, True, True, 0)
+    w["buyqty"] = entry(6, "1")
+    mt.pack_start(hbox(Gtk.Label(label="Buy quantity"), w["buyqty"], button("Buy selected", lambda: model.market_buy()),
+                       button("Cancel selected order", lambda: model.market_cancel())), False, False, 0)
+    mt.pack_start(Gtk.Label(label="SELL FROM YOUR BAG", xalign=0), False, False, 0)
+    mt.pack_start(Gtk.Label(label=TRADE_BAG_NOTE, xalign=0), False, False, 0)
+    w["sellslot"] = entry(6)
+    w["sellqty"] = entry(6, "1")
+    w["sellprice"] = entry(10)
+    w["days"] = Gtk.ComboBoxText()
+    for d in TRADE_DURATIONS:
+        w["days"].append_text(f"{d} day" + ("" if d == 1 else "s"))
+    w["days"].set_active(TRADE_DURATIONS.index(14))
+    w["sellsettle"] = entry(8)
+    mt.pack_start(hbox(Gtk.Label(label="Bag slot"), w["sellslot"], Gtk.Label(label="Quantity"), w["sellqty"],
+                       Gtk.Label(label="Price each (coins)"), w["sellprice"], Gtk.Label(label="Duration"), w["days"],
+                       Gtk.Label(label="Settlement (optional)"), w["sellsettle"], button("Sell", lambda: model.market_sell())),
+                  False, False, 0)
+    w["mstatus"] = Gtk.Label(label="", xalign=0)
+    w["mstatus"].set_line_wrap(True)
+    mt.pack_start(w["mstatus"], False, False, 0)
+
+    # Storage
+    st = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin=10)
+    nb.append_page(st, Gtk.Label(label="Storage"))
+    w["shed"] = Gtk.ComboBoxText()
+    shed_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+    shed_row.pack_start(Gtk.Label(label="Settlement"), False, False, 0)
+    shed_row.pack_start(w["shed"], True, True, 0)
+    shed_row.pack_start(button("Refresh", lambda: model.storage_refresh()), False, False, 0)
+    st.pack_start(shed_row, False, False, 0)
+    s3, w["stree"], w["sstore"] = tree(STORAGE_COLS)
+    st.pack_start(s3, True, True, 0)
+    w["wdqty"] = entry(8)
+    w["sq"] = entry(22)
+    w["sq"].connect("activate", lambda *_: model.storage_search())
+    st.pack_start(hbox(Gtk.Label(label="Withdraw quantity (blank = all)"), w["wdqty"],
+                       button("Withdraw selected", lambda: model.storage_withdraw()),
+                       Gtk.Label(label="Search storage"), w["sq"], button("Search", lambda: model.storage_search())),
+                  False, False, 0)
+    st.pack_start(Gtk.Label(label="DEPOSIT FROM YOUR BAG", xalign=0), False, False, 0)
+    st.pack_start(Gtk.Label(label="Deposits into the settlement picked above. " + TRADE_BAG_NOTE, xalign=0), False, False, 0)
+    w["depslot"] = entry(6)
+    w["depqty"] = entry(8)
+    st.pack_start(hbox(Gtk.Label(label="Bag slot"), w["depslot"], Gtk.Label(label="Quantity (blank = all)"), w["depqty"],
+                       button("Deposit", lambda: model.storage_deposit())), False, False, 0)
+    w["sstatus"] = Gtk.Label(label="", xalign=0)
+    w["sstatus"].set_line_wrap(True)
+    st.pack_start(w["sstatus"], False, False, 0)
+
+    view = _GtkTradeView(w)
+    actions = TradeActions(session, lambda fn: GLib.idle_add(lambda: (fn(), False)[1]))
+    model = TradeModel(actions, view)
+    w["model"] = model
+    state = {"closed": False, "was_signed": None}
+
+    def refresh_state():
+        if state["closed"]:
+            return
+        signed = actions.signed_in()
+        enabled = signed and not actions.busy and not actions.cooldown_left()
+        for btn in buttons:
+            btn.set_sensitive(enabled)
+        if not signed and state["was_signed"] is not False:
+            for key in ("mstore", "ostore", "sstore"):
+                w[key].clear()
+            w["mstatus"].set_text(TRADE_SIGNED_OUT)
+            w["sstatus"].set_text(TRADE_SIGNED_OUT)
+        state["was_signed"] = signed
+
+    actions.on_state = refresh_state
+
+    def tick():
+        if state["closed"]:
+            return False
+        actions.pump()
+        refresh_state()
+        return True
+
+    def on_shed(_combo):
+        if not w["shed_sync"] and not actions.busy:
+            model.storage_load_shed()
+
+    w["shed"].connect("changed", on_shed)
+
+    def destroyed(*_):
+        state["closed"] = True
+
+    win.connect("destroy", destroyed)
+    win.show_all()
+    refresh_state()
+    GLib.timeout_add(200, tick)
+    return win
 
 def restart_launcher() -> None:
     """Re-exec this GUI so the freshly downloaded soulwarden-launcher-gui.py is loaded."""
@@ -3782,7 +4950,7 @@ def main() -> int:
         except Exception:
             print("gtk3=no")
         print("auto_update_files=" + ",".join(("steam_api64.dll",) + LINUX_UPDATE_FILES))
-        if pvp_selftest() or bug_selftest():
+        if pvp_selftest() or bug_selftest() or trade_selftest():
             print("selftest=failed")
             return 1
         print("selftest=ok")

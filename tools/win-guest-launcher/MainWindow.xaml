@@ -706,12 +706,115 @@
             </UniformGrid>
             <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
               <Button x:Name="PvpJoinButton" Style="{StaticResource GoldOutlineButton}" Content="Join match" Height="34" MinWidth="120" Margin="0,0,8,0" Click="PvpJoinButton_Click" IsEnabled="False"/>
-              <Button x:Name="PvpLeaveButton" Style="{StaticResource GhostButton}" Content="Leave" Height="34" MinWidth="90" Click="PvpLeaveButton_Click" IsEnabled="False"/>
+              <Button x:Name="PvpLeaveButton" Style="{StaticResource GhostButton}" Content="Leave" Height="34" MinWidth="90" Margin="0,0,12,0" Click="PvpLeaveButton_Click" IsEnabled="False"/>
+              <CheckBox x:Name="PvpFlagCheck" Content="PvP flag" VerticalAlignment="Center" Foreground="#D6DCE5" Click="PvpFlagCheck_Click" IsEnabled="False"/>
             </StackPanel>
             <TextBlock x:Name="PvpStatusText" Text="Sign in with your guest account to use PvP matches." Foreground="#D6DCE5" FontSize="12.5" TextWrapping="Wrap"/>
           </StackPanel>
         </Border>
 
+
+        <!-- Phase 20C: Trading Post and Storage (friend-safe guest routes; acts only on your own in-world character) -->
+        <Border x:Name="TradePanel" Style="{StaticResource CardBorderStyle}">
+          <StackPanel>
+            <TextBlock Text="TRADING POST &amp; STORAGE" Style="{StaticResource SectionLabel}" Margin="0,0,0,4"/>
+            <TextBlock Text="Buy, sell and manage storage for your own character. Sign in above and log into the game world first." Foreground="#8D98A8" FontSize="12" Margin="0,0,0,10" TextWrapping="Wrap"/>
+            <TabControl x:Name="TradeTabs" Background="Transparent" BorderBrush="#2E3A4A">
+              <TabItem Header="Trading Post">
+                <StackPanel Margin="4,10,4,4">
+                  <DockPanel Margin="0,0,0,8">
+                    <Button x:Name="MarketMineButton" DockPanel.Dock="Right" Style="{StaticResource GhostButton}" Content="My Orders" Height="34" Margin="8,0,0,0" Click="MarketMineButton_Click" IsEnabled="False"/>
+                    <Button x:Name="MarketRefreshButton" DockPanel.Dock="Right" Style="{StaticResource GhostButton}" Content="Refresh" Height="34" Margin="8,0,0,0" Click="MarketRefreshButton_Click" IsEnabled="False"/>
+                    <Button x:Name="MarketSearchButton" DockPanel.Dock="Right" Style="{StaticResource GoldOutlineButton}" Content="Search" Height="34" Margin="8,0,0,0" Click="MarketSearchButton_Click" IsEnabled="False"/>
+                    <TextBox x:Name="MarketSearchBox" Height="34" KeyDown="MarketSearchBox_KeyDown" ToolTip="Item name to search (blank lists everything)"/>
+                  </DockPanel>
+                  <TabControl x:Name="MarketTabs" Background="Transparent" BorderBrush="#2E3A4A">
+                    <TabItem Header="Listings">
+                      <DataGrid x:Name="MarketGrid" Height="220" Margin="0,6,0,0" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single"
+                                HeadersVisibility="Column" GridLinesVisibility="Horizontal" CanUserAddRows="False" Background="#0E131A" Foreground="#E6E1D6"
+                                RowBackground="#0E131A" AlternatingRowBackground="#141B25" BorderBrush="#2E3A4A">
+                        <DataGrid.Columns>
+                          <DataGridTextColumn Header="Order" Binding="{Binding OrderId}" Width="70"/>
+                          <DataGridTextColumn Header="Item" Binding="{Binding Name}" Width="*"/>
+                          <DataGridTextColumn Header="Qty" Binding="{Binding Quantity}" Width="60"/>
+                          <DataGridTextColumn Header="Price" Binding="{Binding Price}" Width="80"/>
+                          <DataGridTextColumn Header="With tax" Binding="{Binding WithTax}" Width="80"/>
+                          <DataGridTextColumn Header="Gear score" Binding="{Binding GearScore}" Width="80"/>
+                          <DataGridTextColumn Header="Seller" Binding="{Binding Seller}" Width="90"/>
+                        </DataGrid.Columns>
+                      </DataGrid>
+                    </TabItem>
+                    <TabItem Header="My Orders">
+                      <DataGrid x:Name="MyOrdersGrid" Height="220" Margin="0,6,0,0" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single"
+                                HeadersVisibility="Column" GridLinesVisibility="Horizontal" CanUserAddRows="False" Background="#0E131A" Foreground="#E6E1D6"
+                                RowBackground="#0E131A" AlternatingRowBackground="#141B25" BorderBrush="#2E3A4A">
+                        <DataGrid.Columns>
+                          <DataGridTextColumn Header="Order" Binding="{Binding OrderId}" Width="70"/>
+                          <DataGridTextColumn Header="Item" Binding="{Binding Name}" Width="*"/>
+                          <DataGridTextColumn Header="Qty" Binding="{Binding Quantity}" Width="60"/>
+                          <DataGridTextColumn Header="Price" Binding="{Binding Price}" Width="80"/>
+                          <DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="90"/>
+                          <DataGridTextColumn Header="Gear score" Binding="{Binding GearScore}" Width="80"/>
+                        </DataGrid.Columns>
+                      </DataGrid>
+                    </TabItem>
+                  </TabControl>
+                  <StackPanel Orientation="Horizontal" Margin="0,8,0,8">
+                    <TextBlock Text="Buy quantity" Foreground="#8D98A8" FontSize="12" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                    <TextBox x:Name="MarketBuyQtyBox" Width="70" Height="32" Text="1"/>
+                    <Button x:Name="MarketBuyButton" Style="{StaticResource GoldOutlineButton}" Content="Buy selected" Height="32" Margin="8,0,16,0" Click="MarketBuyButton_Click" IsEnabled="False"/>
+                    <Button x:Name="MarketCancelButton" Style="{StaticResource GhostButton}" Content="Cancel selected order" Height="32" Click="MarketCancelButton_Click" IsEnabled="False"/>
+                  </StackPanel>
+                  <TextBlock Text="SELL FROM YOUR BAG" Style="{StaticResource SectionLabel}" Margin="0,4,0,4"/>
+                  <TextBlock Text="Enter the bag slot number shown by your in-game bag. Slots start at 0. This launcher cannot list your bag." Foreground="#8D98A8" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"/>
+                  <WrapPanel>
+                    <StackPanel Margin="0,0,10,6"><TextBlock Text="Bag slot" Foreground="#8D98A8" FontSize="11.5"/><TextBox x:Name="SellBagSlotBox" Width="80" Height="32"/></StackPanel>
+                    <StackPanel Margin="0,0,10,6"><TextBlock Text="Quantity" Foreground="#8D98A8" FontSize="11.5"/><TextBox x:Name="SellQtyBox" Width="80" Height="32" Text="1"/></StackPanel>
+                    <StackPanel Margin="0,0,10,6"><TextBlock Text="Price each (coins)" Foreground="#8D98A8" FontSize="11.5"/><TextBox x:Name="SellPriceBox" Width="120" Height="32"/></StackPanel>
+                    <StackPanel Margin="0,0,10,6"><TextBlock Text="Duration" Foreground="#8D98A8" FontSize="11.5"/><ComboBox x:Name="SellDurationCombo" Width="110" Height="32"/></StackPanel>
+                    <StackPanel Margin="0,0,10,6"><TextBlock Text="Settlement (optional)" Foreground="#8D98A8" FontSize="11.5"/><TextBox x:Name="SellSettlementBox" Width="120" Height="32" ToolTip="Leave blank for the default settlement"/></StackPanel>
+                    <Button x:Name="MarketSellButton" Style="{StaticResource GoldOutlineButton}" Content="Sell" Height="32" MinWidth="90" Margin="0,16,0,6" Click="MarketSellButton_Click" IsEnabled="False"/>
+                  </WrapPanel>
+                  <TextBlock x:Name="MarketStatusText" Text="Sign in with your guest account to use the Trading Post." Foreground="#D6DCE5" FontSize="12.5" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                </StackPanel>
+              </TabItem>
+              <TabItem Header="Storage">
+                <StackPanel Margin="4,10,4,4">
+                  <DockPanel Margin="0,0,0,8">
+                    <Button x:Name="StorageRefreshButton" DockPanel.Dock="Right" Style="{StaticResource GoldOutlineButton}" Content="Refresh" Height="34" Margin="8,0,0,0" Click="StorageRefreshButton_Click" IsEnabled="False"/>
+                    <ComboBox x:Name="StorageShedCombo" Height="34" SelectionChanged="StorageShedCombo_SelectionChanged"/>
+                  </DockPanel>
+                  <DataGrid x:Name="StorageGrid" Height="220" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single"
+                            HeadersVisibility="Column" GridLinesVisibility="Horizontal" CanUserAddRows="False" Background="#0E131A" Foreground="#E6E1D6"
+                            RowBackground="#0E131A" AlternatingRowBackground="#141B25" BorderBrush="#2E3A4A">
+                    <DataGrid.Columns>
+                      <DataGridTextColumn Header="Storage id" Binding="{Binding StorageItemId}" Width="80"/>
+                      <DataGridTextColumn Header="Item" Binding="{Binding ItemId}" Width="*"/>
+                      <DataGridTextColumn Header="Qty" Binding="{Binding Quantity}" Width="60"/>
+                      <DataGridTextColumn Header="Gear score" Binding="{Binding GearScore}" Width="80"/>
+                      <DataGridTextColumn Header="Weight" Binding="{Binding Weight}" Width="70"/>
+                      <DataGridTextColumn Header="Settlement" Binding="{Binding Settlement}" Width="140"/>
+                    </DataGrid.Columns>
+                  </DataGrid>
+                  <WrapPanel Margin="0,8,0,4">
+                    <StackPanel Margin="0,0,10,6"><TextBlock Text="Withdraw quantity (blank = all)" Foreground="#8D98A8" FontSize="11.5"/><TextBox x:Name="StorageWithdrawQtyBox" Width="150" Height="32"/></StackPanel>
+                    <Button x:Name="StorageWithdrawButton" Style="{StaticResource GoldOutlineButton}" Content="Withdraw selected" Height="32" Margin="0,16,20,6" Click="StorageWithdrawButton_Click" IsEnabled="False"/>
+                    <StackPanel Margin="0,0,10,6"><TextBlock Text="Search storage" Foreground="#8D98A8" FontSize="11.5"/><TextBox x:Name="StorageSearchBox" Width="180" Height="32" KeyDown="StorageSearchBox_KeyDown"/></StackPanel>
+                    <Button x:Name="StorageSearchButton" Style="{StaticResource GhostButton}" Content="Search" Height="32" Margin="0,16,0,6" Click="StorageSearchButton_Click" IsEnabled="False"/>
+                  </WrapPanel>
+                  <TextBlock Text="DEPOSIT FROM YOUR BAG" Style="{StaticResource SectionLabel}" Margin="0,4,0,4"/>
+                  <TextBlock Text="Deposits into the settlement picked above. Enter the bag slot number shown by your in-game bag. Slots start at 0. This launcher cannot list your bag." Foreground="#8D98A8" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"/>
+                  <WrapPanel>
+                    <StackPanel Margin="0,0,10,6"><TextBlock Text="Bag slot" Foreground="#8D98A8" FontSize="11.5"/><TextBox x:Name="StorageDepositSlotBox" Width="80" Height="32"/></StackPanel>
+                    <StackPanel Margin="0,0,10,6"><TextBlock Text="Quantity (blank = all)" Foreground="#8D98A8" FontSize="11.5"/><TextBox x:Name="StorageDepositQtyBox" Width="140" Height="32"/></StackPanel>
+                    <Button x:Name="StorageDepositButton" Style="{StaticResource GoldOutlineButton}" Content="Deposit" Height="32" MinWidth="90" Margin="0,16,0,6" Click="StorageDepositButton_Click" IsEnabled="False"/>
+                  </WrapPanel>
+                  <TextBlock x:Name="StorageStatusText" Text="Sign in with your guest account to use storage." Foreground="#D6DCE5" FontSize="12.5" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                </StackPanel>
+              </TabItem>
+            </TabControl>
+          </StackPanel>
+        </Border>
 
         <!-- Phase 19B: bug report hotkey -->
         <Border x:Name="BugReportPanel" Style="{StaticResource CardBorderStyle}">
@@ -741,8 +844,8 @@
             <TextBlock Text="SERVER CONNECTION &amp; PLAYER" Style="{StaticResource SectionLabel}" Margin="0,0,0,10"/>
 
             <UniformGrid Columns="3" Margin="0,0,0,10">
-              <RadioButton x:Name="TsRadio" Style="{StaticResource Segment}" GroupName="Conn" Content="Tailscale" Tag="enter Tailscale IP · remote" Checked="Conn_Checked"/>
-              <RadioButton x:Name="LanRadio" Style="{StaticResource Segment}" GroupName="Conn" Content="LAN" Tag="127.0.0.1 · local / LAN" Checked="Conn_Checked"/>
+              <RadioButton x:Name="TsRadio" Style="{StaticResource Segment}" GroupName="Conn" Content="Tailscale" Tag="203.0.113.10 · away from home" Checked="Conn_Checked"/>
+              <RadioButton x:Name="LanRadio" Style="{StaticResource Segment}" GroupName="Conn" Content="LAN" Tag="127.0.0.1 · home network" Checked="Conn_Checked"/>
               <RadioButton x:Name="CustomRadio" Style="{StaticResource Segment}" GroupName="Conn" Content="Custom" Tag="enter host &amp; ports" Margin="0" Checked="Conn_Checked"/>
             </UniformGrid>
 

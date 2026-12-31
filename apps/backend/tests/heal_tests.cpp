@@ -641,6 +641,51 @@ void heal_base_level(const Options&) {
           "200 more Intelligence: the same heal base (no Intelligence part; a heal scales with Focus)");
 }
 
+/** P20B1A: Sacred Ground at the aimed point of the client, clamped to its range, or at the caster with no target. */
+void p20b1_sacred_ground_aim(const Options&) {
+    struct Trial {
+        bool target;
+        float dx;
+        float dy;
+        bool self;
+        float expectedX;
+        float expectedY;
+        const char* text;
+    };
+    const Trial trials[] = {
+        {true, 6.0F, 8.0F, false, 6.0F, 8.0F, "Sacred Ground lands at the aimed point of the client"},
+        {true, 30.0F, 40.0F, false, 15.0F, 20.0F, "Sacred Ground 50 m away is clamped to the 25 m range of its spell"},
+        {false, 0.0F, 0.0F, false, 0.0F, 0.0F, "Sacred Ground with no target data lands at the caster"},
+        {true, 6.0F, 8.0F, true, 0.0F, 0.0F, "the self cast of Sacred Ground lands at the caster"},
+    };
+    for (const Trial& trial : trials) {
+        HealShop shop;
+        shop.staff(*shop.character(), kSacredNode);
+        const state::WorldPosition caster = shop.character()->position;
+        shop.walker.press(0);
+        InputEntry confirm = shop.walker.entry({trial.self ? kSelfTargetBit : kActionAttack});
+        if (trial.target) {
+            confirm.targetKind = 0;
+            confirm.targetPosition = std::array<float, 3>{caster.x + trial.dx, caster.y + trial.dy, caster.z};
+            const auto decoded = server::rep::read_client_input(input_entry_body(confirm));
+            check(decoded && !decoded->steps.empty() && decoded->steps.front().hasTarget
+                      && near(decoded->steps.front().targetX, caster.x + trial.dx, 0.01F)
+                      && near(decoded->steps.front().targetY, caster.y + trial.dy, 0.01F)
+                      && near(decoded->steps.front().targetZ, caster.z, 0.05F),
+                  "the input reader keeps the world position of the target data");
+        }
+        shop.walker.send(confirm);
+        world::Entity* area = shop.wait_spell(20);
+        check(area != nullptr && near(area->position.x, caster.x + trial.expectedX, 0.05F)
+                  && near(area->position.y, caster.y + trial.expectedY, 0.05F),
+              trial.text);
+        if (area != nullptr) {
+            note("Sacred Ground offset: " + std::to_string(area->position.x - caster.x) + ", "
+                 + std::to_string(area->position.y - caster.y));
+        }
+    }
+}
+
 } // namespace
 
 std::vector<Case> heal_cases() {
@@ -655,7 +700,8 @@ std::vector<Case> heal_cases() {
             {"HE9", "heals: the load of 100 healers in a world of 4,000 creatures and 400 far characters, with a time limit", heal_load},
             {"HE10", "heals: the list of the rules with OnHealed", heal_rules},
             {"HE11", "heals: the aim of Divine Embrace: the confirm of its session, its end, the key with the self cast input", heal_aim},
-            {"HE12", "heals: the level part of the heal base, and no Intelligence part", heal_base_level}};
+            {"HE12", "heals: the level part of the heal base, and no Intelligence part", heal_base_level},
+            {"P20B1A", "heals: Sacred Ground at the aimed point, clamped to its range, or at the caster", p20b1_sacred_ground_aim}};
 }
 
 } // namespace soulwarden::backend::tests

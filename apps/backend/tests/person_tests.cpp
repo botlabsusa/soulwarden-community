@@ -625,6 +625,27 @@ void requirement_rules(const Options&) {
     check(anyServices.services == std::vector<std::uint32_t>{4}, "a state of Any: the faction selection only (the board needs the faction)");
 }
 
+/** P20B1B: the Inn option of an innkeeper (action 70) is accepted. */
+void p20b1_inn_screen(const Options&) {
+    PersonShop shop;
+    check(set_person_data(shop.host.interactions, 0, true), "the innkeeper has the option OpenInnScreen");
+    shop.enter();
+    shop.request(shop.clientA, shop.talk(kInnkeeper));
+    shop.close(kCharacterA, kInnkeeper);
+    const std::size_t from = shop.clientA.got.size();
+    shop.request(shop.clientA, block_for(shop.host.interactions, kInnkeeper, 1));
+    const world::Entity* a = shop.entity(kCharacterA);
+    check(replies(shop.clientA, from) == std::vector<std::pair<unsigned, unsigned>>{{70U, 1U}},
+          "OpenInnScreen (action 70) is accepted (3743 result 1), not refused");
+    check(a != nullptr && a->interaction, "the accepted inn use is the interaction of the character");
+    // The artificer does not offer the inn option.
+    shop.end_block(shop.clientA);
+    const std::size_t other = shop.clientA.got.size();
+    shop.request(shop.clientA, block_for(shop.host.interactions, kArtificer, 1));
+    const auto refused = replies(shop.clientA, other);
+    check(refused.empty() || refused.front().second != 1U, "a person without the inn option does not open the inn screen");
+}
+
 } // namespace
 
 std::vector<Case> person_cases() {
@@ -636,7 +657,8 @@ std::vector<Case> person_cases() {
             {"NC6", "persons (2.5c, I5): requests that are not correct change nothing for both characters; no alias", refusals},
             {"NC7", "persons (2.5c, I6): 2,000 and 200,000 authored person slots, 20,000 requests; no tick scan", load},
             {"NC8", "persons (2.5c, I3): the rule of each requirement (faction, cooldown, objectives, progression, ProvidedTopics, services)",
-             requirement_rules}};
+             requirement_rules},
+            {"P20B1B", "persons: OpenInnScreen (action 70) of an innkeeper is accepted", p20b1_inn_screen}};
 }
 
 } // namespace soulwarden::backend::tests

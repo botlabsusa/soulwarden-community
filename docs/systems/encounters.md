@@ -618,6 +618,32 @@ mode root slices and of the encounter slices, and the live runs of stage QG9b. E
 - The modes of stage BT3: QuestIsabella runs (the tree `boss/isabella` sends its seven events); the table of the modes and the causes of
   the others is in [Instances](instances.md).
 
+## The 10 refused quest encounters (Phase 20D-1)
+
+Since Phase 20D-1 the runner takes all 87 main-world quest encounter recipes (before: 77 taken, 10 refused). The changes are at load
+time; the game data files stay as they are. Each stand-in creature (gamedata/creature_data.cpp) replaces only a member that has no kind,
+in the one recipe that uses that member. It shows the body of a creature that the client shows, keeps the vitals row and the category of
+the authored member (so its kills and quest drops count for the same quest tasks), and has scaled health. The stage changes
+(gamedata/encounter_data.cpp, `normalize_refused_quest_encounter`) match one recipe slice each. Cases P20D1A, P20D1B, P20D1C.
+
+| Encounter | Quest | Change |
+| --- | --- | --- |
+| Enc_WorldEvent_09A_S13_GazsalaThiss | 09A_S13_FightLizardAvatar | Stand-in: Gazsala (armored dragon, not shown) uses the mammoth boss body (Mahantaram), level 66, health factor 6. The summon object stays the start. |
+| Enc_WorldEvent_09A_S3_WoundedHercyne | 09A_S3_HuntHercyne | Stand-in: the wounded Hercyne reindeer uses the Medusa intro reindeer minion body, level 62, health factor 2. |
+| Enc_WorldEvent_NH_Quest_28006_CorruptedTree | Quest_28006 | Stand-in: the two inquisitor flamekeepers use the inquisitor cleric body, level 65. |
+| Enc_WorldEvent_Master_Brazier2 | 99A_MSQ_10_GetCrosspiece | Stand-in: the nested brazier encounters become a timed stage of 10 seconds; the nested braziers and the door visuals are not made. Then the door opens as before. |
+| Enc_DW_Gimmick_Settlement_RotatingBookcase | 99B_MSQ_04_corruptedresources | Fix: the parent prefab spawner starts when a player comes near; the original destructible torch stays. |
+| Enc_WorldEvent_Carmilla_Mindthief | Quest_18028 | Stand-in: one phase. Carmilla and her minions use the Archive Mind Thief body; Carmilla is level 68 with health factor 4. Her kill ends the first stage, and the later phase stages are short waits. |
+| Enc_Defense_09A_M5_WaveEvent | 09A_M5_DefendSettlement | Stand-in: the two waits for Gatherable_Complete end when a player is within 30 m of the encounter; the Hercyne boars use the Medusa intro boar minion body, level 63, health factor 1.5. |
+| Enc_WorldEvent_09A_S16_HercyneBoarNamed | 09A_S16_DestroyAbomination | Stand-in: the named Hercyne boar uses the Medusa intro boar minion body, level 63, health factor 3. The switch stays the start. |
+| Enc_WorldEvent_09A_S17_WagonAttack | 09A_S17_EstablishDefenses | Stand-in: the Hercyne reindeer uses the Medusa intro reindeer minion body, level 63, health factor 2. The other waves stay. |
+| Enc_WorldEvent_Bathory_Guardian | Quest_20003 | Fix and stand-in: the parent prefab spawner starts when a player comes near. The first stage ends with the kills of 3 meatbag thralls (the rescue objects are still made), which use the Bathory thrall aggressor body, level 67. The Bathory guardian itself is the authored creature. |
+
+Quest support went from 1,899 to 1,906, with no quest lost and no supported quest stranded: 09A_S3_HuntHercyne,
+09A_S13_FightLizardAvatar, 09A_S16_DestroyAbomination, 09A_S17_EstablishDefenses, Objective_Artifact_Set1_HeavyChest, Quest_18028, and
+Quest_20003. 09A_S17 still lists its dummy pin task (no TP_TargetTag) as blocked. 09A_M5_DefendSettlement stays unsupported: the items
+09A_M5_MulchInnards (the drop of fl_hercyne_corvid_09fl02b) and 09A_M5_Glue (a recipe ingredient) still have no source.
+
 ## Commands
 
 - `tools/world encounter CHARACTER [METERS]` (route `GET /v1/dev/encounters`; the admin state member `encounters`, 200 m): the instances

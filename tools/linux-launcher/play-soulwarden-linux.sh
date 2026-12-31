@@ -58,7 +58,7 @@ Soulwarden Linux launcher (Steam-free)
 
 Usage: play-soulwarden-linux.sh [options] [-- extra game arguments]
 
-  --mode lan|tailscale|custom   Server preset (lan = 127.0.0.1, tailscale = 203.0.113.10; use --server for your own address)
+  --mode lan|tailscale|custom   Server preset (lan = 127.0.0.1, tailscale = 203.0.113.10)
   --server URL|HOST[:PORT]      Custom server (implies --mode custom), e.g. http://host:32200
   --game-dir PATH               New World build 22469132 folder (contains Bin64/NewWorld.exe)
   --proton auto|bundled|cachyos|PATH

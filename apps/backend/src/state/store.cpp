@@ -16,7 +16,7 @@
 namespace soulwarden::backend::state {
 namespace {
 
-constexpr int kSchemaVersion = 34;
+constexpr int kSchemaVersion = 35;
 
 constexpr const char* kMigration28GuestAccounts = R"sql(
 CREATE TABLE IF NOT EXISTS guest_accounts(
@@ -119,6 +119,17 @@ CREATE TABLE IF NOT EXISTS character_camp_binds (
     y REAL NOT NULL,
     z REAL NOT NULL,
     bound_at_ms INTEGER NOT NULL DEFAULT 0
+);
+)sql";
+
+/** Phase 20B-3: the latest client settings payload of each character and message type (2515 PlayerSettings, 4272 Traversal). */
+constexpr const char* kMigration35ClientSettings = R"sql(
+CREATE TABLE IF NOT EXISTS character_client_settings (
+    character_id TEXT NOT NULL,
+    message_type INTEGER NOT NULL,
+    payload BLOB NOT NULL,
+    updated_at_ms INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (character_id, message_type)
 );
 )sql";
 
@@ -1170,6 +1181,13 @@ bool Store::migrate() {
     }
     if (version < 34) {
         if (!execute("BEGIN IMMEDIATE") || !execute(kMigration34TitlesAndCampBinds) || !execute("PRAGMA user_version=34")
+            || !execute("COMMIT")) {
+            (void)execute("ROLLBACK");
+            return false;
+        }
+    }
+    if (version < 35) {
+        if (!execute("BEGIN IMMEDIATE") || !execute(kMigration35ClientSettings) || !execute("PRAGMA user_version=35")
             || !execute("COMMIT")) {
             (void)execute("ROLLBACK");
             return false;
@@ -4640,6 +4658,43 @@ std::vector<std::string> Store::list_daily_trial_claims(std::string_view charact
         modes.push_back(column_text(statement.handle, 0));
     }
     return modes;
+}
+
+std::optional<std::vector<std::uint8_t>> Store::client_settings(const std::string& characterId, std::uint32_t messageType) {
+    std::lock_guard lock(m_mutex);
+    if (m_database == nullptr) {
+        return std::nullopt;
+    }
+    Statement statement(m_database, "SELECT payload FROM character_client_settings WHERE character_id=?1 AND message_type=?2");
+    statement.bind(1, characterId);
+    sqlite3_bind_int64(statement.handle, 2, static_cast<sqlite3_int64>(messageType));
+    if (sqlite3_step(statement.handle) != SQLITE_ROW) {
+        return std::nullopt;
+    }
+    const auto* bytes = static_cast<const std::uint8_t*>(sqlite3_column_blob(statement.handle, 0));
+    const int size = sqlite3_column_bytes(statement.handle, 0);
+    if (bytes == nullptr || size <= 0) {
+        return std::vector<std::uint8_t>{};
+    }
+    return std::vector<std::uint8_t>(bytes, bytes + size);
+}
+
+bool Store::set_client_settings(const std::string& characterId, std::uint32_t messageType, std::span<const std::uint8_t> payload,
+                                std::int64_t updatedAtMs) {
+    std::lock_guard lock(m_mutex);
+    if (m_database == nullptr || !begin_write()) {
+        return false;
+    }
+    Statement statement(m_database, "INSERT INTO character_client_settings(character_id, message_type, payload, updated_at_ms) "
+                                    "VALUES(?1,?2,?3,?4) ON CONFLICT(character_id, message_type) DO UPDATE SET "
+                                    "payload=excluded.payload, updated_at_ms=excluded.updated_at_ms");
+    statement.bind(1, characterId);
+    sqlite3_bind_int64(statement.handle, 2, static_cast<sqlite3_int64>(messageType));
+    sqlite3_bind_blob(statement.handle, 3, payload.data(), static_cast<int>(payload.size()), SQLITE_TRANSIENT);
+    sqlite3_bind_int64(statement.handle, 4, static_cast<sqlite3_int64>(updatedAtMs));
+    const bool ok = sqlite3_step(statement.handle) == SQLITE_DONE;
+    return end_write(ok);
+    return ok;
 }
 
 } // namespace soulwarden::backend::state

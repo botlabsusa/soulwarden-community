@@ -5,7 +5,7 @@ using System.Text.Json;
 namespace SoulwardenGuestLauncher;
 
 /// <summary>Result of a guest PvP call (Phase 18C). <see cref="StatusCode"/> is 0 when the server could not be reached.</summary>
-public sealed record PvpGuestResult(bool Ok, int StatusCode, string Body, string Message)
+public sealed record PvpGuestResult(bool Ok, int StatusCode, string Body, string Message, string? RetryAfter = null)
 {
     /// <summary>Short, friendly text for the PvP panel.</summary>
     public string FriendlyMessage()
@@ -16,11 +16,14 @@ public sealed record PvpGuestResult(bool Ok, int StatusCode, string Body, string
             0 => "Could not reach the Soulwarden server (" + Message + ").",
             401 => "Your sign-in has expired. Please sign in again.",
             403 => "The server refused this request.",
-            409 => "Log into the game world first.",
-            429 => "Too many PvP requests. Wait 10 seconds and try again.",
+            409 => string.IsNullOrWhiteSpace(Message) ? "Log into the game world first." : Message,
+            429 => "Too many PvP requests. Wait " + RetryAfterSeconds() + " seconds and try again.",
             _ => string.IsNullOrWhiteSpace(Message) ? $"PvP request failed (HTTP {StatusCode})." : Message,
         };
     }
+
+    public int RetryAfterSeconds()
+        => int.TryParse(RetryAfter, out int s) && s > 0 ? s : 10;
 }
 
 public static partial class GuestApiClient
@@ -53,6 +56,39 @@ public static partial class GuestApiClient
     public static Task<PvpGuestResult> GetPvpStatusAsync(string host, string httpPort, string sessionToken, CancellationToken ct = default)
         => SendPvpAsync(HttpMethod.Get, host, httpPort, sessionToken, "/v1/pvp/status", null, ct);
 
+    /// <summary>POST /v1/pvp/flag with body exactly {"enabled":true|false}.</summary>
+    public static Task<PvpGuestResult> SetPvpFlagAsync(string host, string httpPort, string sessionToken, bool enabled, CancellationToken ct = default)
+        => SendPvpAsync(HttpMethod.Post, host, httpPort, sessionToken, "/v1/pvp/flag", enabled ? "{\"enabled\":true}" : "{\"enabled\":false}", ct);
+
+    public static bool? ReadPvpFlag(string json)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object || !doc.RootElement.TryGetProperty("flag", out var flag) || flag.ValueKind != JsonValueKind.Object)
+                return null;
+            if (flag.TryGetProperty("pvpFlag", out var on) && (on.ValueKind == JsonValueKind.True || on.ValueKind == JsonValueKind.False))
+                return on.GetBoolean();
+            return null;
+        }
+        catch { return null; }
+    }
+
+    public static string FormatPvpFlag(string json)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object || !doc.RootElement.TryGetProperty("flag", out var flag) || flag.ValueKind != JsonValueKind.Object)
+                return "";
+            bool pending = flag.TryGetProperty("pending", out var p) && p.ValueKind == JsonValueKind.True;
+            bool on = flag.TryGetProperty("pvpFlag", out var f) && f.ValueKind == JsonValueKind.True;
+            if (pending) return on ? "PvP flag: on, turning off." : "PvP flag: off, turning on.";
+            return on ? "PvP flag: on." : "PvP flag: off.";
+        }
+        catch { return ""; }
+    }
+
     private static async Task<PvpGuestResult> SendPvpAsync(HttpMethod method, string host, string httpPort, string sessionToken,
                                                           string path, string? body, CancellationToken ct)
     {
@@ -68,10 +104,13 @@ public static partial class GuestApiClient
             using var resp = await ApiHttp.SendAsync(req, ct);
             string text = await resp.Content.ReadAsStringAsync(ct);
             int code = (int)resp.StatusCode;
+            string? retry = resp.Headers.RetryAfter?.Delta is TimeSpan delta ? ((int)Math.Ceiling(delta.TotalSeconds)).ToString() : resp.Headers.RetryAfter?.ToString();
+            if (resp.Headers.TryGetValues("Retry-After", out var values))
+                retry = values.FirstOrDefault() ?? retry;
             if (resp.IsSuccessStatusCode)
-                return new PvpGuestResult(true, code, text, "");
+                return new PvpGuestResult(true, code, text, "", retry);
             string msg = ReadPvpMessage(text);
-            return new PvpGuestResult(false, code, text, msg);
+            return new PvpGuestResult(false, code, text, msg, retry);
         }
         catch (Exception ex)
         {
@@ -129,7 +168,8 @@ public static partial class GuestApiClient
                     parts.Add($"{PvpModeLabel(m)} {GetLong(q, m)}");
                 queues = "  ·  Queued players: " + string.Join(", ", parts);
             }
-            return (string.IsNullOrEmpty(prefix) ? "" : prefix + " ") + head + queues;
+            string flagText = FormatPvpFlag(json);
+            return (string.IsNullOrEmpty(prefix) ? "" : prefix + " ") + head + queues + (flagText.Length == 0 ? "" : "  ·  " + flagText);
         }
         catch
         {
@@ -149,3 +189,4 @@ public static partial class GuestApiClient
     private static string Num(JsonElement el)
         => el.ValueKind == JsonValueKind.Number ? el.GetRawText() : "0";
 }
+

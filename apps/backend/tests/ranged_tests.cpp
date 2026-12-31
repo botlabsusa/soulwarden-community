@@ -117,9 +117,15 @@ void ranged_data(const Options& options) {
         json other = boss;
         other["slices"][0]["path"] = "slices/characters/namedcharacters/test_boss.dynamicslice";
         gamedata::CreatureData undeclared;
+        // Phase 20E: another slice with no attack now gets a generic basic shot too. A slice that cannot see gets none.
+        json blind = other;
+        blind["slices"][0]["behavior"]["sight"][1] = 0.0;
+        gamedata::CreatureData unseeing;
         check(load(boss, declared) && declared.slices()[0].basicShot == 1U && declared.slices()[0].caster && declared.slices()[0].fights()
-                  && load(other, undeclared) && !undeclared.slices()[0].basicShot && !undeclared.slices()[0].fights(),
-              "a declared boss slice (Medusa) casts its declared action as a caster; the same actions of an other slice give no shot");
+                  && load(other, undeclared) && undeclared.slices()[0].basicShot == 1U && undeclared.slices()[0].caster
+                  && undeclared.slices()[0].fights()
+                  && load(blind, unseeing) && !unseeing.slices()[0].basicShot && !unseeing.slices()[0].fights(),
+              "a declared boss slice (Medusa) casts its declared action as a caster; another slice gets the generic shot, and a blind one gets none");
     }
     const auto refused = [&](const std::function<void(json&)>& change, const char* what) {
         json bad = document;

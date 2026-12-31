@@ -30,9 +30,14 @@ namespace soulwarden::backend::server::rep {
 inline constexpr std::uint32_t kTypeCraftRequest = 2997;            // CraftingComponentServerFacet_SetCraftingDetails
 inline constexpr std::uint32_t kTypeCraftCancel = 2999;             // CraftingComponentServerFacet_CancelCrafting
 inline constexpr std::uint32_t kTypeCraftProgress = 2993;           // CraftingComponentClientFacet_OnCraftingProgressUpdate
+inline constexpr std::uint32_t kTypeSetReplicateStorage = 387;      // GlobalStorageComponentServerFacet_SetReplicateStorage
+inline constexpr std::uint32_t kTypeUpdateStorageSession = 1512;    // GlobalStorageComponentServerFacet_UpdateStorageSession
 inline constexpr std::uint32_t kTypeStorageSearch = 7044;           // GlobalStorageComponentServerFacet_RequestSearchStorage
 inline constexpr std::uint32_t kTypeStorageSearchReplicate = 7039;  // GlobalStorageComponentServerFacet_RequestReplicateStorageSearchResults
 inline constexpr std::uint32_t kTypeStorageSearchResults = 7046;    // GlobalStorageComponentClientFacet_ReceiveStorageSearchResults
+inline constexpr std::uint32_t kTypeStorageSearchReady = 7047;      // GlobalStorageComponentClientFacet_OnStorageSearchResponseReady
+inline constexpr std::uint32_t kTypeStorageSearchItems = 7048;      // GlobalStorageComponentClientFacet_ReceiveStorageSearchItems
+inline constexpr std::uint32_t kTypeStorageItemSimple = 7049;       // Javelin::StorageItemSimple
 
 /**
  * The components of the player slice (slice-ids.json) that receive the crafting messages and the storage search (live checks L2 and L3:
@@ -61,7 +66,25 @@ struct StorageSearch {
 /** @return The body of 2993 for the Crafting facet of a character. */
 [[nodiscard]] hub::Bytes craft_progress_body(std::uint64_t target, std::uint64_t entity, const std::string& recipe, std::uint32_t completed,
                                              std::uint32_t total);
-/** @return The body of 7046 with no result (the bag-only storage search of the crafting screen; no stage 5.2 storage). */
-[[nodiscard]] hub::Bytes storage_search_result_body(std::uint64_t target, std::uint64_t entity, const std::array<std::uint8_t, 16>& uuid);
+/** Requests 387 SetReplicateStorage and 1512 UpdateStorageSession: facet header (16) + 16-byte storage id = 32 bytes. */
+struct StorageIdRequest {
+    FacetCall call;
+    std::array<std::uint8_t, 16> storageId{};
+};
+[[nodiscard]] std::optional<StorageIdRequest> read_storage_id_request(std::span<const std::uint8_t> body);
+
+/** One Javelin::StorageItemSimple entry (class 7049) inside 7046 / 7048. */
+struct StorageSearchItem {
+    std::uint32_t itemCrc{0};
+    std::uint32_t quantity{0};
+};
+
+/** @return The body of 7046 ReceiveStorageSearchResults (empty by default, or with StorageItemSimple class 7049 entries). */
+[[nodiscard]] hub::Bytes storage_search_result_body(std::uint64_t target, std::uint64_t entity, const std::array<std::uint8_t, 16>& uuid,
+                                                    std::span<const StorageSearchItem> items = {});
+
+/** @return The body of 7048 ReceiveStorageSearchItems (header, uuid, indexed polymorphic items, page u32, done bool). */
+[[nodiscard]] hub::Bytes storage_search_items_body(std::uint64_t target, std::uint64_t entity, const std::array<std::uint8_t, 16>& uuid,
+                                                   std::span<const StorageSearchItem> items, std::uint32_t page = 0, bool done = true);
 
 } // namespace soulwarden::backend::server::rep

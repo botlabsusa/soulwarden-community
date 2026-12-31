@@ -1,4 +1,5 @@
 // Phase 18C: friend-safe guest PvP endpoints (POST /v1/pvp/join, POST /v1/pvp/leave, GET /v1/pvp/status).
+// Phase 20A: POST /v1/pvp/flag sets the open-world PvP flag of the caller, and status reports it.
 //
 // A guest launcher of a signed-in friend calls these routes with its guest session (X-Soulwarden-Session or
 // Authorization: Bearer). A route acts only on the in-world character of the account of that session: it never takes a
@@ -20,6 +21,7 @@
 #include "core/logging/log.h"
 #include "server/http/routes.h"
 #include "service/guest_auth.h"
+#include "world/factions.h"
 #include "world/instances.h"
 
 namespace soulwarden::backend::server::http {
@@ -149,6 +151,8 @@ json queues_json(const world::PvpModeStatus& status) {
     return queues;
 }
 
+void add_flag_json(json& reply, const world::Entity* entity);
+
 /** The state of one character, without the ids of other characters. World thread. */
 json character_state_json(world::World& target, const std::string& character) {
     const world::PvpModeStatus st = target.instances().pvp_mode_status(character);
@@ -192,7 +196,20 @@ json character_state_json(world::World& target, const std::string& character) {
             inst.pvpMatch.finished ? 0 : std::max<std::int64_t>(0, std::chrono::duration_cast<std::chrono::seconds>(left).count());
     }
     reply["queues"] = queues_json(st);
+    add_flag_json(reply, target.find_character(character));
     return reply;
+}
+
+/** Phase 20A: the open-world PvP flag of the caller. World thread. */
+void add_flag_json(json& reply, const world::Entity* entity) {
+    json flag = {{"pvpFlag", false}, {"ffaFlag", false}, {"pending", false}, {"pendingTimepointNs", 0ULL}};
+    if (entity != nullptr) {
+        flag["pvpFlag"] = entity->faction.pvpFlag;
+        flag["ffaFlag"] = entity->faction.ffaFlag;
+        flag["pending"] = entity->faction.pendingPvpFlag;
+        flag["pendingTimepointNs"] = entity->faction.pendingPvpTimepointNs;
+    }
+    reply["flag"] = flag;
 }
 
 bool is_guest_pvp_mode(const std::string& mode) {
@@ -302,9 +319,60 @@ service::HttpResponse get_pvp_status(const Services& services, const RouteContex
                           {"scores", {0, 0}}, {"kills", {0, 0}},      {"targetScore", 0}, {"round", 0},
                           {"finished", false}, {"timeLeftSeconds", 0}, {"queuedSeconds", 0},
                           {"queues", queues_json(target.instances().pvp_mode_status())}};
+            add_flag_json(reply, nullptr);
             return json_reply(200, reply.dump());
         }
         return json_reply(200, character_state_json(target, character).dump());
+    });
+}
+
+
+service::HttpResponse post_pvp_flag(const Services& services, const RouteContext& context) {
+    Caller caller = authenticate(services, context);
+    if (!caller.session.has_value()) {
+        return caller.refusal;
+    }
+    if (!context.request.query.empty()) {
+        return error_reply(400, "invalid_request", "Query parameters are not accepted: send {\"enabled\":true|false} only.");
+    }
+    const json body = json::parse(context.request.body, nullptr, false);
+    if (!body.is_object() || !body.contains("enabled") || !body["enabled"].is_boolean()) {
+        return error_reply(400, "invalid_request", "Expected JSON object {\"enabled\":true|false}.");
+    }
+    for (const auto& [key, value] : body.items()) {
+        if (key != "enabled") {
+            return error_reply(400, "invalid_request", "Only \"enabled\" is accepted (no extra parameters).");
+        }
+    }
+    const bool enabled = body["enabled"].get<bool>();
+    const std::string username = caller.session->username;
+    return in_world(services, [steamId = caller.session->steamId, username, enabled](world::World& target) {
+        const std::string character = in_world_character(target, steamId);
+        if (character.empty()) {
+            return not_in_world();
+        }
+        world::Entity* entity = target.find_character(character);
+        if (entity == nullptr) {
+            return not_in_world();
+        }
+        // Same rules as the admin command, without force: flagging only in a settlement, unflagging immediate there
+        // and pending for 30 s outside it. Faction PvP only (no FFA from the guest route).
+        const world::PvpFlagResult result = target.factions().request_pvp_flag(*entity, enabled, false, false);
+        if (!result.ok()) {
+            const char* code = result.error == world::FactionError::notInWorld ? "not_in_world"
+                               : result.error == world::FactionError::notInSanctuary ? "not_in_settlement"
+                               : result.error == world::FactionError::noFaction ? "no_faction"
+                                                                               : "flag_refused";
+            const int status = 409;
+            log::write("pvp: guest '%s' flag %s refused: %s", username.c_str(), enabled ? "on" : "off",
+                       world::faction_error_text(result.error));
+            return error_reply(status, code, world::faction_error_text(result.error));
+        }
+        log::write("pvp: guest '%s' flag %s: pvpFlag=%d pending=%d", username.c_str(), enabled ? "on" : "off",
+                   result.pvpFlag ? 1 : 0, result.pending ? 1 : 0);
+        json reply = character_state_json(target, character);
+        reply["message"] = "done";
+        return json_reply(200, reply.dump());
     });
 }
 
@@ -317,6 +385,7 @@ void register_guest_pvp_routes(Router& router, const Services& services) {
     router.add("POST", "", "/v1/pvp/join", "pvp.join", bind(post_pvp_join));
     router.add("POST", "", "/v1/pvp/leave", "pvp.leave", bind(post_pvp_leave));
     router.add("GET", "", "/v1/pvp/status", "pvp.status", bind(get_pvp_status));
+    router.add("POST", "", "/v1/pvp/flag", "pvp.flag", bind(post_pvp_flag));
 }
 
 } // namespace soulwarden::backend::server::http

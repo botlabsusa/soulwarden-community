@@ -80,6 +80,8 @@ void register_guest_routes(Router& router, const Services& services);
 
 /// Phase 18C: friend-safe guest PvP endpoints (guest_pvp_routes.cpp): /v1/pvp/join, /v1/pvp/leave, /v1/pvp/status.
 void register_guest_pvp_routes(Router& router, const Services& services);
+/// Phase 20C: friend-safe guest Trading Post and storage routes: GET/POST /v1/market, GET/POST /v1/storage.
+void register_guest_market_routes(Router& router, const Services& services);
 
 /// Phase 19A: bug reports (bug_report_routes.cpp): POST /v1/bugreports (guest session).
 void register_bug_report_guest_routes(Router& router, const Services& services);

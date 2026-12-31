@@ -43,12 +43,18 @@ inline gamedata::PersonBinding binding(const std::string& npc, gamedata::PersonP
 }
 
 /** The interaction data of the cases: the four persons; `extra` made-up authored person slots far away (case NC7). */
-inline bool set_person_data(gamedata::InteractionData& data, std::size_t extra = 0) {
+inline bool set_person_data(gamedata::InteractionData& data, std::size_t extra = 0, bool inn = false) {
     std::vector<gamedata::InteractionOption> options{option_row("OpenConversation", 63, true)};
+    if (inn) {
+        options.push_back(option_row("OpenInnScreen", 70, true));
+    }
     std::vector<gamedata::InteractionObject> objects{object_of(kArtificer, InteractionKind::npc, {98.0F, 201.0F, 30.0F}, {kTalk}),
                                                      object_of(kPirate, InteractionKind::npc, {102.0F, 201.0F, 30.0F}, {kTalk}),
                                                      object_of(kInnkeeper, InteractionKind::npc, {100.0F, 197.0F, 30.0F}, {kTalk}),
                                                      object_of(kNoBinding, InteractionKind::npc, {100.0F, 203.0F, 30.0F}, {kTalk})};
+    if (inn) {
+        objects[2].bounds[0].options.push_back(gamedata::BoundOption{1, objects[2].bounds[0].options[0].entity});
+    }
     objects[0].person = binding("Test_Artificer", gamedata::PersonPresence::hideWhen, "Test_Swap_Artificer");
     objects[1].person = binding("Test_Pirate", gamedata::PersonPresence::showWhen, "Test_Swap_Pirate");
     objects[2].person = binding("Test_Innkeeper");

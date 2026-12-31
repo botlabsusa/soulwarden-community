@@ -4170,7 +4170,23 @@ void Quests::faction_changed(Entity& entity, std::uint8_t before) {
     }
 }
 
+/**
+ * Phase 20D-2: quests whose only blocker is the missing start. Their giver is a level-script person of an expedition that the client
+ * cannot open, a person with no placement, or the row has no offer at all. They start by the push rule, which grants a row only when
+ * Quests::available accepts it (its RequiredAchievementId, RequiredLevel, faction and the other gates), so each starts only when its
+ * normal requirements are met.
+ */
+constexpr std::array<const char*, 9> kPhase20d2AutoStart{"0525_EXP_AncientHearts",   "0699_0101_Barkimedes_v2",
+                                                        "0699_0103_BarkimedesPup_v2", "06A_S_02_PowerSpheres",
+                                                        "0726_0102_IsabellaDeLeon",  "0726_0103_IsabellasCorruption",
+                                                        "0726_0105_DeathOfHeretic",  "0726_0107_Repeatable_v2",
+                                                        "09A_S8_FixAncientWiring"};
+
 bool Quests::pushed(const QuestObjective& objective) {
+    if (std::any_of(kPhase20d2AutoStart.begin(), kPhase20d2AutoStart.end(),
+                    [&](const char* id) { return lower_text(objective.id) == lower_text(id); })) {
+        return true;
+    }
     return objective.pushOnRequirement && std::none_of(kPushExcluded.begin(), kPushExcluded.end(), [&](const char* id) {
                return lower_text(objective.id) == lower_text(id);
            });

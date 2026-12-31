@@ -287,6 +287,27 @@ public:
         (void)body;
     }
 
+    /**
+     * Phase 20F-1: a public chat line (Area or Global). The sender name and id are those of the
+     * character of the sending session. A sink with no client does nothing.
+     */
+    virtual void public_chat(const std::string& senderId, const std::string& senderName, std::uint32_t channel, const std::string& text) {
+        (void)senderId;
+        (void)senderName;
+        (void)channel;
+        (void)text;
+    }
+
+    /** Phase 20F-2: a Title achievement was newly unlocked for the character of this session (4146 OnTitleUnlock). */
+    virtual void title_unlocked(std::uint32_t titleCrc) {
+        (void)titleCrc;
+    }
+
+    /** Phase 20F-3: MetaAchievements newly unlocked for the character of this session (3801). */
+    virtual void meta_achievements_unlocked(const std::vector<std::uint32_t>& crcs) {
+        (void)crcs;
+    }
+
 protected:
     ~SessionSink() = default;
 };
@@ -1293,6 +1314,21 @@ public:
      */
     bool development_message(const std::string& characterId, std::uint32_t type, const std::vector<std::uint8_t>& body);
 
+    /**
+     * Phase 20F-1: relays public chat. Global (2) goes to every session in the world; Area (0)
+     * goes to the sessions in the same space within kChatAreaRange meters. Both include the
+     * sender. Other channels are not relayed. @return The number of sessions that were given the line.
+     */
+    static constexpr float kChatAreaRange = 100.0F;
+    std::size_t relay_public_chat(SessionId session, std::uint32_t channel, const std::string& text);
+
+    /** Phase 20F-2: persists equipped title (empty clears) and updates live SocialReplicatedState if in world. */
+    [[nodiscard]] bool set_equipped_title(const std::string& characterId, const std::string& titleId);
+    /** Phase 20F-2: records a newly unlocked Title achievement on the entity and notifies its owning session (4146). */
+    void notify_title_unlock(Entity& entity, std::string_view achievementId);
+    /** Phase 20F-3: records a newly unlocked achievement on the entity and notifies its owning session (3801 + 4146 if Title). */
+    void notify_achievement_unlock(Entity& entity, std::string_view achievementId);
+
 private:
     void run(Task& task, const char* kind);
     Entity& make_entity(const state::Character& character);
@@ -1302,6 +1338,8 @@ private:
      * removes the copies whose owner no longer qualifies (world/ce_stand_in.cpp).
      */
     void tick_ce_stand_ins();
+    /** Phase 20E-2: totem healing and the gaze of Medusa (world/creature_specials.cpp). */
+    void tick_creature_specials();
     /**
      * Writes the position of an entity when it is `minimumDistance` or more from the saved
      * position. A position whose write failed keeps its mark (Entity::positionDirty): the next
@@ -1356,6 +1394,19 @@ private:
     /** Stage DG2: the level data of the own levels and their navigation. */
     Levels m_levels;
     Creatures m_creatures;
+    /** Phase 20E-2: the creatures that a totem gave TotemHeal. */
+    std::set<EntityId> m_totemHealed;
+    /** Phase 20E-2: the next gaze cast of each Medusa. */
+    std::map<EntityId, WorldClock::time_point> m_medusaGazeNext;
+    /** Phase 20E-2: the children and the next spawn of each scorpion nest. */
+    struct NestSpawnState {
+        std::vector<EntityId> children;
+        WorldClock::time_point next{};
+        bool armed{false};
+    };
+    std::map<EntityId, NestSpawnState> m_nestSpawns;
+    /** Phase 20E-2: the next TotemDisease application of each corruption barb. */
+    std::map<EntityId, WorldClock::time_point> m_barbNext;
     Combat m_combat;
     Health m_health;
     Rewards m_rewards;

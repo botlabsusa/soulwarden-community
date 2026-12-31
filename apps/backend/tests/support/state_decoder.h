@@ -474,9 +474,12 @@ inline int value_size(std::uint32_t type, unsigned group, unsigned field, std::s
         }
         return static_cast<int>(reader.position() + 58U * count);
     }
-    case 2938: { // GlobalStorage (stage 3.5b.2): field 0, the full map of an actor (16 bytes) to an item vector (count, items).
-        if (group != 0 || field != 0) {
+    case 2938: { // GlobalStorage (stage 3.5b.2 + Phase 20N): fields 0 (item map), 1 (overflow u32), 2 (weight map), 3 (slot-count map).
+        if (group != 0 || field > 3) {
             return -1;
+        }
+        if (field == 1) {
+            return 4;
         }
         server::hub::Reader reader(rest);
         if (reader.size() != 0) {
@@ -486,14 +489,21 @@ inline int value_size(std::uint32_t type, unsigned group, unsigned field, std::s
             reader.size64();
         }
         const std::uint32_t keys = reader.size();
-        for (std::uint32_t key = 0; key < keys && reader.ok(); ++key) {
-            reader.raw(16);
-            const std::uint32_t items = reader.size();
-            for (std::uint32_t item = 0; item < items && reader.ok(); ++item) {
-                WireItem value;
-                if (!read_item(reader, value)) {
-                    return -1;
+        if (field == 0) {
+            for (std::uint32_t key = 0; key < keys && reader.ok(); ++key) {
+                reader.raw(16);
+                const std::uint32_t items = reader.size();
+                for (std::uint32_t item = 0; item < items && reader.ok(); ++item) {
+                    WireItem value;
+                    if (!read_item(reader, value)) {
+                        return -1;
+                    }
                 }
+            }
+        } else {
+            for (std::uint32_t key = 0; key < keys && reader.ok(); ++key) {
+                reader.raw(16);
+                reader.u32();
             }
         }
         return reader.ok() ? static_cast<int>(reader.position()) : -1;

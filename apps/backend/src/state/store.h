@@ -6,6 +6,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <span>
 #include <vector>
 
 struct sqlite3;
@@ -993,6 +994,11 @@ public:
     };
     [[nodiscard]] std::optional<CampBindRow> camp_bind(const std::string& characterId);
     [[nodiscard]] bool set_camp_bind(const std::string& characterId, const CampBindRow& row);
+
+    /** Phase 20B-3: the latest client settings payload of a character for a message type (2515, 4272). No value: none stored. */
+    [[nodiscard]] std::optional<std::vector<std::uint8_t>> client_settings(const std::string& characterId, std::uint32_t messageType);
+    [[nodiscard]] bool set_client_settings(const std::string& characterId, std::uint32_t messageType,
+                                           std::span<const std::uint8_t> payload, std::int64_t updatedAtMs);
 
 private:
     /** @return The first column of each row of a query with one parameter (the owner key). */

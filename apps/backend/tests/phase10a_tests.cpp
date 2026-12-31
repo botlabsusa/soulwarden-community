@@ -298,7 +298,7 @@ void titles(const Options& options) {
     {
         gather::GatherShop shop(path.string());
         shop.enter();
-        check(shop.host.store.schema_version() == 34, "P10A5: the schema version is 34");
+        check(shop.host.store.schema_version() == 35, "P10A5: the schema version is 34");
         shop.host.tick();
         service::HttpResponse none = admin_command(shop.host, "list_titles", json::object());
         note("P10A5 list before: " + std::to_string(none.status) + " " + none.body);
@@ -320,7 +320,7 @@ void titles(const Options& options) {
     }
     state::Store again;
     check(again.open(path.string()), "P10A5: the database opens again");
-    check(again.schema_version() == 34 && again.equipped_title(kA) == "TerritoryPermanentOwner14",
+    check(again.schema_version() == 35 && again.equipped_title(kA) == "TerritoryPermanentOwner14",
           "P10A5: the equipped title stays after the database opens again");
     check(again.set_equipped_title(kA, "", 0) && again.equipped_title(kA).empty(), "P10A5: an empty title clears the equipped title");
 }
