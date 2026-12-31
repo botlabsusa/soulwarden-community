@@ -19,7 +19,7 @@
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
     <DebugType>embedded</DebugType>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
-    <Version>1.2.0</Version>
+    <Version>1.2.1</Version>
     <DefineConstants>$(DefineConstants);SOULWARDEN_ADMIN;SOULWARDEN_PUBLIC</DefineConstants>
     <Product>Soulwarden Community Edition — Admin Launcher</Product>
     <Company>Soulwarden Community Edition</Company>

@@ -185,6 +185,20 @@ public static class SelfTest
             {
                 Check(false, "p11 window controls: " + ex.GetType().Name + " " + ex.Message);
             }
+            // UI startup check: construct MainWindow (never shown) and visit every section.
+            // A missing StaticResource (e.g. the v1.2.0 DarkPasswordBox crash) fails here.
+            try
+            {
+                var ui = new MainWindow();
+                var problems = ui.ExerciseSectionsForSelfTest();
+                Check(problems.Count == 0, "ui window constructs and all 8 sections lay out" + (problems.Count > 0 ? ": " + string.Join("; ", problems) : ""));
+                ui.Close();
+            }
+            catch (Exception ex)
+            {
+                string inner = ex.InnerException != null ? " ---> " + ex.InnerException.Message : "";
+                Check(false, "ui window constructs: " + ex.GetType().Name + " " + ex.Message + inner);
+            }
             try { AdminBugReportClient.SelfTests(Check, dir); }
             catch (Exception ex) { Check(false, "p19d self-test: " + ex.GetType().Name + " " + ex.Message); }
         _log.AppendLine(_fail == 0 ? "ALL PASSED" : $"{_fail} FAILED");

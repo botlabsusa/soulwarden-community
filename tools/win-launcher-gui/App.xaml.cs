@@ -12,7 +12,7 @@ public partial class App : Application
             Shutdown(code);
             return;
         }
-        if (e.Args.Length >= 1 && e.Args[0] == "--selftest")
+        if (e.Args.Length >= 1 && (e.Args[0] == "--selftest" || e.Args[0] == "--selftest-ui"))
         {
             int code = SelfTest.Run(e.Args);
             Shutdown(code);

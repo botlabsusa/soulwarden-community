@@ -2402,7 +2402,7 @@
                   <ColumnDefinition Width="10"/>
                   <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <PasswordBox x:Name="AdminTokenBox" Style="{StaticResource DarkPasswordBox}" Height="36"/>
+                <PasswordBox x:Name="AdminTokenBox" Height="36"/>
                 <TextBox x:Name="AdminTokenPlainBox" Height="36" Visibility="Collapsed"/>
                 <CheckBox x:Name="ShowTokenCheck" Grid.Column="2" Content="Show" VerticalAlignment="Center" Click="ToggleTokenVisibility_Click"/>
                 <Button Grid.Column="4" Style="{StaticResource GhostButton}" Content="Save &amp; Test Connection" Height="36" Click="SaveAndTestToken_Click"/>

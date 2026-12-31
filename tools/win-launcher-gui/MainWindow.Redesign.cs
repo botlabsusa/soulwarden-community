@@ -18,7 +18,7 @@ public partial class MainWindow
 
     private void InitRedesign()
     {
-        Title = "Soulwarden Community Edition — Admin Launcher";
+Title = "Soulwarden Community Edition — Admin Launcher";
         BrandSubtitleText.Text = "Community Edition · Admin Console";
         LanRadio.Content = "Localhost";
         LanRadio.Tag = "127.0.0.1 · local server";
@@ -41,6 +41,46 @@ public partial class MainWindow
         {
             FirstRunBanner.Visibility = Visibility.Collapsed;
         }
+    }
+
+    /// <summary>
+    /// --selftest-ui: select every left-nav section on a constructed (never shown) window and
+    /// lay it out, so a missing resource or broken section fails the test.
+    /// </summary>
+    internal List<string> ExerciseSectionsForSelfTest()
+    {
+        var problems = new List<string>();
+        var sections = new (System.Windows.Controls.RadioButton Nav, FrameworkElement Panel, string Name)[]
+        {
+            (NavDashboard, DashboardSection, "Dashboard"),
+            (NavPlayers, PlayersSection, "Players"),
+            (NavWorld, WorldSection, "World & Events"),
+            (NavEconomy, EconomySection, "Economy"),
+            (NavPvp, PvpSection, "PvP"),
+            (NavContent, ContentSection, "Content & Quests"),
+            (NavServer, ServerSection, "Server & Backups"),
+            (NavSettings, SettingsSection, "Settings"),
+        };
+        foreach (var s in sections)
+        {
+            DashboardSection.Visibility = ReferenceEquals(s.Panel, DashboardSection) ? Visibility.Visible : Visibility.Collapsed;
+            PlayersSection.Visibility = ReferenceEquals(s.Panel, PlayersSection) ? Visibility.Visible : Visibility.Collapsed;
+            WorldSection.Visibility = ReferenceEquals(s.Panel, WorldSection) ? Visibility.Visible : Visibility.Collapsed;
+            EconomySection.Visibility = ReferenceEquals(s.Panel, EconomySection) ? Visibility.Visible : Visibility.Collapsed;
+            PvpSection.Visibility = ReferenceEquals(s.Panel, PvpSection) ? Visibility.Visible : Visibility.Collapsed;
+            ContentSection.Visibility = ReferenceEquals(s.Panel, ContentSection) ? Visibility.Visible : Visibility.Collapsed;
+            ServerSection.Visibility = ReferenceEquals(s.Panel, ServerSection) ? Visibility.Visible : Visibility.Collapsed;
+            SettingsSection.Visibility = ReferenceEquals(s.Panel, SettingsSection) ? Visibility.Visible : Visibility.Collapsed;
+            s.Nav.IsChecked = true;
+            Measure(new Size(1600, 1000));
+            Arrange(new Rect(0, 0, 1600, 1000));
+            UpdateLayout();
+            if (s.Panel.Visibility != Visibility.Visible) problems.Add(s.Name + " did not become visible");
+            if (s.Nav.IsChecked != true) problems.Add(s.Name + " nav item not checked");
+        }
+        if (AdminTokenBox == null) problems.Add("AdminTokenBox missing");
+        if (WindowState != WindowState.Maximized) problems.Add("window is not maximized");
+        return problems;
     }
 
     private void NavSection_Checked(object sender, RoutedEventArgs e)
