@@ -852,6 +852,7 @@ bool Gathering::complete(Entity& character, const InteractionContext& context) {
         loot.creatureLevel = character.progression.level;
         const float luck = std::max(0.0F, work.parts.rollBonus + work.parts.rollEffects);
         loot.rollBonus = static_cast<std::uint32_t>(std::lround(std::min(luck, 1.0e6F)));
+        loot.globalRollMod = m_world.rewards().global_roll_mod(character);
         const std::uint32_t root = *m_world.rewards().tables()->table_index(row.loot);
         items = m_world.rewards().grant_items(m_world.rewards().roll_root(root, loot), character.progression.level);
         ++m_counts.rolls;
@@ -1060,6 +1061,8 @@ bool Gathering::complete(Entity& character, const InteractionContext& context) {
                node_kind_text(stored.kind), stored.key.c_str(), row.id.c_str(), item_list(given).c_str(), experience.c_str(), after.c_str(),
                static_cast<unsigned long long>(stored.generation));
     quest_events(character, row, items, target->interactTag, context.bound->tag);
+    m_world.seasons().record_gather(characterId, 1);
+    m_world.leaderboards().record_gather(characterId, 1);
     return true;
 }
 

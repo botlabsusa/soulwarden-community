@@ -316,7 +316,8 @@ Entity* Creatures::make(const gamedata::CreatureData& data,
 CreatureResult Creatures::spawn(const std::string& kindId,
                                 const state::WorldPosition& position,
                                 float yaw,
-                                std::optional<std::uint32_t> level) {
+                                std::optional<std::uint32_t> level,
+                                SpaceId space) {
     CreatureResult result;
     if (!has_data()) {
         result.error = CreatureError::noData;
@@ -337,7 +338,7 @@ CreatureResult Creatures::spawn(const std::string& kindId,
         result.error = CreatureError::badLevel;
         return result;
     }
-    result.entity = make(*m_data, *kind, creatureLevel, position, yaw, std::nullopt, m_commandSpawns++);
+    result.entity = make(*m_data, *kind, creatureLevel, position, yaw, std::nullopt, m_commandSpawns++, space);
     if (result.entity == nullptr) {
         result.error = CreatureError::badLevel;
         return result;
@@ -460,6 +461,10 @@ CreatureResult Creatures::set_health(EntityId id, float health) {
         // entity in a hit).
         m_world.encounters().member_died(*entity);
         m_world.instances().creature_died(*entity);
+        m_world.breaches().creature_died(*entity);
+        m_world.invasions().creature_died(*entity);
+        m_world.seasons().creature_died(*entity);
+        m_world.leaderboards().record_creature_died(*entity);
         // The death action of the slice: the body falls and stays on the ground. The client
         // starts this action only when the server starts it.
         const gamedata::CreatureSlice& body = *entity->creature.body;

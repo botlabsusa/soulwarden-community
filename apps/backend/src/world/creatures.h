@@ -310,7 +310,8 @@ public:
     CreatureResult spawn(const std::string& kindId,
                          const state::WorldPosition& position,
                          float yaw,
-                         std::optional<std::uint32_t> level = std::nullopt);
+                         std::optional<std::uint32_t> level = std::nullopt,
+                         SpaceId space = kMainSpace);
 
     /**
      * Removes a creature from the world (a command). Its spawn point, when it has one, waits:

@@ -10,11 +10,8 @@ namespace soulwarden::backend::capture {
 void enable(const std::string& directory);
 
 /**
- * @return The target of a request for a log line and for a capture file. A request of the
- *         admin interface (a path below /admin) has the text "(not recorded)" in place of its
- *         query: a sender can put the token of the admin interface in the query by mistake,
- *         and the token must be in no log line and in no file. The route refuses such a
- *         request, and its record must not keep the token.
+ * @return The target of a request for a log line and for a capture file. Every query (and
+ *         fragment) is replaced by "(not recorded)": a sender can put a token in the query.
  */
 [[nodiscard]] std::string recorded_target(const service::HttpRequest& request);
 

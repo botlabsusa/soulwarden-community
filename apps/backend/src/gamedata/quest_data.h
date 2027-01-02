@@ -52,6 +52,8 @@ inline constexpr std::uint8_t kTemporaryUnlockAchievement = 22;
 inline constexpr std::uint8_t kInteract = 23;
 inline constexpr std::uint8_t kHaveItems = 25;
 inline constexpr std::uint8_t kHaveAndReturnItems = 26;
+/** Phase 21Q: TaskHaveItemsWithWeaponFamily (code 27; bag items whose item class has the weapon family). */
+inline constexpr std::uint8_t kHaveItemsWithWeaponFamily = 27;
 inline constexpr std::uint8_t kGatherItems = 29;
 inline constexpr std::uint8_t kGatherAndReturnItems = 30;
 inline constexpr std::uint8_t kRequireGatherItems = 31;
@@ -65,6 +67,8 @@ inline constexpr std::uint8_t kGiveAndTakeItem = 34;
 inline constexpr std::uint8_t kUseItems = 35;
 inline constexpr std::uint8_t kRemoveItem = 36;
 inline constexpr std::uint8_t kCraftRecipe = 38;
+/** Phase 21Q: TaskCraftWeaponFamily (code 39; crafting an item whose item class has the weapon family). */
+inline constexpr std::uint8_t kCraftWeaponFamily = 39;
 inline constexpr std::uint8_t kRefineRecipe = 42;
 /** Phase 14B: TaskSalvageItem (code 44; salvaging a named item such as a caught snail or clam). */
 inline constexpr std::uint8_t kSalvageItem = 44;
@@ -78,6 +82,9 @@ inline constexpr std::uint8_t kCinematicStart = 50;
 inline constexpr std::uint8_t kCinematicComplete = 51;
 /** Phase 15: TaskQuickCourse (code 56; mounted race / time-trial course completion). */
 inline constexpr std::uint8_t kQuickCourse = 56;
+/** Phase 21L: TaskPerformSong (code 59) and TaskPerformEmote (code 60) verified in quest-data.json. */
+inline constexpr std::uint8_t kPerformSong = 59;
+inline constexpr std::uint8_t kPerformEmote = 60;
 inline constexpr std::uint8_t kObjective = 52;
 /** Phase 14B: TaskHouseScore (code 61; owning a house / reaching house score). */
 inline constexpr std::uint8_t kHouseScore = 61;
@@ -95,6 +102,8 @@ inline constexpr std::uint8_t kControlPoint = 68;
 inline constexpr std::uint8_t kCraftMultipleRecipes = 86;
 /** Stage QG9a: TaskGameMode (the enum value 54; the base-task mode predicate 0x3AD5CC0; research story-instances.md 2). */
 inline constexpr std::uint8_t kGameMode = 54;
+/** Phase 21Q: TaskCompleteDungeon (code 55; the expedition of GameModeID is completed while the character is in it). */
+inline constexpr std::uint8_t kCompleteDungeon = 55;
 /** Phase 13A: the fishing tasks (TaskFishingEquip 69, TaskFishingCast 70, TaskFishingReel 71, TaskFishingHook 72,
  * TaskFishingCatchAnyFish 75, TaskFishingCatchFish 76, TaskFishingCatchWeight 77, TaskFishingCatchLength 78). */
 inline constexpr std::uint8_t kFishingEquip = 69;

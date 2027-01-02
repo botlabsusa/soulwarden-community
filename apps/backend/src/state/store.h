@@ -993,6 +993,29 @@ public:
         std::int64_t boundAtMs{0};
     };
     [[nodiscard]] std::optional<CampBindRow> camp_bind(const std::string& characterId);
+
+    // Phase 21C (schema version 36): persisted friends, friend invites, and social block lists.
+    static constexpr std::size_t kMaxFriendsPerCharacter = 200;
+    static constexpr std::size_t kMaxFriendInvitesPerCharacter = 100;
+    static constexpr std::size_t kMaxBlocksPerCharacter = 200;
+
+    [[nodiscard]] std::vector<std::string> friends(const std::string& characterId);
+    [[nodiscard]] std::vector<std::string> incoming_friend_invites(const std::string& characterId);
+    [[nodiscard]] std::vector<std::string> outgoing_friend_invites(const std::string& characterId);
+    [[nodiscard]] std::vector<std::string> blocked_characters(const std::string& characterId);
+    [[nodiscard]] bool is_blocked(const std::string& characterId, const std::string& otherCharacterId);
+    [[nodiscard]] bool are_blocked_either_way(const std::string& characterA, const std::string& characterB);
+    [[nodiscard]] bool add_friend_invite(const std::string& senderId, const std::string& recipientId, std::int64_t atMs);
+    [[nodiscard]] bool remove_friend_invite(const std::string& senderId, const std::string& recipientId);
+    [[nodiscard]] bool clear_friend_invites(const std::string& characterId);
+    [[nodiscard]] bool add_friendship(const std::string& characterA, const std::string& characterB, std::int64_t atMs);
+    [[nodiscard]] bool remove_friendship(const std::string& characterA, const std::string& characterB);
+    [[nodiscard]] bool clear_friends(const std::string& characterId);
+    [[nodiscard]] bool add_block(const std::string& characterId, const std::string& blockedId, std::int64_t atMs);
+    [[nodiscard]] bool remove_block(const std::string& characterId, const std::string& blockedId);
+    [[nodiscard]] bool clear_blocks(const std::string& characterId);
+    [[nodiscard]] std::optional<std::string> find_character_id_by_name(const std::string& name);
+    [[nodiscard]] std::optional<std::string> character_name_by_id(const std::string& characterId);
     [[nodiscard]] bool set_camp_bind(const std::string& characterId, const CampBindRow& row);
 
     /** Phase 20B-3: the latest client settings payload of a character for a message type (2515, 4272). No value: none stored. */

@@ -74,6 +74,18 @@ if(MINGW)
 endif()
 set_target_properties(soulwarden_backend PROPERTIES OUTPUT_NAME "soulwarden-backend")
 
+# Keep the unstripped backend with its symbols next to the build output, for crash analysis.
+# This stays in the build directory; it is copied to the server only at deployment.
+add_custom_command(TARGET soulwarden_backend POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:soulwarden_backend>" "$<TARGET_FILE:soulwarden_backend>.debug"
+    COMMENT "Saving soulwarden-backend.debug"
+    VERBATIM)
+add_custom_target(soulwarden_backend_debug
+    COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:soulwarden_backend>" "$<TARGET_FILE:soulwarden_backend>.debug"
+    DEPENDS soulwarden_backend
+    COMMENT "Saving soulwarden-backend.debug"
+    VERBATIM)
+
 # The test program runs the game server with made-up clients: no socket, no game process, and
 # a database in memory. It is not a product: it stays in the build directory.
 if(NOT MINGW)
@@ -84,4 +96,10 @@ if(NOT MINGW)
     target_link_libraries(soulwarden_backend_tests PRIVATE soulwarden_backend_core)
     target_compile_options(soulwarden_backend_tests PRIVATE -O1 -Wall -Wextra -Wno-unused-parameter)
     set_target_properties(soulwarden_backend_tests PROPERTIES OUTPUT_NAME "soulwarden-backend-tests")
+
+    add_executable(soulwarden_test_buddy EXCLUDE_FROM_ALL tools/soulwarden_test_buddy.cpp)
+    target_include_directories(soulwarden_test_buddy PRIVATE tests)
+    target_link_libraries(soulwarden_test_buddy PRIVATE soulwarden_backend_core)
+    target_compile_options(soulwarden_test_buddy PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter)
+    set_target_properties(soulwarden_test_buddy PROPERTIES OUTPUT_NAME "soulwarden-test-buddy")
 endif()

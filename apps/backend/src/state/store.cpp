@@ -16,7 +16,7 @@
 namespace soulwarden::backend::state {
 namespace {
 
-constexpr int kSchemaVersion = 35;
+constexpr int kSchemaVersion = 36;
 
 constexpr const char* kMigration28GuestAccounts = R"sql(
 CREATE TABLE IF NOT EXISTS guest_accounts(
@@ -130,6 +130,27 @@ CREATE TABLE IF NOT EXISTS character_client_settings (
     payload BLOB NOT NULL,
     updated_at_ms INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (character_id, message_type)
+);
+)sql";
+
+constexpr const char* kMigration36FriendsAndBlocks = R"sql(
+CREATE TABLE IF NOT EXISTS character_friends (
+    character_id TEXT NOT NULL,
+    friend_character_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (character_id, friend_character_id)
+);
+CREATE TABLE IF NOT EXISTS character_friend_invites (
+    sender_character_id TEXT NOT NULL,
+    recipient_character_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (sender_character_id, recipient_character_id)
+);
+CREATE TABLE IF NOT EXISTS character_blocks (
+    character_id TEXT NOT NULL,
+    blocked_character_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (character_id, blocked_character_id)
 );
 )sql";
 
@@ -1188,6 +1209,13 @@ bool Store::migrate() {
     }
     if (version < 35) {
         if (!execute("BEGIN IMMEDIATE") || !execute(kMigration35ClientSettings) || !execute("PRAGMA user_version=35")
+            || !execute("COMMIT")) {
+            (void)execute("ROLLBACK");
+            return false;
+        }
+    }
+    if (version < 36) {
+        if (!execute("BEGIN IMMEDIATE") || !execute(kMigration36FriendsAndBlocks) || !execute("PRAGMA user_version=36")
             || !execute("COMMIT")) {
             (void)execute("ROLLBACK");
             return false;
@@ -3497,6 +3525,308 @@ bool Store::delete_trading_order(std::uint64_t orderId) {
 
 int Store::schema_version() const {
     return kSchemaVersion;
+}
+
+std::vector<std::string> Store::friends(const std::string& characterId) {
+    std::lock_guard lock(m_mutex);
+    std::vector<std::string> out;
+    if (m_database == nullptr || characterId.empty()) {
+        return out;
+    }
+    Statement st(m_database, "SELECT friend_character_id FROM character_friends WHERE character_id=?1 ORDER BY friend_character_id");
+    st.bind(1, characterId);
+    while (sqlite3_step(st.handle) == SQLITE_ROW) {
+        const auto* txt = reinterpret_cast<const char*>(sqlite3_column_text(st.handle, 0));
+        if (txt != nullptr) {
+            out.emplace_back(txt);
+        }
+    }
+    return out;
+}
+
+std::vector<std::string> Store::incoming_friend_invites(const std::string& characterId) {
+    std::lock_guard lock(m_mutex);
+    std::vector<std::string> out;
+    if (m_database == nullptr || characterId.empty()) {
+        return out;
+    }
+    Statement st(m_database,
+                 "SELECT sender_character_id FROM character_friend_invites WHERE recipient_character_id=?1 ORDER BY sender_character_id");
+    st.bind(1, characterId);
+    while (sqlite3_step(st.handle) == SQLITE_ROW) {
+        const auto* txt = reinterpret_cast<const char*>(sqlite3_column_text(st.handle, 0));
+        if (txt != nullptr) {
+            out.emplace_back(txt);
+        }
+    }
+    return out;
+}
+
+std::vector<std::string> Store::outgoing_friend_invites(const std::string& characterId) {
+    std::lock_guard lock(m_mutex);
+    std::vector<std::string> out;
+    if (m_database == nullptr || characterId.empty()) {
+        return out;
+    }
+    Statement st(m_database,
+                 "SELECT recipient_character_id FROM character_friend_invites WHERE sender_character_id=?1 ORDER BY recipient_character_id");
+    st.bind(1, characterId);
+    while (sqlite3_step(st.handle) == SQLITE_ROW) {
+        const auto* txt = reinterpret_cast<const char*>(sqlite3_column_text(st.handle, 0));
+        if (txt != nullptr) {
+            out.emplace_back(txt);
+        }
+    }
+    return out;
+}
+
+std::vector<std::string> Store::blocked_characters(const std::string& characterId) {
+    std::lock_guard lock(m_mutex);
+    std::vector<std::string> out;
+    if (m_database == nullptr || characterId.empty()) {
+        return out;
+    }
+    Statement st(m_database, "SELECT blocked_character_id FROM character_blocks WHERE character_id=?1 ORDER BY blocked_character_id");
+    st.bind(1, characterId);
+    while (sqlite3_step(st.handle) == SQLITE_ROW) {
+        const auto* txt = reinterpret_cast<const char*>(sqlite3_column_text(st.handle, 0));
+        if (txt != nullptr) {
+            out.emplace_back(txt);
+        }
+    }
+    return out;
+}
+
+bool Store::is_blocked(const std::string& characterId, const std::string& otherCharacterId) {
+    std::lock_guard lock(m_mutex);
+    if (m_database == nullptr || characterId.empty() || otherCharacterId.empty()) {
+        return false;
+    }
+    Statement st(m_database, "SELECT 1 FROM character_blocks WHERE character_id=?1 AND blocked_character_id=?2 LIMIT 1");
+    st.bind(1, characterId);
+    st.bind(2, otherCharacterId);
+    return sqlite3_step(st.handle) == SQLITE_ROW;
+}
+
+bool Store::are_blocked_either_way(const std::string& characterA, const std::string& characterB) {
+    std::lock_guard lock(m_mutex);
+    if (m_database == nullptr || characterA.empty() || characterB.empty()) {
+        return false;
+    }
+    Statement st(m_database,
+                 "SELECT 1 FROM character_blocks "
+                 "WHERE (character_id=?1 AND blocked_character_id=?2) OR (character_id=?2 AND blocked_character_id=?1) LIMIT 1");
+    st.bind(1, characterA);
+    st.bind(2, characterB);
+    return sqlite3_step(st.handle) == SQLITE_ROW;
+}
+
+bool Store::add_friend_invite(const std::string& senderId, const std::string& recipientId, std::int64_t atMs) {
+    std::lock_guard lock(m_mutex);
+    if (m_database == nullptr || senderId.empty() || recipientId.empty() || senderId == recipientId) {
+        return false;
+    }
+    if (!begin_write()) {
+        return false;
+    }
+    Statement st(m_database,
+                 "INSERT OR IGNORE INTO character_friend_invites (sender_character_id, recipient_character_id, created_at) "
+                 "VALUES (?1, ?2, ?3)");
+    st.bind(1, senderId);
+    st.bind(2, recipientId);
+    sqlite3_bind_int64(st.handle, 3, atMs);
+    return end_write(sqlite3_step(st.handle) == SQLITE_DONE);
+}
+
+bool Store::remove_friend_invite(const std::string& senderId, const std::string& recipientId) {
+    std::lock_guard lock(m_mutex);
+    if (m_database == nullptr || senderId.empty() || recipientId.empty()) {
+        return false;
+    }
+    if (!begin_write()) {
+        return false;
+    }
+    Statement st(m_database,
+                 "DELETE FROM character_friend_invites WHERE sender_character_id=?1 AND recipient_character_id=?2");
+    st.bind(1, senderId);
+    st.bind(2, recipientId);
+    return end_write(sqlite3_step(st.handle) == SQLITE_DONE);
+}
+
+bool Store::clear_friend_invites(const std::string& characterId) {
+    std::lock_guard lock(m_mutex);
+    if (m_database == nullptr || characterId.empty()) {
+        return false;
+    }
+    if (!begin_write()) {
+        return false;
+    }
+    Statement st(m_database,
+                 "DELETE FROM character_friend_invites WHERE sender_character_id=?1 OR recipient_character_id=?1");
+    st.bind(1, characterId);
+    return end_write(sqlite3_step(st.handle) == SQLITE_DONE);
+}
+
+bool Store::add_friendship(const std::string& characterA, const std::string& characterB, std::int64_t atMs) {
+    std::lock_guard lock(m_mutex);
+    if (m_database == nullptr || characterA.empty() || characterB.empty() || characterA == characterB) {
+        return false;
+    }
+    if (!begin_write()) {
+        return false;
+    }
+    bool ok = true;
+    {
+        Statement st(m_database,
+                     "INSERT OR IGNORE INTO character_friends (character_id, friend_character_id, created_at) VALUES (?1, ?2, ?3)");
+        st.bind(1, characterA);
+        st.bind(2, characterB);
+        sqlite3_bind_int64(st.handle, 3, atMs);
+        ok = ok && sqlite3_step(st.handle) == SQLITE_DONE;
+    }
+    {
+        Statement st(m_database,
+                     "INSERT OR IGNORE INTO character_friends (character_id, friend_character_id, created_at) VALUES (?1, ?2, ?3)");
+        st.bind(1, characterB);
+        st.bind(2, characterA);
+        sqlite3_bind_int64(st.handle, 3, atMs);
+        ok = ok && sqlite3_step(st.handle) == SQLITE_DONE;
+    }
+    {
+        Statement st(m_database,
+                     "DELETE FROM character_friend_invites "
+                     "WHERE (sender_character_id=?1 AND recipient_character_id=?2) OR (sender_character_id=?2 AND recipient_character_id=?1)");
+        st.bind(1, characterA);
+        st.bind(2, characterB);
+        ok = ok && sqlite3_step(st.handle) == SQLITE_DONE;
+    }
+    return end_write(ok);
+}
+
+bool Store::remove_friendship(const std::string& characterA, const std::string& characterB) {
+    std::lock_guard lock(m_mutex);
+    if (m_database == nullptr || characterA.empty() || characterB.empty()) {
+        return false;
+    }
+    if (!begin_write()) {
+        return false;
+    }
+    Statement st(m_database,
+                 "DELETE FROM character_friends "
+                 "WHERE (character_id=?1 AND friend_character_id=?2) OR (character_id=?2 AND friend_character_id=?1)");
+    st.bind(1, characterA);
+    st.bind(2, characterB);
+    return end_write(sqlite3_step(st.handle) == SQLITE_DONE);
+}
+
+bool Store::clear_friends(const std::string& characterId) {
+    std::lock_guard lock(m_mutex);
+    if (m_database == nullptr || characterId.empty()) {
+        return false;
+    }
+    if (!begin_write()) {
+        return false;
+    }
+    Statement st(m_database, "DELETE FROM character_friends WHERE character_id=?1 OR friend_character_id=?1");
+    st.bind(1, characterId);
+    return end_write(sqlite3_step(st.handle) == SQLITE_DONE);
+}
+
+bool Store::add_block(const std::string& characterId, const std::string& blockedId, std::int64_t atMs) {
+    std::lock_guard lock(m_mutex);
+    if (m_database == nullptr || characterId.empty() || blockedId.empty() || characterId == blockedId) {
+        return false;
+    }
+    if (!begin_write()) {
+        return false;
+    }
+    bool ok = true;
+    {
+        Statement st(m_database,
+                     "INSERT OR IGNORE INTO character_blocks (character_id, blocked_character_id, created_at) VALUES (?1, ?2, ?3)");
+        st.bind(1, characterId);
+        st.bind(2, blockedId);
+        sqlite3_bind_int64(st.handle, 3, atMs);
+        ok = ok && sqlite3_step(st.handle) == SQLITE_DONE;
+    }
+    {
+        Statement st(m_database,
+                     "DELETE FROM character_friends "
+                     "WHERE (character_id=?1 AND friend_character_id=?2) OR (character_id=?2 AND friend_character_id=?1)");
+        st.bind(1, characterId);
+        st.bind(2, blockedId);
+        ok = ok && sqlite3_step(st.handle) == SQLITE_DONE;
+    }
+    {
+        Statement st(m_database,
+                     "DELETE FROM character_friend_invites "
+                     "WHERE (sender_character_id=?1 AND recipient_character_id=?2) OR (sender_character_id=?2 AND recipient_character_id=?1)");
+        st.bind(1, characterId);
+        st.bind(2, blockedId);
+        ok = ok && sqlite3_step(st.handle) == SQLITE_DONE;
+    }
+    return end_write(ok);
+}
+
+bool Store::remove_block(const std::string& characterId, const std::string& blockedId) {
+    std::lock_guard lock(m_mutex);
+    if (m_database == nullptr || characterId.empty() || blockedId.empty()) {
+        return false;
+    }
+    if (!begin_write()) {
+        return false;
+    }
+    Statement st(m_database, "DELETE FROM character_blocks WHERE character_id=?1 AND blocked_character_id=?2");
+    st.bind(1, characterId);
+    st.bind(2, blockedId);
+    return end_write(sqlite3_step(st.handle) == SQLITE_DONE);
+}
+
+bool Store::clear_blocks(const std::string& characterId) {
+    std::lock_guard lock(m_mutex);
+    if (m_database == nullptr || characterId.empty()) {
+        return false;
+    }
+    if (!begin_write()) {
+        return false;
+    }
+    Statement st(m_database, "DELETE FROM character_blocks WHERE character_id=?1");
+    st.bind(1, characterId);
+    return end_write(sqlite3_step(st.handle) == SQLITE_DONE);
+}
+
+std::optional<std::string> Store::find_character_id_by_name(const std::string& name) {
+    std::lock_guard lock(m_mutex);
+    if (m_database == nullptr || name.empty()) {
+        return std::nullopt;
+    }
+    Statement st(m_database, "SELECT character_id FROM characters WHERE lower(name)=lower(?1) LIMIT 1");
+    st.bind(1, name);
+    if (sqlite3_step(st.handle) != SQLITE_ROW) {
+        return std::nullopt;
+    }
+    const auto* txt = reinterpret_cast<const char*>(sqlite3_column_text(st.handle, 0));
+    if (txt == nullptr) {
+        return std::nullopt;
+    }
+    return std::string(txt);
+}
+
+std::optional<std::string> Store::character_name_by_id(const std::string& characterId) {
+    std::lock_guard lock(m_mutex);
+    if (m_database == nullptr || characterId.empty()) {
+        return std::nullopt;
+    }
+    Statement st(m_database, "SELECT name FROM characters WHERE character_id=?1 LIMIT 1");
+    st.bind(1, characterId);
+    if (sqlite3_step(st.handle) != SQLITE_ROW) {
+        return std::nullopt;
+    }
+    const auto* txt = reinterpret_cast<const char*>(sqlite3_column_text(st.handle, 0));
+    if (txt == nullptr) {
+        return std::nullopt;
+    }
+    return std::string(txt);
 }
 
 bool Store::backup_to(const std::string& destPath, std::string& error) {

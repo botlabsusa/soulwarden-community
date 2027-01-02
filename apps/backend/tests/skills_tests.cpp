@@ -296,7 +296,7 @@ void ranks_and_experience(const Options&) {
     std::size_t from = 0;
     follow(client, a, from);
     follow_trees(trees, a, from);
-    check(client.rankFragments == 1 && client.ranks.empty() && trees.pools.size() == 2 && trees.free(kSword) == 0 && trees.free(kBow) == 0
+    check(client.rankFragments == 1 && client.ranks.size() == 1 && client.ranks.count(0x1955870EU) == 1 && trees.pools.size() == 2 && trees.free(kSword) == 0 && trees.free(kBow) == 0
               && client.barFragments == 0 && !client.fault && !trees.fault,
           "a character with no skill row: no entry in the mastery lists, one pool with no point for each weapon of the "
           "tables, and no ability state");
@@ -326,7 +326,7 @@ void ranks_and_experience(const Options&) {
     host.steps(2, {&a});
     follow(client, a, from);
     check(result.ok() && result.rank == 3 && result.freePoints == 0 && gained.ok() && gained.rank == 5 && gained.points == 0
-              && client.ranks.at(kMining) == WireRank{kMining, 5, 0} && client.ranks.size() == 2,
+              && client.ranks.at(kMining) == WireRank{kMining, 5, 0} && client.ranks.size() == 3 && client.ranks.count(0x1955870EU) == 1,
           "mining rank 3 with 50 experience, then 250 experience: two ranks more to the largest rank of the trade skill "
           "(5); a trade skill has no points");
 

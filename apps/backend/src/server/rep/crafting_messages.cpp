@@ -117,6 +117,16 @@ hub::Bytes storage_search_result_body(std::uint64_t target, std::uint64_t entity
     return body.data();
 }
 
+hub::Bytes storage_search_ready_body(std::uint64_t target, std::uint64_t entity, const std::array<std::uint8_t, 16>& uuid,
+                                     bool ready) {
+    hub::Writer body;
+    body.u64(target);
+    body.u64(entity);
+    body.raw(uuid);
+    body.u8(ready ? 1U : 0U);
+    return body.data();
+}
+
 hub::Bytes storage_search_items_body(std::uint64_t target, std::uint64_t entity, const std::array<std::uint8_t, 16>& uuid,
                                      std::span<const StorageSearchItem> items, std::uint32_t page, bool done) {
     hub::Writer body;

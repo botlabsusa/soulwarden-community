@@ -250,6 +250,12 @@ using Command = WorldCommand (*)(const std::string& character, const Arguments& 
  * tasks, world content, rewards, and the reasons of a block, and the counts of each history (a new character, decision D2). A reader.
  */
 [[nodiscard]] nlohmann::json quest_support_json(world::World& world);
+/**
+ * Phase 21: thread-safe cached serialized JSON for GET /admin/v1/catalog/quest-support.
+ * QuestSupport reads only immutable startup gamedata, so computing and caching it off the
+ * world thread prevents the ~20-25 s 8 MB manifest build from starving World::tick().
+ */
+[[nodiscard]] std::string cached_quest_support_json_text(world::World& target);
 
 // The build presets (stage B0, world/build_presets.h, server/http/preset_commands.cpp).
 // apply_preset: `preset` (the name of a preset, "bow-boltcaster") and, when necessary, `variant` (the name of a variant, "pve" or

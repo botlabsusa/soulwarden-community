@@ -9,6 +9,9 @@ namespace soulwarden::backend::log {
 /** Opens the backend log file. Lines also go to standard error. */
 void open(const std::string& path);
 
+/** @return The text with the query of every HTTP or WebSocket URL removed. */
+[[nodiscard]] std::string without_url_queries(const std::string& text);
+
 /** Appends one formatted line with a wall-clock time. */
 void write(const char* format, ...) __attribute__((format(printf, 1, 2)));
 

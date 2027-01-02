@@ -13,16 +13,29 @@
 #include "core/logging/log.h"
 #include "gamedata/combat_tables.h"
 #include "gamedata/crafting_data.h"
+#include "gamedata/creature_data.h"
+#include "gamedata/gathering_data.h"
 #include "gamedata/interaction_data.h"
 #include "gamedata/item_catalog.h"
+#include "gamedata/loot_tables.h"
 #include "gamedata/mission_data.h"
 #include "gamedata/progression_tables.h"
+#include "gamedata/quest_object_data.h"
 #include "world/inventory.h"
+#include "world/mount_races.h"
 #include "world/mounts.h"
 #include "world/skills.h"
 #include "world/world.h"
 
 namespace soulwarden::backend::world {
+namespace {
+std::string phase21q_weapon_family(const gamedata::QuestTask& task, const gamedata::ItemCatalog* catalog);
+std::uint64_t phase21q_family_count(const Entity& entity, const gamedata::ItemCatalog* catalog, const std::string& family);
+bool phase21q_item_in_family(const gamedata::ItemCatalog* catalog, std::string_view itemId, const std::string& family);
+std::string phase21q_recipe_stand_in(const gamedata::QuestTask& task, const gamedata::CraftingData* crafting);
+bool phase21q_skip_missing_reward(const gamedata::QuestObjective& objective);
+} // namespace
+
 namespace {
 
 using gamedata::QuestObjective;
@@ -59,6 +72,8 @@ bool done(std::uint8_t state) {
 }
 
 /** @return The text with no blank at its start and its end. */
+bool phase21p_never_true_tag(const std::string& tag);
+
 std::string trimmed_text(const std::string& text) {
     const std::size_t first = text.find_first_not_of(" \t");
     if (first == std::string::npos) {
@@ -120,6 +135,166 @@ const SlayerPuzzle* slayer_puzzle_of(const gamedata::QuestTask& task) {
     return nullptr;
 }
 
+/** Phase 21N Part C: horizontal radius (meters) of the same-family kill stand-in around a quest task pin. */
+constexpr float kSameFamilyKillRange = 150.0F;
+
+/** Phase 21N Part C: infers the lower-case creature family of a missing target id or vitals category. */
+std::string infer_creature_family(std::string_view rawTarget, const gamedata::CreatureData* creatures,
+                                  const gamedata::LootTables* lootTables) {
+    const std::string target = lower_text(std::string(rawTarget));
+    if (lootTables != nullptr && lootTables->loaded()) {
+        if (const gamedata::LootVitals* vitals = lootTables->vitals_of(target); vitals != nullptr) {
+            for (const std::string& category : vitals->categories) {
+                const std::string c = lower_text(category);
+                if (c == "ancient" || c == "ancientguardian") {
+                    return "ancientguardian";
+                }
+                if (c == "angryearth" || c == "dryad" || c == "hercyne") {
+                    return "angryearth";
+                }
+                if (c == "corrupted" || c == "damned" || c == "inquisitor") {
+                    return "corrupted";
+                }
+                if (c == "lost" || c == "undead" || c == "ghost" || c == "withered" || c == "upyr") {
+                    return "lost";
+                }
+                if (c == "human" || c == "varangian" || c == "dunewalker") {
+                    return "human";
+                }
+                if (c == "beast" || c == "wildlife" || c == "predator") {
+                    return "wildlife";
+                }
+            }
+        }
+    }
+    if (creatures != nullptr && creatures->loaded()) {
+        for (const gamedata::CreatureKind& kind : creatures->kinds()) {
+            if (!kind.family.empty()
+                && (lower_text(kind.vitals) == target || lower_text(kind.category) == target)) {
+                return lower_text(kind.family);
+            }
+        }
+    }
+    auto has_any = [&](std::initializer_list<const char*> tokens) {
+        for (const char* token : tokens) {
+            if (target.find(token) != std::string::npos) {
+                return true;
+            }
+        }
+        return false;
+    };
+    if (has_any({"ancient", "anubian"})) {
+        return "ancientguardian";
+    }
+    if (has_any({"dryad", "hercyne", "blight", "angryearth", "spriggan"})) {
+        return "angryearth";
+    }
+    if (has_any({"corrupted", "damned", "dynasty", "inquisitor", "darkness", "corruption"})) {
+        return "corrupted";
+    }
+    if (has_any({"lost", "undead", "upyr", "ghost", "withered", "drowned", "bloated"})) {
+        return "lost";
+    }
+    if (has_any({"evil_knight", "human", "varangian"})) {
+        return "human";
+    }
+    if (has_any({"sandworm", "dragon", "chameleon", "beast", "wolf", "bear", "boar", "alligator", "spider", "scorpion"})) {
+        return "wildlife";
+    }
+    return {};
+}
+
+std::uint32_t infer_target_level(std::string_view rawTarget, const QuestObjective& objective,
+                                 const gamedata::CreatureData* creatures) {
+    const std::string target = lower_text(std::string(rawTarget));
+    if (creatures != nullptr && creatures->loaded()) {
+        for (const gamedata::CreatureKind& kind : creatures->kinds()) {
+            if (lower_text(kind.vitals) == target || lower_text(kind.category) == target) {
+                return kind.level;
+            }
+        }
+    }
+    // Check for an embedded 2-digit level token like _67_ in anubian_scarab_67_named_elite_00.
+    for (std::size_t i = 0; i + 3 <= target.size(); ++i) {
+        if (target[i] == '_' && std::isdigit(static_cast<unsigned char>(target[i + 1]))
+            && std::isdigit(static_cast<unsigned char>(target[i + 2]))
+            && (i + 3 == target.size() || target[i + 3] == '_')) {
+            const std::uint32_t parsed = static_cast<std::uint32_t>((target[i + 1] - '0') * 10 + (target[i + 2] - '0'));
+            if (parsed >= 10 && parsed <= 80) {
+                return parsed;
+            }
+        }
+    }
+    return objective.requiredLevel > 0 ? objective.requiredLevel : 65U;
+}
+
+std::optional<gamedata::QuestPin> resolve_task_pin(const gamedata::QuestData& data, const QuestObjective& objective,
+                                                   std::size_t nodeIndex, const gamedata::PoiData* pois) {
+    const gamedata::QuestNode& entry = objective.nodes[nodeIndex];
+    if (entry.task == gamedata::kNoTask) {
+        return std::nullopt;
+    }
+    const QuestTask& task = data.task(entry.task);
+    if (task.pinAt) {
+        return task.pinAt;
+    }
+    if (entry.parent && *entry.parent < objective.nodes.size()) {
+        const gamedata::QuestNode& parent = objective.nodes[*entry.parent];
+        if (parent.task != gamedata::kNoTask && data.task(parent.task).pinAt) {
+            return data.task(parent.task).pinAt;
+        }
+    }
+    // Check any node in the same objective sharing a target (e.g. 1624_0401_thedemonscauldron task 8 -> task 10).
+    if (!task.targets.empty()) {
+        for (const gamedata::QuestNode& other : objective.nodes) {
+            if (other.task == gamedata::kNoTask) {
+                continue;
+            }
+            const QuestTask& otherTask = data.task(other.task);
+            if (!otherTask.pinAt) {
+                continue;
+            }
+            for (const std::string& target : task.targets) {
+                if (std::find(otherTask.targets.begin(), otherTask.targets.end(), target) != otherTask.targets.end()) {
+                    return otherTask.pinAt;
+                }
+            }
+        }
+    }
+    // Check CE POI fallback for unshaped POIs.
+    if (pois != nullptr && !task.poiTags.empty()) {
+        if (const auto fallback = ce_poi_fallback(data, pois, task); fallback) {
+            return gamedata::QuestPin{fallback->x, fallback->y, 0.0F};
+        }
+    }
+    // Fall back to the nearest node in the same objective that carries a pin (e.g. 99A_MSQ_01B task 13 -> task 12).
+    std::optional<gamedata::QuestPin> nearest;
+    std::size_t bestDist = objective.nodes.size() + 1;
+    for (std::size_t i = 0; i < objective.nodes.size(); ++i) {
+        if (objective.nodes[i].task == gamedata::kNoTask) {
+            continue;
+        }
+        const QuestTask& otherTask = data.task(objective.nodes[i].task);
+        if (!otherTask.pinAt) {
+            continue;
+        }
+        const std::size_t dist = i > nodeIndex ? (i - nodeIndex) : (nodeIndex - i);
+        if (dist < bestDist) {
+            bestDist = dist;
+            nearest = otherTask.pinAt;
+        }
+    }
+    return nearest;
+}
+
+/** Phase 21N Part B: the horizontal range (meters) of the pin proximity fallback of a neverbetrue pin or map task. */
+constexpr float kPinFallbackRange = 30.0F;
+
+/** Phase 21N Part B: a pin or map task (TaskGameEvent with no event) whose InteractTag is the sentinel neverbetrue. */
+bool pin_fallback_task(const QuestTask& task) {
+    return task.type == task_type::kGameEvent && task.targets.empty() && task.interactTag == "neverbetrue";
+}
+
 /** Active (1) or CompleteActive (3): the activity predicate of the client (0x3AD5B80). */
 bool running(std::uint8_t state) {
     return state == quest_state::kActive || state == quest_state::kCompleteActive;
@@ -131,7 +306,8 @@ bool is_counter(std::uint8_t type) {
            || type == task_type::kOpenUiScreen || type == task_type::kInteract || type == task_type::kCutsceneComplete
            || type == task_type::kCinematicStart || type == task_type::kCinematicComplete || type == task_type::kConversationTopic
            || type == task_type::kConversationState || type == task_type::kUseItems || type == task_type::kSalvageItem
-           || type == task_type::kQuickCourse || gamedata::is_fishing(type);
+           || type == task_type::kQuickCourse || type == task_type::kPerformSong
+           || type == task_type::kPerformEmote || gamedata::is_fishing(type);
 }
 
 /** Stage 1.8c: the tasks of a place; stage 1.8b: TaskTriggerArea (a volume of the trigger data and the accepted position). */
@@ -792,6 +968,30 @@ struct Quests::Plan {
         const std::optional<std::uint32_t> value = predicate_of(task, node, objective, before);
         if (value && !task.gameMode.empty() && task.type != task_type::kGameMode
             && (task.modeMutated || !owner.m_world.instances().in_mode(entity, task.gameMode))) {
+            // Phase 21P: a solo stand-in for an instance step can complete in the open world.
+            if (objective != nullptr && !task.modeMutated && entity.space == kMainSpace
+                && Quests::phase21p_eligible_objective(*objective)) {
+                bool standIn = false;
+                const gamedata::TriggerData* triggerData = owner.triggers();
+                if (task.type == task_type::kTriggerArea) {
+                    standIn = !phase21p_never_true_tag(task.targetTag)
+                              && (task.targetTag.empty() || triggerData == nullptr || !triggerData->knows(task.targetTag));
+                } else if (task.type == task_type::kGameEvent && !task.targets.empty()) {
+                    owner.ensure_stand_in_index();
+                    standIn = std::none_of(task.targets.begin(), task.targets.end(), [&](const std::string& target) {
+                        return owner.m_gameEventProducers.count(target) != 0;
+                    });
+                } else if (task.type == task_type::kGoToPoi || task.type == task_type::kGoToPoiOnTerritory) {
+                    standIn = task.poiTags.empty();
+                } else if (gamedata::is_possession(task.type)) {
+                    standIn = Quests::is_solo_no_source_item(task.itemName)
+                              || (!trimmed_text(task.itemName).empty() && owner.m_world.options().itemCatalog != nullptr
+                                  && owner.m_world.options().itemCatalog->find(task.itemName) == nullptr);
+                }
+                if (standIn) {
+                    return value;
+                }
+            }
             return std::min(*value, before);
         }
         return value;
@@ -804,7 +1004,48 @@ struct Quests::Plan {
         // The mission templates collect at a place and return to the giver elsewhere (CM_explorer_acquire_X_items_POITag, FM_loot_location,
         // FM_huntx_location: an acquire task with the location rule, then the return); with a value 0 outside the place no such mission
         // could be handed in.
+        if (task.type == task_type::kHaveItemsWithWeaponFamily) {
+            // Phase 21Q: the bag and equipment items whose item class has the weapon family of the task.
+            const std::string family = phase21q_weapon_family(task, owner.m_world.options().itemCatalog);
+            const std::uint64_t have = phase21q_family_count(entity, owner.m_world.options().itemCatalog, family);
+            return static_cast<std::uint32_t>(std::min<std::uint64_t>(have, node.target));
+        }
+        if (task.type == task_type::kCompleteDungeon) {
+            // Phase 21Q: satisfied once the expedition of GameModeID is completed while the character is in it. Not a StayActive task,
+            // so the completion stays after the character leaves.
+            const world::Instance* instance = owner.m_world.instances().instance_of(entity.characterId);
+            const bool done = instance != nullptr && instance->expeditionCompleted && !task.gameMode.empty()
+                              && owner.m_world.instances().in_mode(entity, task.gameMode);
+            return done ? node.target : std::min<std::uint32_t>(before, node.target > 0 ? node.target - 1 : 0);
+        }
         if (gamedata::is_possession(task.type)) {
+            if (objective != nullptr && Quests::phase21p_eligible_objective(*objective)
+                && !trimmed_text(task.itemName).empty()
+                && owner.m_world.options().itemCatalog != nullptr
+                && owner.m_world.options().itemCatalog->find(task.itemName) == nullptr) {
+                // Phase 21P: direct collection credit stand-in when the item is missing from the item catalog.
+                if (before >= node.target) {
+                    return node.target;
+                }
+                if (entity.positionEstimated || entity.space != kMainSpace) {
+                    return before;
+                }
+                const std::size_t nodeIndex = (&node >= objective->nodes.data() && &node < objective->nodes.data() + objective->nodes.size())
+                                                  ? static_cast<std::size_t>(&node - objective->nodes.data())
+                                                  : 0U;
+                const gamedata::QuestPin pin = Quests::phase21p_fallback_pin(data, *objective, nodeIndex, owner.pois());
+                const float dx = entity.position.x - pin.x;
+                const float dy = entity.position.y - pin.y;
+                if (dx * dx + dy * dy > kPinFallbackRange * kPinFallbackRange) {
+                    return before;
+                }
+                if (owner.m_fallbackLogged.emplace(entity.characterId, "p21p_direct_credit:" + lower_text(task.itemName)).second) {
+                    log::write("quests: Phase 21P direct collection credit stand-in credited %s (%s) for %s within %.0f m of %.1f %.1f",
+                               task.id.c_str(), task.itemName.c_str(), entity.characterId.c_str(),
+                               static_cast<double>(kPinFallbackRange), static_cast<double>(pin.x), static_cast<double>(pin.y));
+                }
+                return node.target;
+            }
             const auto count = static_cast<std::uint32_t>(std::min<std::uint64_t>(item_count(task.itemName), node.target));
             return location_ok(task) ? count : std::min(count, before);
         }
@@ -813,11 +1054,94 @@ struct Quests::Plan {
             return location_ok(task) ? value : std::min(value, before);
         }
         if (task.type == task_type::kGoToPoi || task.type == task_type::kGoToPoiOnTerritory) {
-            return in_place(task) ? node.target : 0U;
+            if (in_place(task)) {
+                return node.target;
+            }
+            if (objective != nullptr && Quests::phase21p_eligible_objective(*objective) && task.poiTags.empty()) {
+                if (before >= node.target) {
+                    return node.target;
+                }
+                if (entity.positionEstimated || entity.space != kMainSpace) {
+                    return before;
+                }
+                const std::size_t nodeIndex = (&node >= objective->nodes.data() && &node < objective->nodes.data() + objective->nodes.size())
+                                                  ? static_cast<std::size_t>(&node - objective->nodes.data())
+                                                  : 0U;
+                const gamedata::QuestPin pin = Quests::phase21p_fallback_pin(data, *objective, nodeIndex, owner.pois());
+                const float dx = entity.position.x - pin.x;
+                const float dy = entity.position.y - pin.y;
+                if (dx * dx + dy * dy <= kPinFallbackRange * kPinFallbackRange) {
+                    if (owner.m_fallbackLogged.emplace(entity.characterId, "p21p_arrival:" + task.id).second) {
+                        log::write("quests: Phase 21P arrival autocomplete stand-in completed %s for %s within %.0f m of %.1f %.1f",
+                                   task.id.c_str(), entity.characterId.c_str(),
+                                   static_cast<double>(kPinFallbackRange), static_cast<double>(pin.x), static_cast<double>(pin.y));
+                    }
+                    return node.target;
+                }
+            }
+            return 0U;
         }
         if (task.type == task_type::kGoToTerritory) {
             // Phase 9E: the territory at the accepted position of the character.
             return task.territory != 0 && !entity.positionEstimated && owner.m_world.territory_of(entity) == task.territory ? node.target : 0U;
+        }
+        if (pin_fallback_task(task) && objective != nullptr) {
+            // Phase 21N Part B: a pin or map task with the InteractTag neverbetrue has no event; it completes when the character comes
+            // within 30 m of its pin (its own OverrideLocation, else the OverrideLocation of its parent node). The rule of the cyclic
+            // puzzle above: the accepted position of the main world, and a completed pin stays completed.
+            if (before >= node.target) {
+                return node.target;
+            }
+            std::optional<gamedata::QuestPin> pin = task.pinAt;
+            if (!pin && node.parent && *node.parent < objective->nodes.size()
+                && objective->nodes[*node.parent].task != gamedata::kNoTask) {
+                pin = data.task(objective->nodes[*node.parent].task).pinAt;
+            }
+            if (!pin || entity.positionEstimated || entity.space != kMainSpace || !location_ok(task)) {
+                return before;
+            }
+            const float dx = entity.position.x - pin->x;
+            const float dy = entity.position.y - pin->y;
+            if (dx * dx + dy * dy > kPinFallbackRange * kPinFallbackRange) {
+                return before;
+            }
+            if (owner.m_fallbackLogged.emplace(entity.characterId, "pin proximity").second) {
+                log::write("quests: Phase 21N fallback: the pin task %s of %s of character %s completes within %.0f m of its pin %.2f %.2f",
+                           task.id.c_str(), objective->id.c_str(), entity.characterId.c_str(), static_cast<double>(kPinFallbackRange),
+                           static_cast<double>(pin->x), static_cast<double>(pin->y));
+            }
+            return node.target;
+        }
+        if (task.type == task_type::kGameEvent && !pin_fallback_task(task) && !task.targets.empty() && objective != nullptr
+            && Quests::phase21p_eligible_objective(*objective)) {
+            owner.ensure_stand_in_index();
+            const bool hasProducer = std::any_of(task.targets.begin(), task.targets.end(),
+                                                 [&](const std::string& target) { return owner.m_gameEventProducers.count(target) != 0; });
+            if (!hasProducer) {
+                const std::size_t nodeIndex = (&node >= objective->nodes.data() && &node < objective->nodes.data() + objective->nodes.size())
+                                                  ? static_cast<std::size_t>(&node - objective->nodes.data())
+                                                  : 0U;
+                const WorldOptions& options = owner.m_world.options();
+                if (!same_family_kill_stand_in(data, *objective, nodeIndex, options.creatureData, options.lootTables, owner.pois())) {
+                    if (before >= node.target) {
+                        return node.target;
+                    }
+                    if (!entity.positionEstimated && entity.space == kMainSpace) {
+                        const gamedata::QuestPin pin = Quests::phase21p_fallback_pin(data, *objective, nodeIndex, owner.pois());
+                        const float dx = entity.position.x - pin.x;
+                        const float dy = entity.position.y - pin.y;
+                        if (dx * dx + dy * dy <= kPinFallbackRange * kPinFallbackRange) {
+                            if (owner.m_fallbackLogged.emplace(entity.characterId, "p21p_game_event:" + task.id).second) {
+                                log::write("quests: Phase 21P unproduced game-event stand-in completed %s for %s within %.0f m of %.1f %.1f",
+                                           task.id.c_str(), entity.characterId.c_str(),
+                                           static_cast<double>(kPinFallbackRange), static_cast<double>(pin.x), static_cast<double>(pin.y));
+                            }
+                            return node.target;
+                        }
+                    }
+                    return before;
+                }
+            }
         }
         if (task.type == task_type::kGatherCyclicState) {
             // Phase 9E: the backend has no cyclic puzzle objects; the task completes when the character comes near the pin of the puzzle.
@@ -911,6 +1235,29 @@ struct Quests::Plan {
                                || (!task.gameMode.empty() && owner.m_world.main_level(entity.space)
                                    && owner.m_world.instances().in_mode(entity, task.gameMode));
             if (triggers == nullptr || task.targetTag.empty() || entity.positionEstimated || !level || !triggers->knows(task.targetTag)) {
+                if (objective != nullptr && Quests::phase21p_eligible_objective(*objective)
+                    && !phase21p_never_true_tag(task.targetTag)
+                    && (task.targetTag.empty() || triggers == nullptr || !triggers->knows(task.targetTag))) {
+                    if (before >= node.target) {
+                        return node.target;
+                    }
+                    if (!entity.positionEstimated && entity.space == kMainSpace) {
+                        const std::size_t nodeIndex = (&node >= objective->nodes.data() && &node < objective->nodes.data() + objective->nodes.size())
+                                                          ? static_cast<std::size_t>(&node - objective->nodes.data())
+                                                          : 0U;
+                        const gamedata::QuestPin pin = Quests::phase21p_fallback_pin(data, *objective, nodeIndex, owner.pois());
+                        const float dx = entity.position.x - pin.x;
+                        const float dy = entity.position.y - pin.y;
+                        if (dx * dx + dy * dy <= kPinFallbackRange * kPinFallbackRange) {
+                            if (owner.m_fallbackLogged.emplace(entity.characterId, "p21p_arrival:" + task.id).second) {
+                                log::write("quests: Phase 21P arrival autocomplete stand-in completed trigger %s for %s within %.0f m of %.1f %.1f",
+                                           task.id.c_str(), entity.characterId.c_str(),
+                                           static_cast<double>(kPinFallbackRange), static_cast<double>(pin.x), static_cast<double>(pin.y));
+                            }
+                            return node.target;
+                        }
+                    }
+                }
                 return 0U;
             }
             const bool inside = triggers->inside(task.targetTag, entity.position.x, entity.position.y, entity.position.z, &counts.triggerVisits);
@@ -1083,6 +1430,19 @@ struct Quests::Plan {
             return;
         case task_type::kGiveItem:
         case task_type::kGiveAndTakeItem: {
+            if (const QuestObjective* obj = objective_of(quest); obj != nullptr && Quests::phase21p_eligible_objective(*obj)) {
+                const std::string trimmed = trimmed_text(task.itemName);
+                const bool missingCatalog = !trimmed.empty() && owner.m_world.options().itemCatalog != nullptr
+                                            && owner.m_world.options().itemCatalog->find(trimmed) == nullptr;
+                if (trimmed.empty() || missingCatalog) {
+                    if (owner.m_fallbackLogged.emplace(entity.characterId, "p21p_give_waiver:" + task.id).second) {
+                        log::write("quests: Phase 21P waived give-item task %s (%s) for %s",
+                                   task.id.c_str(), trimmed.empty() ? "blank ItemName" : trimmed.c_str(), entity.characterId.c_str());
+                    }
+                    complete(quest, index);
+                    return;
+                }
+            }
             // The give at the activation (0x825EEA8, 0x825F020); AwardOnlyOnce: only the first time (0x825EEF0: not after a reset).
             const auto key = std::make_pair(quest.objectiveCrc, index);
             const std::uint32_t quantity = node.target;
@@ -1127,8 +1487,47 @@ struct Quests::Plan {
                 complete(quest, index);
             }
             return;
+        case task_type::kConversationTopic:
+        case task_type::kConversationState: {
+            if (const QuestObjective* obj = objective_of(quest);
+                obj != nullptr && Quests::phase21p_eligible_objective(*obj) && !owner.has_open_world_person(task.itemName)) {
+                if (owner.m_fallbackLogged.emplace(entity.characterId, "p21p_talk_waiver:" + lower_text(task.itemName)).second) {
+                    log::write("quests: Phase 21P unplaced-NPC talk waiver completed %s (%s) for %s",
+                               task.id.c_str(), task.itemName.c_str(), entity.characterId.c_str());
+                }
+                complete(quest, index);
+                return;
+            }
+            break;
+        }
         default:
             break;
+        }
+        if (gamedata::is_possession(task.type)) {
+            if (const QuestObjective* obj = objective_of(quest); obj != nullptr && Quests::phase21p_eligible_objective(*obj)) {
+                const std::string trimmed = trimmed_text(task.itemName);
+                if (trimmed.empty()) {
+                    if (owner.m_fallbackLogged.emplace(entity.characterId, "p21p_blank_item:" + task.id).second) {
+                        log::write("quests: Phase 21P blank-item waiver completed %s for %s", task.id.c_str(), entity.characterId.c_str());
+                    }
+                    complete(quest, index);
+                    return;
+                }
+                if (Quests::is_solo_no_source_item(trimmed)) {
+                    const std::uint64_t have = item_count(trimmed);
+                    if (have < node.target) {
+                        const auto need = static_cast<std::uint32_t>(node.target - have);
+                        if (fits(GrantItem{trimmed, need, std::nullopt, {}})) {
+                            itemActions.push_back(QuestItemAction{true, GrantItem{trimmed, need, std::nullopt, {}}});
+                            itemDelta[lower_text(trimmed)] += need;
+                            if (owner.m_fallbackLogged.emplace(entity.characterId, "p21p_item_grant:" + lower_text(trimmed)).second) {
+                                log::write("quests: Phase 21P solo item stand-in granted %u x %s on %s for %s",
+                                           static_cast<unsigned>(need), trimmed.c_str(), task.id.c_str(), entity.characterId.c_str());
+                            }
+                        }
+                    }
+                }
+            }
         }
         // A predicate: its value at the activation (a possession, an equip, a place, an achievement: 0x825EB30, 0x825EBF0, 0x825F310).
         if (const std::optional<std::uint32_t> value = predicate(task, node, objective_of(quest))) {
@@ -1168,7 +1567,16 @@ struct Quests::Plan {
     void grant_child(QuestInstance& quest, std::uint8_t index, const QuestTask& task) {
         const QuestObjective* child = data.objective(task.itemName);
         if (child == nullptr) {
-            notes.push_back("the task " + task.id + " names the objective " + task.itemName + ", which the quest data does not have: it waits");
+            // Phase 21N Part B: the faction handoff waiver: a child objective that the data does not have (0402_0401_factionhandoff of
+            // 9804_C/M, 0902_0401_factionhandoff of 9809_C/M) counts as complete.
+            if (owner.m_fallbackLogged.emplace(entity.characterId, "faction handoff waiver").second) {
+                log::write("quests: Phase 21N fallback: the task %s of character %s names the child objective %s, which the quest data does "
+                           "not have: the faction handoff waiver completes it",
+                           task.id.c_str(), entity.characterId.c_str(), task.itemName.c_str());
+            }
+            notes.push_back("the task " + task.id + " names the objective " + task.itemName
+                            + ", which the quest data does not have: the faction handoff waiver completes it");
+            complete(quest, index);
             return;
         }
         for (const QuestInstance* other : all()) {
@@ -1494,10 +1902,15 @@ float course_distance(CoursePoint a, CoursePoint b) {
 }
 
 struct CourseRun {
+    std::string courseId;
+    std::uint32_t courseCrc{0};
     std::vector<CoursePoint> points;
     std::size_t next{0};
     CoursePoint last;
     bool sampled{false};
+    std::uint64_t startedAtMs{0};
+    std::vector<std::uint64_t> splitsMs;
+    bool activeReplicated{false};
 };
 
 using CourseKey = std::tuple<EntityId, std::uint64_t, std::size_t>;
@@ -1697,6 +2110,19 @@ void advance_courses(Quests& owner, World& world, const gamedata::QuestData& dat
     auto& runs = course_runs()[&owner];
     std::vector<std::string> finished;
     const CoursePoint here{entity.position.x, entity.position.y};
+    const std::uint64_t nowMs = world.clock().server_time_ns() / 1'000'000ULL;
+    const auto cancel_replicated = [&](CourseRun& run) {
+        if (run.activeReplicated) {
+            entity.quickCourse.activeRaceSection.erase(run.courseCrc);
+            entity.quickCourse.synced = true;
+            run.activeReplicated = false;
+            world.touch(entity.id, ComponentKey::quickCourse);
+            world.quick_course_ended(entity.owner, run.courseCrc, false);
+        }
+        run.next = 0;
+        run.startedAtMs = 0;
+        run.splitsMs.clear();
+    };
     std::set<CourseKey> active;
     for (const QuestInstance& quest : entity.quests.active) {
         const QuestObjective* objective = data.objective_by_crc(quest.objectiveCrc, quest.mission);
@@ -1715,6 +2141,8 @@ void advance_courses(Quests& owner, World& world, const gamedata::QuestData& dat
             auto found = runs.find(key);
             if (found == runs.end()) {
                 CourseRun run;
+                run.courseId = !objective->id.empty() ? objective->id : task.itemName;
+                run.courseCrc = objective->crc != 0 ? objective->crc : mount_race_course_crc(run.courseId);
                 run.points = build_course(world, data, owner.pois(), *objective, index, quest.mission);
                 found = runs.emplace(key, std::move(run)).first;
             }
@@ -1726,7 +2154,7 @@ void advance_courses(Quests& owner, World& world, const gamedata::QuestData& dat
             run.last = here;
             run.sampled = true;
             if (entity.life.dead || entity.space != kMainSpace) {
-                run.next = 0;
+                cancel_replicated(run);
                 continue;
             }
             if (jump > 400.0F) {
@@ -1734,19 +2162,47 @@ void advance_courses(Quests& owner, World& world, const gamedata::QuestData& dat
                     log::write("quests: character %s cancelled the course %s by a fast travel or a jump", entity.characterId.c_str(),
                                task.itemName.c_str());
                 }
-                run.next = 0;
+                cancel_replicated(run);
                 continue;
             }
             if (entity.positionEstimated || !world.mounts().is_mounted(entity.characterId)) {
                 continue;
             }
             if (run.next < run.points.size() && course_distance(here, run.points[run.next]) <= 50.0F) {
+                const bool starting = (run.next == 0);
+                if (starting) {
+                    run.startedAtMs = nowMs;
+                    run.splitsMs.clear();
+                } else {
+                    const std::uint64_t elapsedMs = nowMs >= run.startedAtMs ? (nowMs - run.startedAtMs) : 0ULL;
+                    run.splitsMs.push_back(elapsedMs);
+                }
                 ++run.next;
                 if (run.next == run.points.size()) {
+                    const std::uint64_t elapsedMs = nowMs >= run.startedAtMs ? (nowMs - run.startedAtMs) : 0ULL;
+                    entity.quickCourse.lastSplitsMs[run.courseId] = run.splitsMs;
+                    auto bestIt = entity.quickCourse.bestTimesMs.find(run.courseId);
+                    if (bestIt == entity.quickCourse.bestTimesMs.end() || elapsedMs < bestIt->second) {
+                        entity.quickCourse.bestTimesMs[run.courseId] = elapsedMs;
+                    }
+                    ++entity.quickCourse.completions;
+                    entity.quickCourse.activeRaceSection.erase(run.courseCrc);
+                    entity.quickCourse.synced = true;
+                    run.activeReplicated = false;
+                    world.touch(entity.id, ComponentKey::quickCourse);
+                    world.quick_course_ended(entity.owner, run.courseCrc, true);
+
                     finished.push_back(task.itemName);
-                    log::write("quests: character %s finished the course %s", entity.characterId.c_str(), task.itemName.c_str());
+                    log::write("quests: character %s finished the course %s in %llu ms", entity.characterId.c_str(),
+                               task.itemName.c_str(), static_cast<unsigned long long>(elapsedMs));
                     run.next = 0;
+                    run.startedAtMs = 0;
+                    run.splitsMs.clear();
                 } else {
+                    entity.quickCourse.activeRaceSection[run.courseCrc] = static_cast<std::uint8_t>(run.next);
+                    entity.quickCourse.synced = true;
+                    run.activeReplicated = true;
+                    world.touch(entity.id, ComponentKey::quickCourse);
                     log::write("quests: character %s course %s: point %llu of %llu, next point %.1f %.1f", entity.characterId.c_str(),
                                task.itemName.c_str(), static_cast<unsigned long long>(run.next),
                                static_cast<unsigned long long>(run.points.size()), static_cast<double>(run.points[run.next].x),
@@ -1757,6 +2213,7 @@ void advance_courses(Quests& owner, World& world, const gamedata::QuestData& dat
     }
     for (auto it = runs.begin(); it != runs.end();) {
         if (std::get<0>(it->first) == entity.id && active.count(it->first) == 0) {
+            cancel_replicated(it->second);
             it = runs.erase(it);
         } else {
             ++it;
@@ -1768,6 +2225,732 @@ void advance_courses(Quests& owner, World& world, const gamedata::QuestData& dat
 }
 
 } // namespace
+
+std::optional<ArtifactBossStandIn> artifact_boss_stand_in(
+    const gamedata::QuestObjective& objective, const gamedata::QuestTask& task,
+    const gamedata::CreatureData* creatures, const gamedata::LootTables* lootTables) {
+    if (lower_text(objective.type) != "artifact" || task.type != task_type::kKillContribution || task.targets.empty()
+        || creatures == nullptr || !creatures->loaded()) {
+        return std::nullopt;
+    }
+    std::string family;
+    std::uint32_t targetLevel = 65;
+    for (const std::string& target : task.targets) {
+        family = infer_creature_family(target, creatures, lootTables);
+        if (!family.empty()) {
+            targetLevel = infer_target_level(target, objective, creatures);
+            break;
+        }
+    }
+    if (family.empty()) {
+        return std::nullopt;
+    }
+    const auto& kinds = creatures->kinds();
+    std::vector<bool> spawned(kinds.size(), false);
+    for (std::size_t i = 0; i < kinds.size(); ++i) {
+        if (kinds[i].points > 0) {
+            spawned[i] = true;
+        }
+    }
+    for (const gamedata::SpawnPoint& sp : creatures->spawn_points()) {
+        if (sp.kind < spawned.size()) {
+            spawned[sp.kind] = true;
+        }
+    }
+    std::optional<ArtifactBossStandIn> best;
+    int bestLevelDiff = 999999;
+    std::string bestLowerId;
+    for (std::size_t i = 0; i < kinds.size(); ++i) {
+        if (!spawned[i]) {
+            continue;
+        }
+        const gamedata::CreatureKind& kind = kinds[i];
+        if (lower_text(kind.family) != family) {
+            continue;
+        }
+        const std::string ct = lower_text(kind.creatureType);
+        if (ct.find("elite") == std::string::npos && ct.find("boss") == std::string::npos) {
+            continue;
+        }
+        if (kind.category.empty()) {
+            continue;
+        }
+        std::string primaryCat;
+        bool isStructure = false;
+        if (lootTables != nullptr && lootTables->loaded()) {
+            const gamedata::LootVitals* vitals = lootTables->vitals_of(kind.vitals);
+            const std::vector<std::string> cats = lootTables->kill_categories(vitals, kind.vitals, kind.category, true);
+            for (const std::string& c : cats) {
+                if (c == "structure") {
+                    isStructure = true;
+                    break;
+                }
+            }
+            if (!cats.empty()) {
+                primaryCat = cats.front();
+            }
+        } else {
+            primaryCat = lower_text(kind.category);
+        }
+        if (isStructure || primaryCat.empty()) {
+            continue;
+        }
+        const int diff = std::abs(static_cast<int>(kind.level) - static_cast<int>(targetLevel));
+        const std::string lowerId = lower_text(kind.id);
+        if (!best || diff < bestLevelDiff || (diff == bestLevelDiff && lowerId < bestLowerId)) {
+            bestLevelDiff = diff;
+            bestLowerId = lowerId;
+            best = ArtifactBossStandIn{kind.id, primaryCat, family, kind.level};
+        }
+    }
+    return best;
+}
+
+std::optional<SameFamilyKillStandIn> same_family_kill_stand_in(
+    const gamedata::QuestData& data, const gamedata::QuestObjective& objective, std::size_t node,
+    const gamedata::CreatureData* creatures, const gamedata::LootTables* lootTables,
+    const gamedata::PoiData* pois) {
+    if (node >= objective.nodes.size() || objective.nodes[node].task == gamedata::kNoTask
+        || creatures == nullptr || !creatures->loaded()) {
+        return std::nullopt;
+    }
+    const QuestTask& task = data.task(objective.nodes[node].task);
+    if (!task.gameMode.empty() || lower_text(objective.type) == "artifact") {
+        return std::nullopt;
+    }
+    if ((task.type != task_type::kKillContribution && task.type != task_type::kGameEvent) || task.targets.empty()) {
+        return std::nullopt;
+    }
+    const bool hasShapedPoi = pois != nullptr && pois->loaded() && !task.poiTags.empty()
+                              && std::any_of(task.poiTags.begin(), task.poiTags.end(),
+                                             [&](const std::string& tag) { return pois->knows(std::vector<std::string>{tag}); });
+    const std::optional<gamedata::QuestPin> pin = resolve_task_pin(data, objective, node, pois);
+    if (!hasShapedPoi && !pin) {
+        return std::nullopt;
+    }
+    std::string preferredFamily;
+    for (const std::string& target : task.targets) {
+        preferredFamily = infer_creature_family(target, creatures, lootTables);
+        if (!preferredFamily.empty()) {
+            break;
+        }
+    }
+    const auto& kinds = creatures->kinds();
+    std::string bestPreferredKind;
+    float bestPreferredDist = 1e9F;
+    std::string bestAnyFamily;
+    std::string bestAnyKind;
+    float bestAnyDist = 1e9F;
+    for (const gamedata::SpawnPoint& sp : creatures->spawn_points()) {
+        if (sp.kind >= kinds.size()) {
+            continue;
+        }
+        const gamedata::CreatureKind& kind = kinds[sp.kind];
+        if (kind.family.empty()) {
+            continue;
+        }
+        const bool inPoi = hasShapedPoi && pois->inside(task.poiTags, task.territory, sp.position.x, sp.position.y);
+        float dist = 1e9F;
+        if (pin) {
+            dist = std::hypot(sp.position.x - pin->x, sp.position.y - pin->y);
+        }
+        const bool inPin = pin && dist <= kSameFamilyKillRange;
+        if (!inPoi && !inPin) {
+            continue;
+        }
+        const float rankDist = inPin ? dist : 0.0F;
+        const std::string fam = lower_text(kind.family);
+        if (!preferredFamily.empty() && fam == preferredFamily && rankDist < bestPreferredDist) {
+            bestPreferredDist = rankDist;
+            bestPreferredKind = kind.id;
+        }
+        if (rankDist < bestAnyDist) {
+            bestAnyDist = rankDist;
+            bestAnyFamily = fam;
+            bestAnyKind = kind.id;
+        }
+    }
+    if (!bestPreferredKind.empty()) {
+        return SameFamilyKillStandIn{preferredFamily, bestPreferredKind, pin.has_value(),
+                                     pin ? pin->x : 0.0F, pin ? pin->y : 0.0F, kSameFamilyKillRange, hasShapedPoi};
+    }
+    if (!bestAnyKind.empty()) {
+        return SameFamilyKillStandIn{bestAnyFamily, bestAnyKind, pin.has_value(),
+                                     pin ? pin->x : 0.0F, pin ? pin->y : 0.0F, kSameFamilyKillRange, hasShapedPoi};
+    }
+    return std::nullopt;
+}
+
+namespace {
+
+bool phase21p_never_true_tag(const std::string& tag) {
+    const std::string key = lower_text(trimmed_text(tag));
+    return key == "nevertrue" || key == "nevetrue" || key == "nveretrue" || key == "nevercomplete";
+}
+
+std::pair<gamedata::QuestPin, std::string> phase21p_settlement_anchor(const gamedata::QuestObjective& objective) {
+    // Positions of stations that the interaction data spawns on initialization in the open world.
+    const std::string id = lower_text(objective.id);
+    if (id.find("_rw") != std::string::npos || id.rfind("09a_", 0) == 0
+        || id.rfind("1599_", 0) == 0 || id.rfind("1502_", 0) == 0) {
+        return {gamedata::QuestPin{10892.5F, 3281.0F, 75.6F}, "Reekwater settlement specialty shop"};
+    }
+    if (id.rfind("1605_", 0) == 0 || id.rfind("1689_", 0) == 0 || id.rfind("quest_16", 0) == 0 || id.rfind("quest_42", 0) == 0) {
+        return {gamedata::QuestPin{6347.6F, 8423.5F, 163.2F}, "Brimstone Sands settlement kiln"};
+    }
+    if (id.find("_sm") != std::string::npos || id.rfind("0726_", 0) == 0 || id.rfind("99e_", 0) == 0
+        || id.rfind("1403", 0) == 0 || id.rfind("95_s01", 0) == 0 || id.rfind("s04_", 0) == 0) {
+        return {gamedata::QuestPin{10871.5F, 7910.1F, 172.7F}, "Edengrove settlement kiln"};
+    }
+    if (id.rfind("0899_", 0) == 0 || id.rfind("08a", 0) == 0 || id.rfind("quest_08", 0) == 0) {
+        return {gamedata::QuestPin{7284.5F, 5393.1F, 81.9F}, "Ebonscale Reach settlement kiln"};
+    }
+    // The Everfall alchemy station of the MSQ interior is not reachable in the open world: use the outdoor Everfall settlement alchemy station.
+    return {gamedata::QuestPin{8871.2F, 4197.9F, 138.4F}, "Everfall settlement alchemy station"};
+}
+
+
+// ----- Phase 21Q -----
+
+/** @return The lower-case weapon family of a task: the family tag of its ItemName in the item catalog, else the name without "AbilityTable". */
+std::string phase21q_weapon_family(const QuestTask& task, const gamedata::ItemCatalog* catalog) {
+    static const std::unordered_set<std::string> kFamilies = {
+        "sword", "hatchet", "spear", "rapier", "greataxe", "2haxe", "warhammer", "2hhammer", "greatsword", "bow", "musket",
+        "blunderbuss", "firestaff", "lifestaff", "icemagic", "voidgauntlet", "flail", "dagger", "knife", "shield", "roundshield",
+        "kiteshield", "towershield"};
+    const std::string name = trimmed_text(task.itemName);
+    if (catalog != nullptr) {
+        if (const gamedata::ItemDefinition* item = catalog->find(name); item != nullptr) {
+            std::string cls = lower_text(item->itemClass);
+            std::size_t start = 0;
+            while (start <= cls.size()) {
+                const std::size_t end = cls.find('+', start);
+                const std::string tag = cls.substr(start, end == std::string::npos ? std::string::npos : end - start);
+                if (kFamilies.count(tag) != 0) {
+                    return tag;
+                }
+                if (end == std::string::npos) break;
+                start = end + 1;
+            }
+        }
+    }
+    std::string key = lower_text(name);
+    const std::string suffix = "abilitytable";
+    if (key.size() > suffix.size() && key.compare(key.size() - suffix.size(), suffix.size(), suffix) == 0) {
+        key.resize(key.size() - suffix.size());
+    }
+    return key;
+}
+
+/** @return True when the item class of the item has the lower-case family as one of its "+" tags. */
+bool phase21q_item_in_family(const gamedata::ItemCatalog* catalog, std::string_view itemId, const std::string& family) {
+    if (catalog == nullptr || family.empty()) {
+        return false;
+    }
+    const gamedata::ItemDefinition* item = catalog->find(itemId);
+    if (item == nullptr) {
+        return false;
+    }
+    const std::string cls = lower_text(item->itemClass);
+    std::size_t start = 0;
+    while (start <= cls.size()) {
+        const std::size_t end = cls.find('+', start);
+        if (cls.substr(start, end == std::string::npos ? std::string::npos : end - start) == family) {
+            return true;
+        }
+        if (end == std::string::npos) break;
+        start = end + 1;
+    }
+    return false;
+}
+
+/** @return The bag and equipment count of items of the weapon family. */
+std::uint64_t phase21q_family_count(const Entity& entity, const gamedata::ItemCatalog* catalog, const std::string& family) {
+    std::uint64_t total = 0;
+    for (const BagSlot& slot : entity.bag.slots) {
+        if (slot.item && phase21q_item_in_family(catalog, slot.item->itemId, family)) total += slot.item->quantity;
+    }
+    for (const auto& [number, slot] : entity.equipment.slots) {
+        if (slot.item && phase21q_item_in_family(catalog, slot.item->itemId, family)) total += slot.item->quantity;
+    }
+    return total;
+}
+
+/** Phase 21Q: the recipe Vector_Kiln_Craft names (GypsumOrb) is not in the crafting data: the closest recipe makes a GypsumOrb from GypsumBlue. */
+std::string phase21q_recipe_stand_in(const QuestTask& task, const gamedata::CraftingData* crafting) {
+    if (task.recipe != "gypsumorb" || crafting == nullptr || crafting->recipe_of(task.recipe) != nullptr) {
+        return {};
+    }
+    return crafting->recipe_of("gypsumorbblue") != nullptr ? std::string("gypsumorbblue") : std::string{};
+}
+
+/** Phase 21Q: rows whose only blocker was a reward item missing from the item catalog. */
+bool phase21q_skip_missing_reward(const QuestObjective& objective) {
+    const std::string id = lower_text(objective.id);
+    return id.rfind("13_summer_0", 0) == 0 && id.size() > 11 && id[11] >= '1' && id[11] <= '9';
+}
+
+} // namespace
+
+bool Quests::phase21p_eligible_objective(const gamedata::QuestObjective& objective) {
+    // Only the previously blocked player objectives of the Phase 21P backlog; developer rows and existing supported rows are untouched.
+    static const std::unordered_set<std::string> kAllowed = {
+        "03_sq_04_wulfstanglyphs",
+        "0424_2022_wc_01",
+        "0424_2022_wc_02",
+        "0424_2022_wc_03",
+        "0424_2022_wc_04",
+        "04a_side02_06_amrine",
+        "04a_side04_06_getflowers",
+        "06a_p_03_recovereyepiece",
+        "0726_0101_mightytempest",
+        "0726_0104_riseofisabella",
+        "0726_0106_possessionofrusso",
+        "0899_0801_liberation_2",
+        "08a11_08a03_endofherreign",
+        "09a_m1_enterzone_rw",
+        "09a_m1_enterzone_sm",
+        "09a_s19_destroybadplants_v2",
+        "09a_s20_defeatbeastlords",
+        "1225_0101_downpayment_fl",
+        "12a_msq_24_defeatgawain",
+        "13_summer_01_welcome",
+        "13_summer_02_maudlinbugs",
+        "13_summer_03_catchsturgeon",
+        "13_summer_04_carpenter",
+        "13_summer_05_florist",
+        "13_summer_06_beekeep",
+        "13_summer_07_baker",
+        "13_summer_08_poet",
+        "13_summer_09_playwithband",
+        "1403a_0301_gkw_v2",
+        "1502_1511_ultimateenemy",
+        "1530_01_spring_spritz",
+        "1530_02_spring_bloom",
+        "1599_1513_nekumanesh_v2",
+        "1605_0901_finalseal",
+        "1689_exp_coins_objective",
+        "95_s01_x2_expd_empyreanrepeat_v2",
+        "99e_msq_09_themotherwell",
+        "99e_msq_09_themotherwell_alt",
+        "c10a_m4_medusaraid",
+        "c10a_m7_cleansingtreasure",
+        "c10a_m7r_cleansingtreasure",
+        "quest_08015",
+        "quest_08016",
+        "quest_16022",
+        "quest_16028",
+        "quest_18003",
+        "quest_28004",
+        "quest_28005",
+        "quest_28009",
+        "quest_42000",
+        "quest_42001",
+        "s04_gt_expd_rpt_b"
+    };
+    return kAllowed.count(lower_text(objective.id)) != 0;
+}
+
+bool Quests::is_local_event_progression(std::string_view progression) {
+    std::string key(progression);
+    std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return key == "eventprogress" || key == "summereventprogress" || key == "springeventprogress";
+}
+
+std::string Quests::interact_tag_station_fallback(std::string_view interactTag,
+                                                  const std::unordered_set<std::string>& knownTags) {
+    std::string key(interactTag);
+    std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (key.empty()) {
+        return {};
+    }
+    // Deterministic table first: wcstation -> alchemy/arcana station; then generic settlement station fallback.
+    static constexpr const char* kPreferred[] = {
+        "settlementarcana", "settlementalchemy", "settlementcooking", "settlementsmelting", "settlementblacksmith"
+    };
+    if (key == "wcstation") {
+        for (const char* candidate : kPreferred) {
+            if (knownTags.count(candidate) != 0) {
+                return candidate;
+            }
+        }
+    }
+    for (const char* candidate : kPreferred) {
+        if (knownTags.count(candidate) != 0) {
+            return candidate;
+        }
+    }
+    std::string best;
+    for (const std::string& tag : knownTags) {
+        if (tag.rfind("settlement", 0) == 0 && (best.empty() || tag < best)) {
+            best = tag;
+        }
+    }
+    return best;
+}
+
+gamedata::QuestPin Quests::phase21p_fallback_pin(const gamedata::QuestData& data,
+                                                 const gamedata::QuestObjective& objective,
+                                                 std::size_t node, const gamedata::PoiData* pois,
+                                                 std::string* label) {
+    const auto named = [&](const gamedata::QuestPin& pin, const char* kind) {
+        if (label != nullptr) {
+            *label = std::string(kind) + " (" + std::to_string(static_cast<int>(pin.x)) + ", "
+                     + std::to_string(static_cast<int>(pin.y)) + ")";
+        }
+        return pin;
+    };
+    // Pins of tasks that belong to a game mode are coordinates of that instance. Outside it, use an open-world pin of the
+    // objective, or a station of an open-world settlement.
+    if (node < objective.nodes.size() && objective.nodes[node].task != gamedata::kNoTask) {
+        const gamedata::QuestNode& entry = objective.nodes[node];
+        const QuestTask& task = data.task(entry.task);
+        if (task.gameMode.empty()) {
+            if (task.pinAt) return named(*task.pinAt, "task pin");
+            if (entry.parent && *entry.parent < objective.nodes.size()) {
+                const gamedata::QuestNode& parent = objective.nodes[*entry.parent];
+                if (parent.task != gamedata::kNoTask && data.task(parent.task).pinAt
+                    && data.task(parent.task).gameMode.empty()) {
+                    return named(*data.task(parent.task).pinAt, "parent pin");
+                }
+            }
+            if (pois != nullptr && !task.poiTags.empty()) {
+                if (const auto fallback = ce_poi_fallback(data, pois, task); fallback) {
+                    return named(gamedata::QuestPin{fallback->x, fallback->y, 0.0F}, "point of interest");
+                }
+            }
+        }
+    }
+    std::optional<gamedata::QuestPin> nearest;
+    std::size_t best = objective.nodes.size() + 1;
+    for (std::size_t i = 0; i < objective.nodes.size(); ++i) {
+        if (objective.nodes[i].task == gamedata::kNoTask) continue;
+        const QuestTask& other = data.task(objective.nodes[i].task);
+        if (!other.pinAt || !other.gameMode.empty()) continue;
+        const std::size_t dist = i > node ? i - node : node - i;
+        if (dist < best) {
+            best = dist;
+            nearest = other.pinAt;
+        }
+    }
+    if (nearest) return named(*nearest, "objective pin");
+    auto [anchor, name] = phase21p_settlement_anchor(objective);
+    if (label != nullptr) *label = std::move(name);
+    return anchor;
+}
+
+bool Quests::is_solo_no_source_item(std::string_view itemId) {
+    std::string key(itemId);
+    std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    static const std::unordered_set<std::string> kItems = {
+        "0411_0413_foremansledger",
+        "04aside04_06_flowers",
+        "0611_0102_antiquarians",
+        "0899_0101_dynastyshackles_v2",
+        "0899_0101_dynastyshackles2_v2",
+        "1403_ancientdevice",
+        "1403_oddcontraption",
+        "1403_strangetablet",
+        "1502_1503_priesthead",
+        "1599_1513_hunkofmeat1_v2",
+        "1689_coin",
+        "1689_coin_2",
+        "1689_coin_3",
+        "95_s01_x2_apatitegemitem_v2",
+        "95_s01_x2_apatitegemitem2_v2",
+        "95_s01_x2_apatitegemitem3_v2",
+        "99e_msq_09_purifiedstaff",
+        "c10a_flowers1",
+        "c10a_flowers2",
+        "c10a_flowers3",
+        "1038_0101_chadstrinket_v2",
+        "1038_0101_markstrinket_v2",
+        "1038_0101_mikestrinket_v2",
+        "17zq_sunkey",
+        "17zq_everardamulet",
+        "0505_0102_strangegreencrystal",
+        "gravedirt",
+        "17_cq_soulfragment",
+        "95_s04_icecrystala_v2",
+        "95_s04_icecrystalb_v2",
+        "95_s04_icecrystalc_v2",
+    };
+    return kItems.count(key) != 0;
+}
+
+std::optional<ArtifactBossStandIn> Quests::solo_boss_remap_stand_in(
+    const gamedata::QuestObjective& objective, const gamedata::QuestTask& task,
+    const gamedata::CreatureData* creatures, const gamedata::LootTables* lootTables) {
+    if (!phase21p_eligible_objective(objective) || task.type != task_type::kKillContribution
+        || creatures == nullptr || !creatures->loaded()) {
+        return std::nullopt;
+    }
+    std::string family;
+    std::uint32_t targetLevel = objective.requiredLevel > 0 ? objective.requiredLevel : 55U;
+    for (const std::string& target : task.targets) {
+        family = infer_creature_family(target, creatures, lootTables);
+        if (!family.empty()) {
+            targetLevel = infer_target_level(target, objective, creatures);
+            break;
+        }
+    }
+    if (family.empty()) {
+        const std::string tid = lower_text(task.id);
+        if (tid.find("foreman") != std::string::npos || tid.find("amrine") != std::string::npos) {
+            family = "lost";
+            targetLevel = 25U;
+        } else if (tid.find("zhoutaiying") != std::string::npos || tid.find("dynasty") != std::string::npos) {
+            family = "corrupted";
+            targetLevel = 55U;
+        }
+    }
+    if (family.empty()) {
+        return std::nullopt;
+    }
+    const auto& kinds = creatures->kinds();
+    std::vector<bool> spawned(kinds.size(), false);
+    for (std::size_t i = 0; i < kinds.size(); ++i) {
+        if (kinds[i].points > 0) {
+            spawned[i] = true;
+        }
+    }
+    for (const gamedata::SpawnPoint& sp : creatures->spawn_points()) {
+        if (sp.kind < spawned.size()) {
+            spawned[sp.kind] = true;
+        }
+    }
+    std::optional<ArtifactBossStandIn> best;
+    int bestLevelDiff = 999999;
+    std::string bestLowerId;
+    for (std::size_t i = 0; i < kinds.size(); ++i) {
+        if (!spawned[i]) {
+            continue;
+        }
+        const gamedata::CreatureKind& kind = kinds[i];
+        if (lower_text(kind.family) != family || kind.category.empty()) {
+            continue;
+        }
+        const std::string ct = lower_text(kind.creatureType);
+        const bool isElite = ct.find("elite") != std::string::npos || ct.find("boss") != std::string::npos
+                             || ct.find("named") != std::string::npos;
+        if (!isElite && best.has_value()) {
+            continue;
+        }
+        std::string primaryCat;
+        bool isStructure = false;
+        if (lootTables != nullptr && lootTables->loaded()) {
+            const gamedata::LootVitals* vitals = lootTables->vitals_of(kind.vitals);
+            const std::vector<std::string> cats = lootTables->kill_categories(vitals, kind.vitals, kind.category, true);
+            for (const std::string& c : cats) {
+                if (c == "structure") {
+                    isStructure = true;
+                    break;
+                }
+            }
+            if (!cats.empty()) {
+                primaryCat = cats.front();
+            }
+        } else {
+            primaryCat = lower_text(kind.category);
+        }
+        if (isStructure || primaryCat.empty()) {
+            continue;
+        }
+        const int diff = std::abs(static_cast<int>(kind.level) - static_cast<int>(targetLevel)) + (isElite ? 0 : 1000);
+        const std::string lowerId = lower_text(kind.id);
+        if (!best || diff < bestLevelDiff || (diff == bestLevelDiff && lowerId < bestLowerId)) {
+            best = ArtifactBossStandIn{kind.id, primaryCat, family, kind.level};
+            bestLevelDiff = diff;
+            bestLowerId = lowerId;
+        }
+    }
+    return best;
+}
+
+std::uint64_t Quests::event_progress(const std::string& characterId, std::string_view progression) const {
+    std::string key(progression);
+    std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const auto found = m_eventProgress.find({characterId, key});
+    return found != m_eventProgress.end() ? found->second : 0U;
+}
+
+bool Quests::has_open_world_person(std::string_view npcId) const {
+    ensure_stand_in_index();
+    std::string key(npcId);
+    std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return m_resolvedPersons.count(key) != 0;
+}
+
+bool Quests::uses_proximity_auto_grant(const gamedata::QuestObjective& objective) const {
+    ensure_stand_in_index();
+    return m_proximityGrantCrcs.count(objective.crc) != 0;
+}
+
+bool Quests::self_completes_for_world(const gamedata::QuestObjective& objective) const {
+    if (self_completes(objective)) {
+        return true;
+    }
+    if (!phase21p_eligible_objective(objective)) {
+        return false;
+    }
+    const std::string dest = trimmed_text(objective.destination);
+    return !dest.empty() && !has_open_world_person(dest);
+}
+
+void Quests::ensure_stand_in_index() const {
+    if (m_standInIndexBuilt) {
+        return;
+    }
+    m_standInIndexBuilt = true;
+    const WorldOptions& options = m_world.options();
+    if (options.creatureData != nullptr && options.creatureData->loaded()) {
+        const auto& kinds = options.creatureData->kinds();
+        std::vector<bool> spawned(kinds.size(), false);
+        for (std::size_t i = 0; i < kinds.size(); ++i) {
+            if (kinds[i].points > 0) {
+                spawned[i] = true;
+            }
+        }
+        for (const gamedata::SpawnPoint& sp : options.creatureData->spawn_points()) {
+            if (sp.kind < spawned.size()) {
+                spawned[sp.kind] = true;
+            }
+        }
+        for (std::size_t i = 0; i < kinds.size(); ++i) {
+            if (!spawned[i]) {
+                continue;
+            }
+            const gamedata::CreatureKind& kind = kinds[i];
+            if (options.lootTables != nullptr && options.lootTables->loaded()) {
+                const gamedata::LootVitals* vitals = options.lootTables->vitals_of(kind.vitals);
+                for (const std::string& cat : options.lootTables->kill_categories(vitals, kind.vitals, kind.category, true)) {
+                    m_openWorldKillCategories.insert(cat);
+                }
+                if (vitals != nullptr && !vitals->event.empty()) {
+                    m_gameEventProducers.insert(lower_text(vitals->event));
+                }
+            } else {
+                if (!kind.vitals.empty()) {
+                    m_openWorldKillCategories.insert(lower_text(kind.vitals));
+                }
+                if (!kind.category.empty()) {
+                    m_openWorldKillCategories.insert(lower_text(kind.category));
+                }
+            }
+        }
+    }
+    m_gameEventProducers.insert("bindcamp");
+    m_gameEventProducers.insert("pvp_forttakeover");
+    if (options.gatheringData != nullptr && options.gatheringData->loaded()) {
+        for (const gamedata::GatherableRow& row : options.gatheringData->rows()) {
+            if (!row.event.empty()) {
+                m_gameEventProducers.insert(lower_text(row.event));
+            }
+        }
+    }
+    if (options.questObjectData != nullptr && options.questObjectData->loaded()) {
+        for (const gamedata::QuestObjectPlacement& placement : options.questObjectData->objects()) {
+            if (placement.row < options.questObjectData->rows().size()) {
+                const std::string& ev = options.questObjectData->rows()[placement.row].event;
+                if (!ev.empty()) {
+                    m_gameEventProducers.insert(lower_text(ev));
+                }
+            }
+            if (!placement.tag.empty()) {
+                m_openWorldObjectTags.insert(lower_text(placement.tag));
+            }
+        }
+    }
+    // Phase 21P: collect open-world interaction object tags and resolved NPC person slots.
+    if (options.interactionData != nullptr && options.interactionData->loaded()) {
+        for (const gamedata::InteractionObject& object : options.interactionData->objects()) {
+            if (object.person && object.person->unresolved.empty()) {
+                const std::string npc = lower_text(object.person->npc);
+                m_resolvedPersons.insert(npc);
+                if (npc == "1625_ghazi_p6") {
+                    m_resolvedPersons.insert("1625_ghazi_p4");
+                }
+            }
+            for (const gamedata::InteractionBound& bound : object.bounds) {
+                if (!bound.tag.empty()) {
+                    m_openWorldObjectTags.insert(lower_text(bound.tag));
+                }
+            }
+        }
+        const std::vector<gamedata::InteractionTemplate>& templates = options.interactionData->templates();
+        std::vector<std::uint32_t> pending;
+        for (const gamedata::SpawnedPlacement& spawned : options.interactionData->spawned()) {
+            pending.push_back(spawned.templateIndex);
+            if (spawned.authoredTemplate) {
+                pending.push_back(*spawned.authoredTemplate);
+            }
+        }
+        std::vector<bool> seen(templates.size(), false);
+        while (!pending.empty()) {
+            const std::uint32_t at = pending.back();
+            pending.pop_back();
+            if (at >= templates.size() || seen[at]) {
+                continue;
+            }
+            seen[at] = true;
+            for (const gamedata::InteractionBound& bound : templates[at].bounds) {
+                if (!bound.tag.empty()) {
+                    m_openWorldObjectTags.insert(lower_text(bound.tag));
+                }
+            }
+            for (const gamedata::TemplateChild& child : templates[at].children) {
+                pending.push_back(child.templateIndex);
+            }
+        }
+    }
+    // Phase 21P: precompute proximity auto-grant anchors for the backlog player objectives that had no open-world grant.
+    if (m_data != nullptr && m_data->loaded()) {
+        static const std::unordered_set<std::string> kProximityQuests = {
+        "0424_2022_wc_01",
+        "0424_2022_wc_02",
+        "0424_2022_wc_03",
+        "0424_2022_wc_04",
+        "0726_0101_mightytempest",
+        "0726_0104_riseofisabella",
+        "0726_0106_possessionofrusso",
+        "0899_0801_liberation_2",
+        "09a_m1_enterzone_rw",
+        "09a_m1_enterzone_sm",
+        "1225_0101_downpayment_fl",
+        "13_summer_01_welcome",
+        "13_summer_02_maudlinbugs",
+        "13_summer_03_catchsturgeon",
+        "13_summer_04_carpenter",
+        "13_summer_05_florist",
+        "13_summer_06_beekeep",
+        "13_summer_07_baker",
+        "13_summer_08_poet",
+        "13_summer_09_playwithband",
+        "1403a_0301_gkw_v2",
+        "1530_01_spring_spritz",
+        "1530_02_spring_bloom",
+        "1599_1513_nekumanesh_v2",
+        "1689_exp_coins_objective",
+        "95_s01_x2_expd_empyreanrepeat_v2",
+        "c10a_m7_cleansingtreasure",
+        "c10a_m7r_cleansingtreasure",
+        "quest_08015",
+        "quest_08016",
+        "s04_gt_expd_rpt_b"
+        };
+        const auto& objectives = m_data->objectives();
+        for (std::uint32_t at = 0; at < objectives.size(); ++at) {
+            const QuestObjective& obj = objectives[at];
+            if (kProximityQuests.count(lower_text(obj.id)) == 0) {
+                continue;
+            }
+            std::string label;
+            const gamedata::QuestPin anchor = phase21p_fallback_pin(*m_data, obj, 0, pois(), &label);
+            m_proximityGrants.push_back(ProximityAutoGrant{at, anchor.x, anchor.y, std::move(label)});
+            m_proximityGrantCrcs.insert(obj.crc);
+        }
+    }
+}
 
 Quests::Quests(World& world, state::Store& store, const gamedata::QuestData* data) : m_world(world), m_store(store), m_data(data) {}
 
@@ -1938,11 +3121,16 @@ void Quests::index(const Entity& entity, const std::set<std::uint64_t>& instance
             }
             // An Active give and an Active TaskTriggerGameEvent wait for a place in the bag (code review of stage 1.8b, finding QR8B-R11).
             if (gamedata::is_possession(task.type) || task.type == task_type::kEquipItem
+                || task.type == task_type::kHaveItemsWithWeaponFamily
                 || (open && (task.type == task_type::kGiveItem || task.type == task_type::kGiveAndTakeItem
                              || task.type == task_type::kTriggerGameEvent))) {
                 subscriptions.add("items", entry);
             }
-            if (is_place(task.type)
+            const bool missingCatalogPossession = gamedata::is_possession(task.type) && Quests::phase21p_eligible_objective(*objective)
+                                                  && !trimmed_text(task.itemName).empty()
+                                                  && m_world.options().itemCatalog != nullptr
+                                                  && m_world.options().itemCatalog->find(task.itemName) == nullptr;
+            if (is_place(task.type) || pin_fallback_task(task) || missingCatalogPossession
                 || ((gamedata::is_possession(task.type) || task.type == task_type::kEquipItem) && task.enforceLocation && !task.poiTags.empty())) {
                 subscriptions.add("place", entry); // Finding QR8C-R6: a possession or an equip with the location rule looks at each move too.
                 if (task.type == task_type::kPatrol && open) {
@@ -1995,11 +3183,59 @@ void Quests::index(const Entity& entity, const std::set<std::uint64_t>& instance
                     for (const std::string& target : task.targets) {
                         subscriptions.add("k:" + target, entry);
                     }
+                    ensure_stand_in_index();
+                    const bool hasOpenWorldTarget = task.gameMode.empty()
+                        && std::any_of(task.targets.begin(), task.targets.end(),
+                                       [&](const std::string& target) { return m_openWorldKillCategories.count(target) != 0; });
+                    if (!hasOpenWorldTarget) {
+                        const WorldOptions& options = m_world.options();
+                        if (lower_text(objective->type) == "artifact") {
+                            if (const auto standIn = artifact_boss_stand_in(*objective, task, options.creatureData, options.lootTables)) {
+                                subscriptions.add("ka:" + standIn->category, entry);
+                            }
+                        } else if (task.gameMode.empty()) {
+                            if (const auto standIn = same_family_kill_stand_in(*m_data, *objective, index, options.creatureData,
+                                                                               options.lootTables, pois())) {
+                                subscriptions.add("kf:" + standIn->family, entry);
+                            } else if (const auto boss = solo_boss_remap_stand_in(*objective, task, options.creatureData, options.lootTables)) {
+                                subscriptions.add("ka:" + boss->category, entry);
+                            }
+                        } else if (phase21p_eligible_objective(*objective)
+                                   && std::none_of(task.targets.begin(), task.targets.end(), [&](const std::string& target) {
+                                          return m_openWorldKillCategories.count(target) != 0;
+                                      })) {
+                            if (const auto boss = solo_boss_remap_stand_in(*objective, task, options.creatureData, options.lootTables)) {
+                                subscriptions.add("ka:" + boss->category, entry);
+                            }
+                        }
+                    }
                 }
                 break;
             case task_type::kGameEvent:
                 for (const std::string& target : task.targets) {
                     subscriptions.add("e:" + target, entry);
+                }
+                if (!task.targets.empty() && !task.gameMode.empty() && phase21p_eligible_objective(*objective)) {
+                    ensure_stand_in_index();
+                    const bool hasProducer = std::any_of(task.targets.begin(), task.targets.end(),
+                                                         [&](const std::string& target) { return m_gameEventProducers.count(target) != 0; });
+                    if (!hasProducer) {
+                        subscriptions.add("place", entry);
+                    }
+                }
+                if (!task.targets.empty() && task.gameMode.empty()) {
+                    ensure_stand_in_index();
+                    const bool hasProducer = std::any_of(task.targets.begin(), task.targets.end(),
+                                                         [&](const std::string& target) { return m_gameEventProducers.count(target) != 0; });
+                    if (!hasProducer) {
+                        const WorldOptions& options = m_world.options();
+                        if (const auto standIn = same_family_kill_stand_in(*m_data, *objective, index, options.creatureData,
+                                                                           options.lootTables, pois())) {
+                            subscriptions.add("kf:" + standIn->family, entry);
+                        } else if (phase21p_eligible_objective(*objective)) {
+                            subscriptions.add("place", entry);
+                        }
+                    }
                 }
                 break;
             case task_type::kControlPoint:
@@ -2024,6 +3260,12 @@ void Quests::index(const Entity& entity, const std::set<std::uint64_t>& instance
                 subscriptions.add("place", entry);
                 break;
             }
+            case task_type::kPerformSong:
+                subscriptions.add("song:*", entry);
+                break;
+            case task_type::kPerformEmote:
+                subscriptions.add("emote:*", entry);
+                break;
             // Phase 13A: the fishing tasks.
             case task_type::kFishingEquip:
                 subscriptions.add("f:equip", entry);
@@ -2037,9 +3279,16 @@ void Quests::index(const Entity& entity, const std::set<std::uint64_t>& instance
             case task_type::kFishingReel:
                 subscriptions.add("f:reel", entry);
                 break;
-            case task_type::kFishingCatchFish:
-                subscriptions.add("f:catch:" + lower_text(trimmed_text(task.itemName)), entry);
+            case task_type::kFishingCatchFish: {
+                const std::string fishName = trimmed_text(task.itemName);
+                subscriptions.add("f:catch:" + lower_text(fishName), entry);
+                const gamedata::FishingData* fish = m_world.options().fishingData;
+                if (phase21p_eligible_objective(*objective) && !fishName.empty() && fish != nullptr && fish->loaded()
+                    && fish->find_catchable(fishName) == nullptr) {
+                    subscriptions.add("f:catch:*", entry);
+                }
                 break;
+            }
             case task_type::kFishingHotspotAny:
                 subscriptions.add("f:hotspot", entry);
                 break;
@@ -2058,12 +3307,32 @@ void Quests::index(const Entity& entity, const std::set<std::uint64_t>& instance
                 break;
             case task_type::kRefineRecipe:
                 subscriptions.add("r:" + task.recipe, entry);
+                if (const std::string standIn = phase21q_recipe_stand_in(task, m_world.options().craftingData); !standIn.empty()) {
+                    subscriptions.add("r:" + standIn, entry);
+                }
+                break;
+            case task_type::kCraftWeaponFamily:
+                // Phase 21Q: each craft or refine; matched_tasks keeps the ones whose output is of the weapon family.
+                subscriptions.add("c:*", entry);
+                subscriptions.add("r:*", entry);
                 break;
             case task_type::kOpenUiScreen:
                 subscriptions.add("s:" + std::to_string(task.screenCrc), entry);
                 break;
             case task_type::kInteract:
                 subscriptions.add("i:" + task.interactTag, entry);
+                if (phase21p_eligible_objective(*objective) && !task.interactTag.empty()) {
+                    ensure_stand_in_index();
+                    if (m_openWorldObjectTags.count(task.interactTag) == 0) {
+                        const std::string mapped = interact_tag_station_fallback(task.interactTag, m_openWorldObjectTags);
+                        if (!mapped.empty()) {
+                            subscriptions.add("i:" + mapped, entry);
+                            if (open) {
+                                subscriptions.add("t:" + mapped, entry);
+                            }
+                        }
+                    }
+                }
                 break;
             // Stage 1.8b: the cutscene and the cinematic of the task (the CRC-32 of the name), the person and its topic or state.
             case task_type::kCutsceneComplete:
@@ -2183,6 +3452,14 @@ QuestError Quests::commit(Entity& entity, Plan& plan, const std::vector<state::Q
         // Stage QG5b: the categorical progression reward (the AzothStaff rank) in the same plan: the experience rule of the trade skills
         // (Skills::add_experience: AutoRankUp, the cap of the rank table; at the cap the experience is 0).
         for (const auto& [id, amount] : plan.progressions) {
+            if (is_local_event_progression(id)) {
+                m_eventProgress[{entity.characterId, lower_text(id)}] += amount;
+                if (m_fallbackLogged.emplace(entity.characterId, "p21p_event_progress:" + lower_text(id)).second) {
+                    log::write("quests: Phase 21P recorded local event progression %s (+%llu) for %s",
+                               id.c_str(), static_cast<unsigned long long>(amount), entity.characterId.c_str());
+                }
+                continue;
+            }
             if (const ProgressError error = m_world.skills().add_experience(*standing, id, amount); error != ProgressError::none) {
                 log::write("quests: the experience %llu of %s for character %s cannot be given (%s): no change",
                            static_cast<unsigned long long>(amount), id.c_str(), entity.characterId.c_str(), progress_error_text(error));
@@ -2409,7 +3686,7 @@ QuestError Quests::commit(Entity& entity, Plan& plan, const std::vector<state::Q
                 continue;
             }
             const QuestObjective* objective = m_data->objective_by_crc(quest.objectiveCrc, quest.mission);
-            if (objective != nullptr && self_completes(*objective) && ready(quest)) {
+            if (objective != nullptr && self_completes_for_world(*objective) && ready(quest)) {
                 m_selfHandIns[entity.id].insert(instance);
             }
             break;
@@ -2604,6 +3881,87 @@ std::size_t Quests::complete_active_tasks(Entity& entity, std::string_view objec
     return completed;
 }
 
+Quests::AdminStepResult Quests::admin_complete_step(Entity& entity, std::string_view objective, std::optional<std::uint8_t> taskIndex) {
+    AdminStepResult out;
+    if (data() == nullptr || !entity.quests.loaded) {
+        out.error = "quest data not loaded";
+        return out;
+    }
+    const QuestInstance* seen = nullptr;
+    const std::string want = lower_text(std::string(objective));
+    for (const QuestInstance& quest : entity.quests.active) {
+        if (lower_text(quest.objective) == want) {
+            seen = &quest;
+            break;
+        }
+    }
+    if (seen == nullptr) {
+        out.error = "active objective not found on character";
+        return out;
+    }
+    const std::uint64_t instance = seen->instance;
+    out.objectiveId = seen->objective;
+    Plan plan(*this, entity, now_ns());
+    QuestInstance* quest = plan.edit(instance);
+    const QuestObjective* row = quest != nullptr ? plan.objective_of(*quest) : nullptr;
+    if (quest == nullptr || row == nullptr) {
+        out.error = "objective definition not found";
+        return out;
+    }
+    std::optional<std::uint8_t> chosen;
+    if (taskIndex.has_value()) {
+        const std::size_t idx = *taskIndex;
+        if (idx >= quest->tasks.size() || idx >= row->nodes.size()) {
+            out.error = "taskIndex out of range";
+            return out;
+        }
+        if (quest->tasks[idx].state != quest_state::kActive) {
+            out.error = "task at taskIndex is not active";
+            return out;
+        }
+        chosen = *taskIndex;
+    } else {
+        // Prefer the first active leaf task (no children); fall back to any active task.
+        std::optional<std::uint8_t> fallback;
+        for (std::size_t idx = 0; idx < quest->tasks.size() && idx < row->nodes.size(); ++idx) {
+            if (quest->tasks[idx].state != quest_state::kActive || row->nodes[idx].task == gamedata::kNoTask) {
+                continue;
+            }
+            if (!fallback.has_value()) {
+                fallback = static_cast<std::uint8_t>(idx);
+            }
+            if (row->nodes[idx].children.empty()) {
+                chosen = static_cast<std::uint8_t>(idx);
+                break;
+            }
+        }
+        if (!chosen.has_value()) {
+            chosen = fallback;
+        }
+        if (!chosen.has_value()) {
+            out.error = "no active task found on objective";
+            return out;
+        }
+    }
+    out.taskIndex = *chosen;
+    const std::uint32_t tIdx = row->nodes[*chosen].task;
+    if (tIdx != gamedata::kNoTask) {
+        out.taskId = m_data->task(tIdx).id;
+    }
+    plan.complete(*quest, *chosen);
+    const auto found = m_subscriptions.find(entity.id);
+    plan.settle(found != m_subscriptions.end() ? found->second.get() : nullptr);
+    const QuestError err = commit(entity, plan, {});
+    if (err != QuestError::none) {
+        out.error = quest_error_text(err);
+        return out;
+    }
+    out.ok = true;
+    out.objectiveCompleted = std::none_of(entity.quests.active.begin(), entity.quests.active.end(),
+                                          [instance](const QuestInstance& q) { return q.instance == instance; });
+    return out;
+}
+
 void Quests::entered(Entity& entity) {
     if (data() == nullptr) {
         return; // No quest data: no quest, and no change of the states (rule A5a).
@@ -2708,7 +4066,7 @@ void Quests::entered(Entity& entity) {
     }
     for (const QuestInstance& quest : entity.quests.active) {
         const QuestObjective* objective = m_data->objective_by_crc(quest.objectiveCrc, quest.mission);
-        if (objective != nullptr && self_completes(*objective) && ready(quest)) {
+        if (objective != nullptr && self_completes_for_world(*objective) && ready(quest)) {
             m_selfHandIns[entity.id].insert(quest.instance);
         }
     }
@@ -2728,6 +4086,7 @@ void Quests::left(const Entity& entity) {
     m_patrolLooks.erase(entity.id);
     m_itemsDirty.erase(entity.id);
     m_placesDirty.erase(entity.id);
+    m_proximityGrantsDirty.erase(entity.id);
     m_levelsDirty.erase(entity.id);
     m_modesDirty.erase(entity.id);
     m_pushDirty.erase(entity.id);
@@ -3343,6 +4702,9 @@ std::vector<std::tuple<std::uint64_t, std::uint8_t, std::uint32_t>> Quests::matc
     std::vector<std::pair<std::string, std::uint32_t>> keys;
     if (event.kind == QuestEventKind::kill) {
         keys.emplace_back("k:*", 1U);
+        if (!event.creatureFamily.empty()) {
+            keys.emplace_back("kf:" + event.creatureFamily, 1U);
+        }
     }
     for (std::size_t position = 0; position < event.keys.size(); ++position) {
         const std::string key = lower_text(event.keys[position]);
@@ -3350,6 +4712,7 @@ std::vector<std::tuple<std::uint64_t, std::uint8_t, std::uint32_t>> Quests::matc
         switch (event.kind) {
         case QuestEventKind::kill:
             keys.emplace_back("k:" + key, 1U);
+            keys.emplace_back("ka:" + key, 1U);
             break;
         case QuestEventKind::gameEvent:
             keys.emplace_back("e:" + key, amount);
@@ -3372,6 +4735,12 @@ std::vector<std::tuple<std::uint64_t, std::uint8_t, std::uint32_t>> Quests::matc
                 break;
             }
             keys.emplace_back("qc:" + key, amount);
+            break;
+        case QuestEventKind::performSong:
+            keys.emplace_back("song:*", amount);
+            break;
+        case QuestEventKind::performEmote:
+            keys.emplace_back("emote:*", amount);
             keys.emplace_back("qc:*", amount);
             break;
         case QuestEventKind::fishing:
@@ -3391,8 +4760,10 @@ std::vector<std::tuple<std::uint64_t, std::uint8_t, std::uint32_t>> Quests::matc
         case QuestEventKind::craft:
             keys.emplace_back("c:" + key, amount);
             keys.emplace_back("c:*", amount);
+            keys.emplace_back("r:*", amount); // Phase 21Q: TaskCraftWeaponFamily counts a craft of its family too.
             break;
         case QuestEventKind::refine:
+            keys.emplace_back("r:*", amount); // Phase 21Q: TaskCraftWeaponFamily.
             // Stage 1.8d (live check of the beach chain): a recipe with IsRefining is a craft of its recipe too. TaskCraftRecipe of
             // 06_boarfeast names Procedural_HealthRecoveryT1 (IsRefining 1, the Light Ration of the camp): the main story counts it (the
             // game data; a decision of an agent: the server rule of the original game is not in the client). TaskRefineRecipe counts only
@@ -3481,10 +4852,70 @@ std::vector<std::tuple<std::uint64_t, std::uint8_t, std::uint32_t>> Quests::matc
                     || (task.type == task_type::kFishingCatchLength && static_cast<double>(event.fishLengthIn) < task.targetThreshold))) {
                 continue;
             }
+            if (task.type == task_type::kCraftWeaponFamily) {
+                // Phase 21Q: the output item of the crafted recipe must be of the weapon family.
+                const gamedata::CraftingData* crafting = m_world.options().craftingData;
+                // The matched key is the wildcard subscription (c:* or r:*): the recipe is the key of the event.
+                const gamedata::Recipe* recipe = crafting != nullptr && !event.keys.empty() ? crafting->recipe_of(lower_text(event.keys.front())) : nullptr;
+                if (recipe == nullptr
+                    || !phase21q_item_in_family(m_world.options().itemCatalog, recipe->item,
+                                                phase21q_weapon_family(task, m_world.options().itemCatalog))) {
+                    continue;
+                }
+            }
+            if (task.type == task_type::kRefineRecipe && key.rfind("r:", 0) == 0 && key.substr(2) != task.recipe) {
+                const std::string standIn = phase21q_recipe_stand_in(task, m_world.options().craftingData);
+                if (standIn.empty() || key.substr(2) != standIn) {
+                    continue;
+                }
+                if (m_fallbackLogged.emplace(entity.characterId, "p21q_recipe:" + task.id).second) {
+                    log::write("quests: Phase 21Q recipe stand-in credited %s (%s -> %s) for %s", task.id.c_str(),
+                               task.recipe.c_str(), standIn.c_str(), entity.characterId.c_str());
+                }
+            }
             if (task.type == task_type::kInteract && task.onInteractStart != event.started) {
                 continue; // OnInteractStart: the start or the end of the interaction (0x825E470).
             }
-            if (task.enforceLocation && !task.poiTags.empty()) {
+            if (task.type == task_type::kInteract && key.rfind("i:", 0) == 0 && key.substr(2) != task.interactTag) {
+                if (m_fallbackLogged.emplace(entity.characterId, "p21p_station_tag:" + task.interactTag).second) {
+                    log::write("quests: Phase 21P station-tag stand-in credited %s (%s -> %s) for %s",
+                               task.id.c_str(), task.interactTag.c_str(), key.substr(2).c_str(), entity.characterId.c_str());
+                }
+            }
+            if (task.type == task_type::kFishingCatchFish && key == "f:catch:*") {
+                if (m_fallbackLogged.emplace(entity.characterId, "p21p_fishing:" + lower_text(trimmed_text(task.itemName))).second) {
+                    log::write("quests: Phase 21P seasonal fishing stand-in credited %s (%s) for %s",
+                               task.id.c_str(), task.itemName.c_str(), entity.characterId.c_str());
+                }
+            }
+            const bool isArtifactStandIn = key.rfind("ka:", 0) == 0;
+            const bool isSameFamilyStandIn = key.rfind("kf:", 0) == 0;
+            if (isSameFamilyStandIn) {
+                const WorldOptions& options = m_world.options();
+                const auto standIn = same_family_kill_stand_in(*m_data, *objective, entry.index, options.creatureData,
+                                                               options.lootTables, pois());
+                if (!standIn || standIn->family != event.creatureFamily) {
+                    continue;
+                }
+                const state::WorldPosition& pos = event.hasCreaturePosition ? event.creaturePosition : entity.position;
+                const bool inPoi = standIn->hasShapedPoi && pois() != nullptr
+                                   && pois()->inside(task.poiTags, task.territory, pos.x, pos.y);
+                const bool inPin = standIn->hasPin
+                                   && std::hypot(pos.x - standIn->pinX, pos.y - standIn->pinY) <= standIn->radius;
+                if (!inPoi && !inPin) {
+                    continue;
+                }
+                if (m_fallbackLogged.emplace(entity.characterId, "same_family_kill:" + task.id).second) {
+                    log::write("quests: same-family kill stand-in credited %s for %s (family %s)",
+                               task.id.c_str(), entity.characterId.c_str(), standIn->family.c_str());
+                }
+            } else if (isArtifactStandIn) {
+                if (m_fallbackLogged.emplace(entity.characterId, "artifact_boss_remap:" + task.id).second) {
+                    log::write("quests: artifact boss stand-in credited %s for %s (category %s)",
+                               task.id.c_str(), entity.characterId.c_str(), key.c_str() + 3);
+                }
+            }
+            if (!isArtifactStandIn && !isSameFamilyStandIn && task.enforceLocation && !task.poiTags.empty()) {
                 const gamedata::PoiData* data = pois();
                 if (data == nullptr || entity.positionEstimated || entity.space != kMainSpace
                     || (!data->inside(task.poiTags, task.territory, entity.position.x, entity.position.y)
@@ -3494,7 +4925,8 @@ std::vector<std::tuple<std::uint64_t, std::uint8_t, std::uint32_t>> Quests::matc
             }
             // Stage QG9a: GameModeID of the task (+0x1F0; the mode predicate of the base task 0x3AD5CC0): the fact counts only for a character
             // that is in the mode now (the kill of Medea_Caster of 06A_MSQ_21_DefeatBoss_defeatMedea in QuestMedea).
-            if (!task.gameMode.empty() && (task.modeMutated || !m_world.instances().in_mode(entity, task.gameMode))) {
+            if (!isArtifactStandIn && !task.gameMode.empty()
+                && (task.modeMutated || !m_world.instances().in_mode(entity, task.gameMode))) {
                 continue;
             }
             matched.emplace_back(entry, amount);
@@ -3589,6 +5021,11 @@ void Quests::killed(const Entity& creature, const std::vector<Entity*>& credited
         kill.kind = QuestEventKind::kill;
         kill.keys = categories;
         kill.result = result;
+        if (creature.creature.kind != nullptr && !creature.creature.kind->family.empty()) {
+            kill.creatureFamily = lower_text(creature.creature.kind->family);
+        }
+        kill.hasCreaturePosition = true;
+        kill.creaturePosition = creature.position;
         // Phase 18D: a CE stand-in copy credits only Challenging Pharaoh task 38 of its owner, and no other task (also not the tasks
         // that count a kill of any creature).
         if (!creature.creature.ceStandInOwner.empty()) {
@@ -3958,6 +5395,30 @@ void Quests::quick_course_completed(Entity& entity, const std::string& courseId)
     (void)event(entity, finished);
 }
 
+void Quests::song_performed(Entity& entity, std::string_view songId) {
+    const auto found = m_subscriptions.find(entity.id);
+    if (found == m_subscriptions.end() || !found->second || found->second->find("song:*") == nullptr) {
+        return;
+    }
+    QuestEvent finished;
+    finished.kind = QuestEventKind::performSong;
+    finished.keys = {songId.empty() ? std::string{"*"} : lower_text(trimmed_text(std::string(songId)))};
+    finished.amounts = {1U};
+    (void)event(entity, finished);
+}
+
+void Quests::emote_performed(Entity& entity, std::string_view emote) {
+    const auto found = m_subscriptions.find(entity.id);
+    if (found == m_subscriptions.end() || !found->second || found->second->find("emote:*") == nullptr) {
+        return;
+    }
+    QuestEvent finished;
+    finished.kind = QuestEventKind::performEmote;
+    finished.keys = {emote.empty() ? std::string{"*"} : lower_text(trimmed_text(std::string(emote)))};
+    finished.amounts = {1U};
+    (void)event(entity, finished);
+}
+
 void Quests::items_touched(const Entity& entity) {
     // Code review of stage QG7, finding QG7R-R2: a self hand-in that waits for the items (a full bag) tries again at the next tick.
     if (const auto waits = m_selfHandInWaits.find(entity.id); waits != m_selfHandInWaits.end()) {
@@ -3993,6 +5454,32 @@ void Quests::moved(const Entity& entity) {
     const auto found = m_subscriptions.find(entity.id);
     if (found != m_subscriptions.end() && found->second && found->second->find("place") != nullptr) {
         m_placesDirty.insert(entity.id);
+    }
+    if (!entity.positionEstimated && entity.space == kMainSpace && entity.quests.loaded) {
+        m_proximityGrantsDirty.insert(entity.id);
+    }
+}
+
+void Quests::check_proximity_auto_grants(Entity& entity) {
+    if (m_data == nullptr || !m_data->loaded() || !entity.quests.loaded || entity.positionEstimated || entity.space != kMainSpace) {
+        return;
+    }
+    ensure_stand_in_index();
+    for (const ProximityAutoGrant& entry : m_proximityGrants) {
+        const float dx = entity.position.x - entry.x;
+        const float dy = entity.position.y - entry.y;
+        if (dx * dx + dy * dy > kPinFallbackRange * kPinFallbackRange) {
+            continue;
+        }
+        const QuestObjective& objective = m_data->objectives()[entry.objectiveIndex];
+        if (available(entity, objective) != QuestError::none) {
+            continue;
+        }
+        const QuestResult granted = grant(entity, objective.id, "proximity_stand_in", objective.exclusiveTerritory.value_or(0));
+        if (granted.ok() && m_fallbackLogged.emplace(entity.characterId, "p21p_auto_grant:" + objective.id).second) {
+            log::write("quests: Phase 21P proximity auto-grant stand-in granted %s to %s within %.0f m of %s",
+                       objective.id.c_str(), entity.characterId.c_str(), static_cast<double>(kPinFallbackRange), entry.label.c_str());
+        }
     }
 }
 
@@ -4374,7 +5861,7 @@ void Quests::died(Entity& entity) {
 }
 
 void Quests::tick() {
-    if (m_itemsDirty.empty() && m_placesDirty.empty() && m_levelsDirty.empty() && m_pushDirty.empty() && m_equips.empty()
+    if (m_itemsDirty.empty() && m_placesDirty.empty() && m_proximityGrantsDirty.empty() && m_levelsDirty.empty() && m_pushDirty.empty() && m_equips.empty()
         && m_progressionsDirty.empty() && m_rankUpsDirty.empty() && m_selfHandIns.empty() && m_selfHandInRetries.empty()
         && m_modesDirty.empty()) {
         return;
@@ -4456,12 +5943,19 @@ void Quests::tick() {
     }
     std::set<EntityId> items;
     std::set<EntityId> places;
+    std::set<EntityId> proximityGrants;
     std::set<EntityId> levels;
     std::set<EntityId> pushes;
     items.swap(m_itemsDirty);
     places.swap(m_placesDirty);
+    proximityGrants.swap(m_proximityGrantsDirty);
     levels.swap(m_levelsDirty);
     pushes.swap(m_pushDirty);
+    for (const EntityId id : proximityGrants) {
+        if (Entity* entity = m_world.find(id); entity != nullptr && entity->kind == EntityKind::player) {
+            check_proximity_auto_grants(*entity);
+        }
+    }
     std::set<EntityId> all = items;
     all.insert(places.begin(), places.end());
     all.insert(levels.begin(), levels.end());
@@ -4552,7 +6046,12 @@ void Quests::end_instance(Plan& plan, std::uint64_t instance, bool keepAwards, c
         const std::uint32_t target = objective->nodes[index].target;
         std::uint32_t take = 0;
         if (gamedata::is_return(task->type)) {
-            take = static_cast<std::uint32_t>(std::min<std::uint64_t>(plan.item_count(task->itemName), target));
+            const std::string trimmed = trimmed_text(task->itemName);
+            const bool missingCatalog = trimmed.empty() || (m_world.options().itemCatalog != nullptr
+                                                            && m_world.options().itemCatalog->find(trimmed) == nullptr);
+            if (!missingCatalog) {
+                take = static_cast<std::uint32_t>(std::min<std::uint64_t>(plan.item_count(task->itemName), target));
+            }
         } else if (task->type == task_type::kGiveAndTakeItem && done(quest->tasks[index].state)
                    && m_world.inventory().quest_item(task->itemName)) {
             take = static_cast<std::uint32_t>(std::min<std::uint64_t>(plan.item_count(task->itemName), target));
@@ -4871,18 +6370,23 @@ QuestError Quests::reward_join_of(const std::string& characterId, const SkillSet
         const std::optional<std::uint64_t> points = parts.size() >= 3 ? whole(parts[2], 1000000000ULL) : std::optional<std::uint64_t>(0);
         const std::uint32_t id = parts.empty() ? 0 : gamedata::progression_id(parts[0]);
         const gamedata::FactionRow* owner = progression != nullptr && progression->loaded() ? progression->faction_of_progression(id) : nullptr;
-        if (parts.size() < 2 || parts.size() > 3 || !rank || !points || owner == nullptr) {
+        const bool kilnNoOp = parts.size() == 1 && owner == nullptr && lower_text(objective.id) == "vector_kiln_pushquest";
+        if (kilnNoOp) {
+            // Phase 21Q: ProgressionReward "1" names no progression: nothing to pay.
+        } else if (parts.size() < 2 || parts.size() > 3 || !rank || !points || owner == nullptr) {
             return refuse(QuestError::cannotPay, "the reward ProgressionReward " + objective.progressionReward
                                                      + " is not a faction progression of the progression tables (ID RANK [POINTS]): no owner");
         }
-        if (*rank > progression->faction_rank_cap(*owner)) {
-            return refuse(QuestError::cannotPay, "the reward ProgressionReward " + objective.progressionReward + " names a rank above the largest rank "
-                                                     + std::to_string(progression->faction_rank_cap(*owner)));
+        if (!kilnNoOp) {
+            if (*rank > progression->faction_rank_cap(*owner)) {
+                return refuse(QuestError::cannotPay, "the reward ProgressionReward " + objective.progressionReward + " names a rank above the largest rank "
+                                                         + std::to_string(progression->faction_rank_cap(*owner)));
+            }
+            join.rankReward = parts[0];
+            join.rankRewardId = id;
+            join.rankRewardRank = static_cast<std::uint32_t>(*rank);
+            join.rankRewardPoints = *points;
         }
-        join.rankReward = parts[0];
-        join.rankRewardId = id;
-        join.rankRewardRank = static_cast<std::uint32_t>(*rank);
-        join.rankRewardPoints = *points;
     }
     // Code review of stage 1.8b, finding QR8B-R9: a next objective (ObjectiveReward) that the quest data does not have refuses the hand-in.
     join.next = objective.objectiveReward.empty() ? nullptr : m_data->objective(objective.objectiveReward);
@@ -4899,6 +6403,14 @@ QuestError Quests::reward_join_of(const std::string& characterId, const SkillSet
         }
         const gamedata::ItemCatalog* catalog = m_world.options().itemCatalog;
         const gamedata::ItemDefinition* definition = catalog != nullptr ? catalog->find(itemId) : nullptr;
+        if (definition == nullptr && phase21q_skip_missing_reward(objective)) {
+            // Phase 21Q: a reward item the item catalog does not have is skipped; the rest of the reward is paid.
+            if (!characterId.empty() && m_fallbackLogged.emplace(characterId, "p21q_reward_skip:" + lower_text(itemId)).second) {
+                log::write("quests: Phase 21Q skipped the reward item %s of %s for %s: the item catalog does not have it",
+                           itemId.c_str(), objective.id.c_str(), characterId.c_str());
+            }
+            return std::nullopt;
+        }
         if (definition == nullptr) {
             return refuse(QuestError::cannotPay, "the item catalog has no reward item " + itemId);
         }
@@ -4971,6 +6483,7 @@ QuestError Quests::reward_join_of(const std::string& characterId, const SkillSet
         // [agent: its value is not found; the rule of stage QG5b].
         join.pvpXp = event->pvpXp;
         join.azothSalt = event->azothSalt;
+        join.seasonsXp = event->seasonsXp;
         join.faction = faction;
         if ((event->factionReputation > 0 || event->factionTokens > 0) && faction != 0) {
             const gamedata::FactionRow* row = progression != nullptr && progression->loaded() ? progression->faction(faction) : nullptr;
@@ -4994,15 +6507,20 @@ QuestError Quests::reward_join_of(const std::string& characterId, const SkillSet
         // tables (AzothStaff of 10 main story events: 1 experience, and each rank of its table needs 1). A faction, an event, or a riding
         // track that the tables do not have as a trade skill stays refused (their owners are later stages).
         if (!event->progression.empty() && event->progressionAmount > 0) {
-            const gamedata::ProgressionTables* tables = m_world.options().progressionTables;
-            const gamedata::ProgressionRow* row = tables != nullptr && tables->loaded() ? tables->progression(event->progression) : nullptr;
-            if (row == nullptr || row->kind != gamedata::ProgressionKind::tradeSkill) {
-                return refuse(QuestError::cannotPay, "the reward CategoricalProgressionReward " + std::to_string(event->progressionAmount) + " of "
-                                                         + event->id + " names the progression " + event->progression
-                                                         + ", which is not a trade skill of the progression tables (no owner in the backend)");
+            if (is_local_event_progression(event->progression)) {
+                join.progression = event->progression;
+                join.progressionAmount = event->progressionAmount;
+            } else {
+                const gamedata::ProgressionTables* tables = m_world.options().progressionTables;
+                const gamedata::ProgressionRow* row = tables != nullptr && tables->loaded() ? tables->progression(event->progression) : nullptr;
+                if (row == nullptr || row->kind != gamedata::ProgressionKind::tradeSkill) {
+                    return refuse(QuestError::cannotPay, "the reward CategoricalProgressionReward " + std::to_string(event->progressionAmount) + " of "
+                                                             + event->id + " names the progression " + event->progression
+                                                             + ", which is not a trade skill of the progression tables (no owner in the backend)");
+                }
+                join.progression = row->id;
+                join.progressionAmount = event->progressionAmount;
             }
-            join.progression = row->id;
-            join.progressionAmount = event->progressionAmount;
         }
     }
     if (const std::optional<QuestError> error = add_item(objective.itemReward, objective.itemRewardQty, std::nullopt)) {
@@ -5072,6 +6590,10 @@ HandInResult Quests::hand_in(Entity& entity, std::uint64_t instance, const Quest
     for (std::size_t index = 0; index < quest->tasks.size(); ++index) {
         const QuestTask* task = plan.task_of(*quest, static_cast<std::uint8_t>(index));
         if (task != nullptr && gamedata::is_return(task->type) && done(quest->tasks[index].state)) {
+            const std::string trimmed = trimmed_text(task->itemName);
+            if (trimmed.empty() || (m_world.options().itemCatalog != nullptr && m_world.options().itemCatalog->find(trimmed) == nullptr)) {
+                continue; // Phase 21P: blank-item waiver or missing-catalog direct collection credit has no bag item to return.
+            }
             ReturnNeed& need = returns[lower_text(task->itemName)];
             need.item = task->itemName;
             need.count += objective->nodes[index].target;
@@ -5222,6 +6744,9 @@ HandInResult Quests::hand_in(Entity& entity, std::uint64_t instance, const Quest
         result.pvpXp = join.pvpXp;
         result.azothSalt = join.azothSalt;
     }
+    result.seasonsXp = join.seasonsXp;
+    m_world.seasons().record_quest_completed(entity.characterId, join.seasonsXp);
+    m_world.leaderboards().record_quest_completed(entity.characterId);
     ++m_counts.handIns;
     std::string items;
     for (const std::string& item : result.items) {

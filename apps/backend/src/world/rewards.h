@@ -107,6 +107,11 @@ struct LootContext {
      * of a table does (client roller 0x368B070, loot.md 1.3). 0: no luck (a kill, a chest).
      */
     std::uint32_t rollBonus{0};
+    /**
+     * Phase 21G: the global loot luck of the character (the GlobalRollMod cells of its statuses: the housing loot luck trophies
+     * HousingRollBonusGlobalT1..T3, 50, 100, 150). It is the value of the numeric tag GlobalMod of the roll (Rewards::numeric).
+     */
+    std::uint32_t globalRollMod{0};
 };
 
 /** The reward of one character for one kill. */
@@ -194,6 +199,8 @@ public:
         return m_forced.count(characterId) != 0;
     }
 
+    /** Phase 21G: @return The global loot luck of a character (LootContext::globalRollMod). */
+    [[nodiscard]] std::uint32_t global_roll_mod(const Entity& character) const;
     [[nodiscard]] const RewardCounts& counts() const {
         return m_counts;
     }

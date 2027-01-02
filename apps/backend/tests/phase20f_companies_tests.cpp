@@ -164,7 +164,7 @@ void p20f_company_session(const Options&) {
         if (resp != nullptr) {
             hub::Reader r(resp->body);
             check(r.u64() == tgt && r.u64() == ent && r.raw(16U)[0] == 0xA && r.string() == "Ironbound"
-                      && r.u8() == (rep::kCompanyNameAvailableSolo ? 1U : 0U),
+                      && r.u8() == 1U,
                   "P20FCO2: 2386 echoes uuid and name");
         }
     }
@@ -176,7 +176,7 @@ void p20f_company_session(const Options&) {
 
         mark = f.client->got.size();
         f.send(rep::kTypeGuildGetInvites, co_header(tgt, ent));
-        check(find_reply(*f.client, rep::kTypeGuildGetInvitesFailed, mark) != nullptr, "P20FCO2: 3613 -> 195");
+        check(find_reply(*f.client, rep::kTypeGuildGetInvitesFailed, mark) == nullptr, "P20FCO2: 3613 syncs invites instead of failing");
 
         mark = f.client->got.size();
         f.send(rep::kTypeGuildLeave, co_header(tgt, ent));

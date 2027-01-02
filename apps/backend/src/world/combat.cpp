@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <string_view>
 
@@ -19,6 +20,71 @@ unsigned steps_between(std::uint16_t from, std::uint16_t to) {
 
 float distance(const state::WorldPosition& a, const state::WorldPosition& b) {
     return std::sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z));
+}
+
+/**
+ * Phase 21G: the part of the damage that the housing combat trophies of a player add against a creature (the DMGVitalsCategory cell of
+ * the trophy statuses: "Ancient=0.03", or the all-combat trophy "Corrupted=0.05+Beast=0.05+..."). The names of the cell are the families
+ * of the trophies: Ancient is the creature family AncientGuardian, Beast is Wildlife, and the others (AngryEarth, Corrupted, Lost, Human)
+ * are the family names. Each matching status counts with its potency and its stacks.
+ */
+float trophy_family_damage_part(const World& world, const Entity& attacker, const Entity& target) {
+    if (attacker.kind != EntityKind::player || target.creature.kind == nullptr || target.creature.kind->family.empty()) {
+        return 0.0F;
+    }
+    const gamedata::AbilityData* abilities = world.options().abilityData;
+    if (abilities == nullptr || !abilities->loaded()) {
+        return 0.0F;
+    }
+    const auto lower = [](std::string_view text) {
+        std::string out(text);
+        for (char& letter : out) {
+            if (letter >= 'A' && letter <= 'Z') {
+                letter = static_cast<char>(letter - 'A' + 'a');
+            }
+        }
+        return out;
+    };
+    const std::string family = lower(target.creature.kind->family);
+    const WorldClock::time_point now = world.clock().now();
+    float part = 0.0F;
+    for (const ActiveStatus& status : attacker.statuses) {
+        if (!status.permanent && now >= status.ends) {
+            continue;
+        }
+        const gamedata::StatusRow* row = abilities->status(status.status);
+        if (row == nullptr) {
+            continue;
+        }
+        const std::string_view cell = row->cells.text("DMGVitalsCategory");
+        std::size_t start = 0;
+        while (start <= cell.size() && !cell.empty()) {
+            const std::size_t plus = cell.find('+', start);
+            const std::string_view item = cell.substr(start, plus == std::string_view::npos ? std::string_view::npos : plus - start);
+            const std::size_t equals = item.find('=');
+            if (equals != std::string_view::npos) {
+                std::string name = lower(item.substr(0, equals));
+                if (name == "ancient") {
+                    name = "ancientguardian";
+                } else if (name == "beast") {
+                    name = "wildlife";
+                }
+                if (name == family) {
+                    const std::string value(item.substr(equals + 1));
+                    char* end = nullptr;
+                    const float parsed = std::strtof(value.c_str(), &end);
+                    if (end != value.c_str() && std::isfinite(parsed)) {
+                        part += parsed * status.potency * static_cast<float>(status.stacks);
+                    }
+                }
+            }
+            if (plus == std::string_view::npos) {
+                break;
+            }
+            start = plus + 1;
+        }
+    }
+    return part;
 }
 
 } // namespace
@@ -840,6 +906,12 @@ CreatureDamage Combat::creature_damage(const Entity& creature,
         damage.raw *= m_world.solo_tuning().expeditionEnemyDamageMultiplier;
         damage.raw *= m_world.mutators().damage_multiplier(m_world.instances().difficulty_of_space(creature.space));
     }
+    if (creature.creature.breach) {
+        damage.raw *= m_world.solo_tuning().breachEnemyDamageMultiplier;
+    }
+    if (creature.creature.invasion) {
+        damage.raw *= m_world.solo_tuning().invasionEnemyDamageMultiplier;
+    }
     if (m_tables != nullptr) {
         // The level difference: a creature that is some levels above a character does more damage.
         const auto difference = static_cast<std::int64_t>(creature.creature.level)
@@ -916,6 +988,7 @@ HitResult Combat::claim(SessionId session, const HitClaim& claim, AttackTrack& t
         if (playerTarget != nullptr && playerTarget->kind == EntityKind::player && playerTarget->id != attacker->id
             && playerTarget->actor == claim.target
             && (attacker->faction.pvpFlag || playerTarget->faction.pvpFlag
+                || (attacker->duelId != 0 && attacker->duelId == playerTarget->duelId && attacker->duelOpponent == playerTarget->id)
                 || attacker->faction.pvpMatchTeam != 0 || playerTarget->faction.pvpMatchTeam != 0)) {
             target = playerTarget;
             isPlayerTarget = true;
@@ -1130,6 +1203,9 @@ HitResult Combat::strike(Entity& attacker, Entity& target, const HitWeapon& use,
     }
     const bool isPlayerTarget = target.kind == EntityKind::player;
     if (isPlayerTarget) {
+        if (target.duelId != 0 || attacker.duelId != 0) {
+            m_world.duels().tick();
+        }
         if (!m_world.factions().can_attack_player(attacker, target)) {
             result.verdict = HitVerdict::immune;
             return result;
@@ -1392,6 +1468,9 @@ HitResult Combat::apply_hit(Entity& attacker, Entity& target, const Damage& dama
     const EntityId targetId = target.id;
     const ActorId targetActor = target.actor;
     if (target.kind == EntityKind::player) {
+        if (target.duelId != 0 || attacker.duelId != 0) {
+            m_world.duels().tick();
+        }
         // Phase 17A: strictly enforce PvP hostility & sanctuary protection; unflagged solo PvE players are 100% immune.
         if (!m_world.factions().can_attack_player(attacker, target)) {
             result.verdict = HitVerdict::immune;
@@ -1473,6 +1552,14 @@ HitResult Combat::apply_hit(Entity& attacker, Entity& target, const Damage& dama
             m_world.factions().on_player_killed(attacker, target);
         }
         return result;
+    }
+    // Phase 21G: the housing combat trophies (DMGVitalsCategory) of a player against a creature of the matching family.
+    if (attacker.kind == EntityKind::player && target.kind != EntityKind::player && result.damage.dealt > 0.0F) {
+        const float trophyPart = trophy_family_damage_part(m_world, attacker, target);
+        if (trophyPart > 0.0F) {
+            result.damage.dealt *= 1.0F + trophyPart;
+            result.damage.converted *= 1.0F + trophyPart;
+        }
     }
     HitPush push;
     const CreatureResult hurt = m_world.creatures().hurt(targetId, result.damage.dealt, attacker.id, threat, reaction, &push);

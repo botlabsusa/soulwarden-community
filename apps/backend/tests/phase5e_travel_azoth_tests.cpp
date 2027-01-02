@@ -219,18 +219,18 @@ void p5e2_discovery_persistence_and_migration(const Options&) {
         std::filesystem::remove(db);
         {
             state::Store store;
-            check(store.open(db.string()) && store.schema_version() == 35, "P5E2: a new database opens at schema 31");
+            check(store.open(db.string()) && store.schema_version() == 36, "P5E2: a new database opens at schema 31");
         }
-        check(scalar(db, "PRAGMA user_version") == 35, "P5E2: fresh DB has user_version 31");
+        check(scalar(db, "PRAGMA user_version") == 36, "P5E2: fresh DB has user_version 31");
         check(exec_sql(db, "DROP TABLE character_discovered_places; PRAGMA user_version=30;"), "P5E2: simulated schema v30 DB prepared");
         {
             state::Store store;
             check(store.open(db.string()), "P5E2: schema v30 database opens and migrates to v31");
-            check(store.schema_version() == 35, "P5E2: Store::schema_version reports 31 after migration");
+            check(store.schema_version() == 36, "P5E2: Store::schema_version reports 31 after migration");
             check(store.mark_place_discovered("c1", "shrine_40170", "shrine", 5), "P5E2: mark_place_discovered writes");
             check(store.mark_place_discovered("c1", "shrine_40170", "shrine", 9), "P5E2: marking again is idempotent");
         }
-        check(scalar(db, "PRAGMA user_version") == 35, "P5E2: PRAGMA user_version is 31 after migration");
+        check(scalar(db, "PRAGMA user_version") == 36, "P5E2: PRAGMA user_version is 31 after migration");
         check(scalar(db, "SELECT COUNT(*) FROM character_discovered_places WHERE character_id='c1'") == 1,
               "P5E2: the upsert keeps one row");
         check(scalar(db, "SELECT discovered_at_ns FROM character_discovered_places WHERE character_id='c1'") == 5,

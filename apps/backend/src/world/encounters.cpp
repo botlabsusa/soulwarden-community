@@ -855,7 +855,8 @@ void Encounters::scan() {
     });
     for (const std::uint32_t index : near) {
         EncounterPlacement& placement = m_placements[index];
-        if (!placement.live && (!placement.respawnAt || now >= *placement.respawnAt)) {
+        if (!placement.live && (!placement.respawnAt || now >= *placement.respawnAt)
+            && (placement.recipe->season != "darkness" || m_world.solo_tuning().breachesEnabled)) {
             make_instance(index);
         }
     }
@@ -1556,6 +1557,9 @@ void Encounters::spawn(EncounterInstance& instance, std::uint32_t index, std::ui
                 Entity* creature = m_world.creatures().spawn_member(*placement.creatures, *kind, world_of(data.offset[0], data.offset[1], data.offset[2]),
                                                                     yaw + data.yaw, instance.placement, instance.generation,
                                                                     route.points.empty() ? nullptr : &route, instance.space);
+                if (creature != nullptr && recipe.season == "darkness") {
+                    m_world.breaches().apply_breach_scaling(*creature, 0);
+                }
                 if (creature == nullptr) {
                     log::write("world: encounters: the encounter %s did not make the part %zu (%s) of its member %s", recipe.key.c_str(), part,
                                data.name.c_str(), short_slice(member.slice).c_str());
@@ -1628,6 +1632,9 @@ void Encounters::spawn(EncounterInstance& instance, std::uint32_t index, std::ui
             entity = m_world.creatures().spawn_member(*placement.creatures, *placement.kinds[spawn.memberIndex], stand, yaw, instance.placement,
                                                       instance.generation, nullptr, instance.space);
             if (entity != nullptr) {
+                if (recipe.season == "darkness") {
+                    m_world.breaches().apply_breach_scaling(*entity, 0);
+                }
                 ++m_counts.membersMade;
             }
         } else if (member.kind == gamedata::EncounterMemberKind::object && placement.templates[spawn.memberIndex] != nullptr) {
@@ -2357,6 +2364,12 @@ void Encounters::succeed(EncounterInstance& instance) {
                    payout.pending.size());
         m_payouts.push_back(std::move(payout));
         pay(m_payouts.size() - 1);
+        if (recipe.season == "darkness") {
+            for (const auto& [characterId, participant] : instance.participants) {
+                (void)participant;
+                (void)m_world.breaches().award_breach_rewards(characterId, BreachTier::major, 65U, 0U, /*emitQuestEvent=*/false);
+            }
+        }
         if (!recipe.mode.empty() && same_mode(recipe.mode, "QuestLiang")
             && recipe.successEvent == "99F_MSQ_08_Liang_Soul_Separation_interact") {
             // Phase 5A: 99F_MSQ_ER_FightLiang chains MSQ_AbominableLiang_Soul_interact right after
@@ -2579,7 +2592,10 @@ void Encounters::end_instance(EntityId root, EncounterEnd end) {
         // rule; the cooldowns of a point spawner).
         const float low = placement.recipe->parent.respawnMin;
         const float high = std::max(low, placement.recipe->parent.respawnMax);
-        const float seconds = low + (high - low) * m_world.random_unit();
+        float seconds = low + (high - low) * m_world.random_unit();
+        if (placement.recipe->season == "darkness" && m_world.solo_tuning().breachRespawnSeconds > 0U) {
+            seconds = static_cast<float>(m_world.solo_tuning().breachRespawnSeconds);
+        }
         placement.respawnAt = now + std::chrono::milliseconds(static_cast<std::int64_t>(std::lround(seconds * 1000.0F)));
         if (end == EncounterEnd::failed) {
             ++m_counts.failed; // succeed() counts a success.

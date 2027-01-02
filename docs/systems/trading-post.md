@@ -5,7 +5,8 @@ The native in-game Trading Post window shares the existing `world::TradingPost` 
 ## Opening & `S_hearthhome` Waiver
 
 - Settlement Trading Post stations and the 9 Storage Shed bounds that carry `OpenTradingPostOption` (action `21`, committed) open a Trading Post interaction session via `world::TradingPost`.
-- In `world/interactions.cpp`, the server waives **only** the `S_hearthhome` (`requiredAchievement 139`, index `2050`) requirement on `OpenTradingPostOption` (action `21`). It does **not** grant the achievement or modify quest state. All other achievement requirements stay enforced.
+- `OpenTradingPostOption` (action `21`) requires `S_hearthhome` (`requiredAchievement 139`, index `2050`). The client checks this requirement itself (client 22469132, `0x35C2E60` and `0x35C97A3`). Since Phase 21T-A the backend grants `S_hearthhome` in the character creation transaction and, idempotently, at world entry for existing characters, before the first record.
+- The server still waives **only** the `S_hearthhome` requirement on `OpenTradingPostOption` in `world/interactions.cpp` as a fallback. All other achievement requirements stay enforced.
 
 ## Contract ID Encoding
 
@@ -31,6 +32,6 @@ All Trading Post messages use the standard 16-byte component facet header (`targ
 
 ## Open Live-Test Items
 
-1. **Client-side `S_hearthhome` gating:** Confirm whether the client prompt for `OpenTradingPostOption` (action `21`) appears without `S_hearthhome` granted, or if the client hides/locks the prompt until `S_hearthhome` is present.
+1. **Fresh character:** Confirm in game that a brand-new character can open the Trading Post now that Phase 21T-A grants the unlock at creation.
 2. **`2212` contract-id byte order:** Confirm on a live buy/cancel packet that the client echoes the 16-byte `SWTPORD1` + big-endian `u64` bytes in the same order sent in `2538`/`2278`/`634`.
 3. **Cancel reason `3`:** Confirm on a live cancel click from My Orders that the client sends `2212` with `reason == 3` (Canceled) and removes the row cleanly on `2965`.

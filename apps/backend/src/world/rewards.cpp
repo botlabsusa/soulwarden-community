@@ -129,7 +129,7 @@ std::optional<std::uint32_t> Rewards::numeric(const std::string& tag, const Loot
         return std::min(context.characterLevel, context.creatureLevel);
     }
     if (name == reward_rules::kGlobalModTag) {
-        return 0U; // No global roll modifier in this backend.
+        return context.globalRollMod; // Phase 21G: the GlobalRollMod of the statuses of the character (the loot luck trophies).
     }
     // A loot container (stage 3.5b.1, a rule of this project from the data: docs/systems/chests.md): the content level of the chest.
     if (context.container) {
@@ -141,6 +141,14 @@ std::optional<std::uint32_t> Rewards::numeric(const std::string& tag, const Loot
         }
     }
     return std::nullopt;
+}
+
+std::uint32_t Rewards::global_roll_mod(const Entity& character) const {
+    const float sum = m_world.gathering().effect_sum(character, "GlobalRollMod");
+    if (!std::isfinite(sum) || !(sum > 0.0F)) {
+        return 0U;
+    }
+    return static_cast<std::uint32_t>(std::lround(std::min(sum, 1.0e6F)));
 }
 
 bool Rewards::has_tag(const std::string& tag, const LootContext& context) const {
@@ -555,6 +563,7 @@ std::vector<KillReward> Rewards::killed(Entity& creature) {
             context.characterLevel = own;
             context.creatureLevel = body.level;
             context.tags = vitals->tags;
+            context.globalRollMod = global_roll_mod(character);
             const std::uint64_t gates = m_counts.lootGates;
             reward.items = roll(*vitals, context, forced, share.loot);
             reward.lootGate = m_counts.lootGates != gates;
@@ -739,6 +748,28 @@ std::vector<KillReward> Rewards::killed(Entity& creature) {
     std::vector<Entity*> credited;
     for (const Creditor& creditor : creditors) {
         credited.push_back(creditor.entity);
+    }
+    // Phase 21D: share quest kill credit with online group members in the same space within kGroupQuestCreditRange.
+    // Solo players (groupId == 0) take no extra work; per-player loot bags remain unchanged.
+    const std::size_t directCount = credited.size();
+    for (std::size_t i = 0; i < directCount; ++i) {
+        const Entity* killer = credited[i];
+        if (killer == nullptr || killer->groupId == 0) {
+            continue;
+        }
+        for (const std::string& memberId : m_world.groups().member_character_ids(killer->groupId)) {
+            Entity* member = m_world.find_character(memberId);
+            if (member == nullptr || member->kind != EntityKind::player || member->owner == 0
+                || member->space != creature.space) {
+                continue;
+            }
+            if (horizontal_distance(member->position, creature.position) > kGroupQuestCreditRange) {
+                continue;
+            }
+            if (std::find(credited.begin(), credited.end(), member) == credited.end()) {
+                credited.push_back(member);
+            }
+        }
     }
     m_world.quests().killed(creature, credited, categories, vitals != nullptr && !vitals->event.empty() ? vitals->event : std::string(gamedata::kKillEvent),
                             (static_cast<std::uint64_t>(id_number(creature.id)) << 20) ^ m_world.revision());

@@ -309,11 +309,12 @@ void p20f_dropped(const Options&) {
     ChatFixture f;
     f.clear();
 
-    f.say(0, rep::kChatChannelWhisper, "secret whisper", ChatFixture::name(1));
-    f.nothing("P20FD whisper");
+    // Phase 21A: addressed whispers are relayed (tested in P21A1/P21A2); an unaddressed whisper is dropped.
+    f.say(0, rep::kChatChannelWhisper, "secret whisper");
+    f.nothing("P20FD unaddressed whisper");
 
     for (std::uint32_t channel = 0; channel <= 22; ++channel) {
-        if (channel != rep::kChatChannelArea && channel != rep::kChatChannelGlobal) {
+        if (!rep::chat_channel_is_public(channel)) {
             f.say(0, channel, "unsupported");
         }
     }
@@ -392,7 +393,7 @@ void p20f_capture(const Options&) {
     for (const char c : text) {
         lines += c == '\n' ? 1 : 0;
     }
-    check(lines == 5, "P20FC: five known social messages are captured (got " + std::to_string(lines) + ")");
+    check(lines == 3, "P20FC: three remaining unhandled social messages are captured (3404/3406 handled in Phase 21E; got " + std::to_string(lines) + ")");
     check(text.find("type 227 bytes 4 hex 010203ab\n") != std::string::npos, "P20FC: the captured line has the type, size and bytes");
     check(text.find("type 60000") == std::string::npos && text.find("type 5235") == std::string::npos,
           "P20FC: unknown types and whispers are not captured");

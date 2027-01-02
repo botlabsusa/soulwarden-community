@@ -180,10 +180,6 @@ void pa1_archetype_trade_skills(const Options&) {
     server::http::Router router;
     const server::http::Services services{host.store, "127.0.0.1:32210", "test-version", "", host.tables, *host.world};
     server::http::register_gateway_routes(router, services);
-    world::SoloTuning off = host.world->solo_tuning();
-    off.beachArrivalBaseline = false;
-    check(host.world->set_solo_tuning(off), "PA1: beach baseline off for the trade skill check");
-
     int index = 0;
     bool persistedAll = true;
     std::string detail;
@@ -192,7 +188,7 @@ void pa1_archetype_trade_skills(const Options&) {
         const auto account = host.store.login_account("7656119800000" + std::to_string(5100 + index), "Parity A", false, origin);
         const CreatedCharacter created = create_character(host, router, account->personaId, "ParityA" + std::to_string(index), archetype);
         const auto ranks = ranks_of(host.store, created.id);
-        bool ok = created.status == 200 && ranks.size() == skills.size();
+        bool ok = created.status == 200 && ranks.size() >= skills.size();
         for (const std::string& skill : skills) {
             const auto found = ranks.find(skill);
             ok = ok && found != ranks.end() && found->second.first == 50 && found->second.second == 0;
@@ -293,13 +289,14 @@ void pa3_beach_arrival_off(const Options&) {
     check(got.status == 200 && json::parse(got.body)["tuning"].contains("beachArrivalBaseline")
               && json::parse(got.body)["tuning"]["beachArrivalBaseline"].get<bool>(),
           "PA3: GET /admin/v1/tuning shows beachArrivalBaseline true by default");
+    // Phase 21: beachArrivalBaseline is always true; false in POST or persisted file is ignored.
     const auto setOff = admin("POST", R"({"beachArrivalBaseline":false})");
-    check(setOff.status == 200 && !json::parse(setOff.body)["tuning"]["beachArrivalBaseline"].get<bool>()
-              && !host.world->solo_tuning().beachArrivalBaseline,
-          "PA3: POST /admin/v1/tuning beachArrivalBaseline=false");
+    check(setOff.status == 200 && json::parse(setOff.body)["tuning"]["beachArrivalBaseline"].get<bool>()
+              && host.world->solo_tuning().beachArrivalBaseline,
+          "PA3: POST /admin/v1/tuning beachArrivalBaseline=false is ignored and stays true");
     const auto preset = admin("POST", R"({"preset":"solo-balanced"})");
-    check(preset.status == 200 && !json::parse(preset.body)["tuning"]["beachArrivalBaseline"].get<bool>(),
-          "PA3: a preset change keeps beachArrivalBaseline");
+    check(preset.status == 200 && json::parse(preset.body)["tuning"]["beachArrivalBaseline"].get<bool>(),
+          "PA3: a preset change keeps beachArrivalBaseline true");
     const auto bad = admin("POST", R"({"beachArrivalBaseline":"no"})");
     check(bad.status == 400, "PA3: a non-boolean beachArrivalBaseline is refused");
 
@@ -308,30 +305,27 @@ void pa3_beach_arrival_off(const Options&) {
     const CreatedCharacter created = create_character(host, router, account->personaId, "ParityOff", "Archetype_Occultist");
     const state::ProgressRow progress = host.store.progress(created.id);
     const auto ranks = ranks_of(host.store, created.id);
-    check(created.status == 200 && progress.level == 1 && progress.experience == 0, "PA3: baseline off: level 1 and 0 experience");
-    check(host.store.currency(created.id, state::kCurrencyCoin) == 0, "PA3: baseline off: 0 coin");
-    check(potions_of(host.store, created.id) == 0, "PA3: baseline off: no Weak Health Potion");
-    check(ranks.count("FireMagicAbilityTable") == 0 && ranks.count("IceMagicAbilityTable") == 0,
-          "PA3: baseline off: no starter weapon mastery");
-    check(ranks.size() == 3 && ranks.count("Jewelcrafting") == 1 && ranks.at("Jewelcrafting").first == 50
+    check(created.status == 200 && progress.level == 3 && progress.experience == 950, "PA3: baseline always on: level 3 and 950 experience");
+    check(host.store.currency(created.id, state::kCurrencyCoin) == 150, "PA3: baseline always on: 150 coin");
+    check(potions_of(host.store, created.id) == 3, "PA3: baseline always on: 3 Weak Health Potions");
+    check(ranks.count("Jewelcrafting") == 1 && ranks.at("Jewelcrafting").first == 50
               && ranks.count("Mining") == 1 && ranks.at("Mining").first == 50 && ranks.count("Smelting") == 1
               && ranks.at("Smelting").first == 50,
-          "PA3: baseline off: the Occultist trade skill boosts still apply");
+          "PA3: Occultist trade skill boosts still apply");
 
     const auto setOn = admin("POST", R"({"beachArrivalBaseline":true})");
     const auto again = admin("GET", "");
     check(setOn.status == 200 && again.status == 200 && json::parse(again.body)["tuning"]["beachArrivalBaseline"].get<bool>()
               && host.world->solo_tuning().beachArrivalBaseline,
-          "PA3: POST /admin/v1/tuning beachArrivalBaseline=true round-trips");
+          "PA3: POST /admin/v1/tuning beachArrivalBaseline=true stays true");
 
-    // Persistence of the toggle in solo-tuning.json.
+    // Persistence: even if solo-tuning.json has false, load_solo_tuning clamps it to true.
     const std::filesystem::path tmp = std::filesystem::temp_directory_path() / "soulwarden-pa3-solo-tuning.json";
-    world::SoloTuning saved;
-    saved.beachArrivalBaseline = false;
+    std::ofstream(tmp) << R"({"preset":"vanilla","beachArrivalBaseline":false,"restedXpEnabled":false,"ftuePrologue":true})";
     std::string error;
     world::SoloTuning loaded;
-    check(world::save_solo_tuning(tmp, saved, error) && world::load_solo_tuning(tmp, loaded, error) && !loaded.beachArrivalBaseline,
-          "PA3: beachArrivalBaseline=false survives save and load of solo-tuning.json");
+    check(world::load_solo_tuning(tmp, loaded, error) && loaded.beachArrivalBaseline && loaded.restedXpEnabled && !loaded.ftuePrologue,
+          "PA3: persisted solo-tuning.json can never turn off beachArrivalBaseline/restedXpEnabled or enable ftuePrologue");
     std::filesystem::remove(tmp);
     std::ofstream(tmp) << R"({"preset":"vanilla"})";
     world::SoloTuning older;

@@ -127,9 +127,11 @@ public:
     /** Abandons an owned house and deletes its placed items (returning items to bag best-effort). */
     HousingError abandon_house(Entity& character, std::uint64_t houseId);
 
-    /** Marks the character as currently inside an owned house (0 = none). */
+    /** Marks the character as currently inside an owned house (0 = none), spawning/syncing the HouseData entity. */
     HousingError enter_house(Entity& character, std::uint64_t houseId);
     void exit_house(Entity& character);
+    /** Phase 21G part B: despawns any active HouseData entity when the character disconnects. */
+    void on_disconnect(Entity& character);
 
     /** @return Upkeep coin cents due for the given house (0 if unknown). */
     [[nodiscard]] std::uint64_t taxes_due(const Entity& character, std::uint64_t houseId) const;
@@ -178,6 +180,8 @@ public:
 
 private:
     state::HouseRow* find_house_mut(Entity& character, std::uint64_t houseId);
+    void sync_house_data_entity(Entity& character);
+    void despawn_house_data_entity(Entity& character);
 
     World& m_world;
     state::Store& m_store;

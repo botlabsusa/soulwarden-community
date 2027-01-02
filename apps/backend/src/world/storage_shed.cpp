@@ -302,6 +302,63 @@ std::vector<state::StorageItemRow> StorageShed::search(const std::string& charac
     return matched;
 }
 
+std::uint64_t StorageShed::count_item(const std::string& characterId, std::string_view itemId) const {
+    if (characterId.empty() || itemId.empty()) {
+        return 0;
+    }
+    const std::string needle = lower_ascii(itemId);
+    std::uint64_t total = 0;
+    for (const state::StorageItemRow& row : m_store.list_storage_items(characterId)) {
+        if (lower_ascii(row.itemId) == needle) {
+            total += row.quantity;
+        }
+    }
+    return total;
+}
+
+bool StorageShed::consume_for_craft(const std::string& characterId,
+                                    const std::vector<std::pair<std::string, std::uint32_t>>& items) {
+    if (items.empty()) {
+        return true;
+    }
+    std::vector<state::StorageItemRow> rows = m_store.list_storage_items(characterId);
+    std::vector<std::uint32_t> touchedSettlements;
+    for (const auto& [itemId, need] : items) {
+        if (need == 0) {
+            continue;
+        }
+        std::uint32_t remaining = need;
+        const std::string needle = lower_ascii(itemId);
+        for (state::StorageItemRow& row : rows) {
+            if (remaining == 0) {
+                break;
+            }
+            if (row.quantity == 0 || lower_ascii(row.itemId) != needle) {
+                continue;
+            }
+            const std::uint32_t take = std::min(remaining, row.quantity);
+            row.quantity -= take;
+            remaining -= take;
+            const bool ok = (row.quantity == 0)
+                                ? m_store.delete_storage_item(characterId, row.storageItemId)
+                                : m_store.update_storage_item(characterId, row);
+            if (!ok) {
+                return false;
+            }
+            if (std::find(touchedSettlements.begin(), touchedSettlements.end(), row.settlementId) == touchedSettlements.end()) {
+                touchedSettlements.push_back(row.settlementId);
+            }
+        }
+        if (remaining != 0) {
+            return false;
+        }
+    }
+    for (const std::uint32_t sid : touchedSettlements) {
+        sync_open_shed_if_active(characterId, sid);
+    }
+    return true;
+}
+
 bool StorageShed::add_to_shed_rows(const std::string& characterId,
                                    std::uint32_t settlementId,
                                    const std::string& itemId,

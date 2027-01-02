@@ -284,7 +284,7 @@ void two_accounts(const Options&) {
     const auto aEntitlements = bits_of(a, kEntitlementSlot, kEntitlementType);
     const auto aAchievements = bits_of(a, kAchievementSlot, kAchievementType);
     const auto bAchievements = bits_of(b, kAchievementSlot, kAchievementType);
-    check(aEntitlements && *aEntitlements == std::vector<std::uint32_t>{224, 226, 297, kExpansionBit},
+    check(aEntitlements && *aEntitlements == std::vector<std::uint32_t>{224, 226, 297, kExpansionBit, 3318},
           "A1: the entitlement state has the bits of the four entitlements of the grant (the expansion 1484 and the DLC pack)");
     check(aAchievements && *aAchievements == std::vector<std::uint32_t>{5, kAchievementBit},
           "A1: the achievement state has the expansion (11979) and the achievement of a different source (5)");
@@ -430,7 +430,7 @@ void persistence(const Options& options) {
         for (int entry = 0; entry < 2; ++entry) {
             check(world.spawn_character(kOwnerA1, state::WorldPosition{100.0F, 200.0F, 30.0F}) == world::SpawnError::none, "control: the entity");
             const world::Entity* entity = world.find_character(kOwnerA1);
-            check(entity->achievements == std::vector<std::uint32_t>{kAchievementBit} && entity->entitlements.size() == 4,
+            check(entity->achievements == std::vector<std::uint32_t>{kAchievementBit} && entity->entitlements.size() == 5,
                   "start " + std::to_string(start + 1) + ", entry " + std::to_string(entry + 1) + ": the same bits");
             check(world.remove_character(kOwnerA1, world::LostCause::deleted), "control: the entity leaves");
         }
@@ -475,7 +475,7 @@ void no_data(const Options&) {
         host.enter(a, owners.a1.registration());
         host.steps(20, {&a});
         const world::Entity* entity = host.world.find_character(kOwnerA1);
-        check(entity != nullptr && !bits_of(a, kEntitlementSlot, kEntitlementType) && !bits_of(a, kAchievementSlot, kAchievementType)
+        check(entity != nullptr && bits_of(a, kEntitlementSlot, kEntitlementType) == std::vector<std::uint32_t>{3318} && !bits_of(a, kAchievementSlot, kAchievementType)
                   && host.store.list_entitlements(owners.a1.account.personaId).empty() && host.store.list_achievements(kOwnerA1).empty(),
               std::string(format1 ? "tables of format 1" : "no tables") + ": the character is in the world, with no entitlement and no achievement");
         if (format1) {

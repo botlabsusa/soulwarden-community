@@ -1,6 +1,8 @@
 #include "service/rep_server.h"
 
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -28,6 +30,15 @@ std::string hex(std::span<const std::uint8_t> data, std::size_t limit) {
         text += "...";
     }
     return text;
+}
+
+std::string packet_payload(std::span<const std::uint8_t> data, std::size_t limit) {
+    // Payloads of early packets can hold login credentials: raw bytes only on request.
+    const char* flag = std::getenv("SOULWARDEN_LOG_PACKET_HEX");
+    if (flag != nullptr && std::strcmp(flag, "1") == 0) {
+        return hex(data, limit);
+    }
+    return "(payload not logged)";
 }
 
 unsigned port_of(PeerId peer) {
@@ -123,7 +134,7 @@ void RepServer::on_connected(PeerId peer) {
     client.connection = std::make_unique<server::carrier::Connection>(
         [this, self](std::span<const std::uint8_t> datagram) {
             if (datagram.size() > 16 && self->packets < kLoggedPackets) {
-                log::write("rep: out %u (%zu bytes) %s", self->packets, datagram.size(), hex(datagram, 96).c_str());
+                log::write("rep: out %u (%zu bytes) %s", self->packets, datagram.size(), packet_payload(datagram, 96).c_str());
             }
             capture(*self, "out", datagram);
             ++self->packets;
@@ -182,7 +193,7 @@ void RepServer::on_datagram(PeerId peer, std::span<const std::uint8_t> data) {
     ++client.datagramsIn;
     // Acknowledgement and keep-alive datagrams are short. They are not logged.
     if (data.size() > 18 && client.packets < kLoggedPackets) {
-        log::write("rep: in %u (%zu bytes) %s", client.packets, data.size(), hex(data, 64).c_str());
+        log::write("rep: in %u (%zu bytes) %s", client.packets, data.size(), packet_payload(data, 64).c_str());
     }
     capture(client, "in", data);
     ++client.packets;
@@ -216,7 +227,7 @@ const server::rep::RepSession* RepServer::session(std::uint32_t id) const {
 
 void RepServer::on_message(Client& client, std::uint8_t channel, std::span<const std::uint8_t> data) {
     if (client.packets < kLoggedPackets) {
-        log::write("rep: message on channel %u (%zu bytes) %s", channel, data.size(), hex(data, 96).c_str());
+        log::write("rep: message on channel %u (%zu bytes) %s", channel, data.size(), packet_payload(data, 96).c_str());
     }
     capture(client, "msg", data);
     ++client.packets;

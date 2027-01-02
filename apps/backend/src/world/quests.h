@@ -55,9 +55,50 @@
 //
 // World thread only. A route gives the world a task (World::call).
 
+namespace soulwarden::backend::gamedata {
+class CreatureData;
+class LootTables;
+} // namespace soulwarden::backend::gamedata
+
 namespace soulwarden::backend::world {
 
 class World;
+
+/** Phase 21N Part C: deterministic open-world elite stand-in for an Artifact kill task whose boss vital is not spawned. */
+struct ArtifactBossStandIn {
+    std::string kindId;
+    std::string category;
+    std::string family;
+    std::uint32_t level{1};
+};
+
+/**
+ * Phase 21N Part C: selects a deterministic open-world elite of the same creature family (closest level, then lowest id)
+ * for an Artifact kill task whose original boss vital is not spawned.
+ */
+[[nodiscard]] std::optional<ArtifactBossStandIn> artifact_boss_stand_in(
+    const gamedata::QuestObjective& objective, const gamedata::QuestTask& task,
+    const gamedata::CreatureData* creatures, const gamedata::LootTables* lootTables);
+
+/** Phase 21N Part C: location-scoped same-family kill stand-in for a missing wave, boss, or destructible task. */
+struct SameFamilyKillStandIn {
+    std::string family;
+    std::string sampleKindId;
+    bool hasPin{false};
+    float pinX{0.0F};
+    float pinY{0.0F};
+    float radius{150.0F};
+    bool hasShapedPoi{false};
+};
+
+/**
+ * Phase 21N Part C: resolves a same-family creature stand-in within the task's POI area or 150 m of its pin
+ * for a task blocked by a missing creature category, wave, destructible, or game event producer.
+ */
+[[nodiscard]] std::optional<SameFamilyKillStandIn> same_family_kill_stand_in(
+    const gamedata::QuestData& data, const gamedata::QuestObjective& objective, std::size_t node,
+    const gamedata::CreatureData* creatures, const gamedata::LootTables* lootTables,
+    const gamedata::PoiData* pois);
 
 /**
  * Stage QG6a (docs/systems/mission-boards.md): the mission values of a new instance that a board gives (Quests::grant_mission): the
@@ -289,6 +330,8 @@ struct HandInResult {
     /** Phase 17A: PvP XP and Azoth Salt granted by the hand-in event. */
     std::uint64_t pvpXp{0};
     std::uint64_t azothSalt{0};
+    /** Phase 21K: SeasonsXp granted by the hand-in event. */
+    std::uint64_t seasonsXp{0};
     std::string rankReward;
     std::uint32_t rankRewardRank{0};
     [[nodiscard]] bool ok() const {
@@ -350,6 +393,8 @@ struct RewardJoin {
     /** Phase 17A: PvpXp and AzothSalt of the success event. */
     std::uint64_t pvpXp{0};
     std::uint64_t azothSalt{0};
+    /** Phase 21K: SeasonsXp of the success event. */
+    std::uint64_t seasonsXp{0};
     /**
      * Stage QG7: ProgressionReward of the row (the parser 0x4469B00: "ID RANK [POINTS]"): a faction progression of the tables, its rank,
      * and its points. The hand-in raises the rank to RANK (a lower rank stays) and then adds POINTS to it (the cap of the rank) [agent: the
@@ -409,6 +454,10 @@ enum class QuestEventKind : std::uint8_t {
     fishing,
     /** Phase 15: a mounted race / quick-course completion (keys has the course id, e.g. "bs_rally_1"). */
     quickCourse,
+    /** Phase 21L: a musical performance completion (TaskPerformSong, code 59). */
+    performSong,
+    /** Phase 21L: any emote input (TaskPerformEmote, code 60). */
+    performEmote,
 };
 
 /** One event of a different system for one character (stage 1.8c; research quest-progress.md 8: the values that a task needs). */
@@ -426,6 +475,10 @@ struct QuestEvent {
     bool inHotspot{false};
     /** The item of the kill (KillEnemyWeaponID; empty: not known). */
     std::string weapon;
+    /** Phase 21N Part C: lower-case family and world position of a killed creature (same-family stand-in fallback). */
+    std::string creatureFamily;
+    bool hasCreaturePosition{false};
+    state::WorldPosition creaturePosition{};
     /** The result id of the source (a kill: the creature and its death; 0: none): an event with a result id counts one time. */
     std::uint64_t result{0};
     /** The number of the retry of an event whose plan the store refused (code review of stage 1.8c, finding QR8C-R1). 0: the first. */
@@ -681,6 +734,10 @@ public:
     void item_salvaged(Entity& entity, const std::string& itemId, std::uint32_t quantity = 1);
     /** Phase 15: a mounted character completed a mount race / quick course (TaskQuickCourse). */
     void quick_course_completed(Entity& entity, const std::string& courseId);
+    /** Phase 21L: completes active TaskPerformSong (code 59) tasks via the music runtime. */
+    void song_performed(Entity& entity, std::string_view songId = {});
+    /** Phase 21L: completes active TaskPerformEmote (code 60) tasks on any emote input. */
+    void emote_performed(Entity& entity, std::string_view emote = {});
     /**
      * Phase 13A / 14B: a fishing action of the character ("equip", "cast", "hook", "reel", "catch"): its active fishing
      * tasks progress. A catch names the fish, its weight (lbs), length (inches), and whether it came from a hotspot.
@@ -695,6 +752,17 @@ public:
      * Returns the number of tasks completed.
      */
     std::size_t complete_active_tasks(Entity& entity, std::string_view objective, const std::vector<std::string>& tasks);
+
+    struct AdminStepResult {
+        bool ok{false};
+        std::string error;
+        std::string objectiveId;
+        std::uint8_t taskIndex{0};
+        std::string taskId;
+        bool objectiveCompleted{false};
+    };
+    /** Phase 21N: admin safety-net step completion for a stuck active quest task. */
+    AdminStepResult admin_complete_step(Entity& entity, std::string_view objective, std::optional<std::uint8_t> taskIndex = std::nullopt);
     /** The accepted position of a character changed (World::place): its tasks of a place look again at the next tick. */
     void moved(const Entity& entity);
     /** Stage QG6b: the look of the place tasks of a character one second after a patrol sample inside (a timer of the world clock). */
@@ -751,6 +819,35 @@ public:
      *         FactionStory_*) with no NpcDestinationId: the recruitments and the rank-up rows [agent: docs/systems/factions.md].
      */
     [[nodiscard]] static bool self_completes(const gamedata::QuestObjective& objective);
+    /**
+     * Phase 21P: true for player objectives eligible for solo fallbacks (excludes missions, community goals, mount races,
+     * developer/prototype rows, retired Season 8 rows, old FTUE/beach starters, and 0699_0102_Barkimedes2_v2).
+     */
+    [[nodiscard]] static bool phase21p_eligible_objective(const gamedata::QuestObjective& objective);
+    /** Phase 21P: true for seasonal event progressions recorded locally (EventProgress, SummerEventProgress, SpringEventProgress). */
+    [[nodiscard]] static bool is_local_event_progression(std::string_view progression);
+    /** Phase 21P: deterministic spawned station tag fallback for a missing taskinteract tag (e.g. wcstation -> alchemy/arcana station). */
+    [[nodiscard]] static std::string interact_tag_station_fallback(std::string_view interactTag,
+                                                                   const std::unordered_set<std::string>& knownTags);
+    /** Phase 21P: deterministic pin or settlement anchor for arrival autocomplete / proximity auto-grant / unproduced interact events. */
+    [[nodiscard]] static gamedata::QuestPin phase21p_fallback_pin(const gamedata::QuestData& data,
+                                                                  const gamedata::QuestObjective& objective,
+                                                                  std::size_t node, const gamedata::PoiData* pois,
+                                                                  std::string* label = nullptr);
+    /** Phase 21P: true for catalog-present quest items with no supported open-world source (granted directly on step activation). */
+    [[nodiscard]] static bool is_solo_no_source_item(std::string_view itemId);
+    /** Phase 21P: deterministic boss remap for non-artifact instance bosses (e.g. dynasty_empress -> open-world elite). */
+    [[nodiscard]] static std::optional<ArtifactBossStandIn> solo_boss_remap_stand_in(
+        const gamedata::QuestObjective& objective, const gamedata::QuestTask& task,
+        const gamedata::CreatureData* creatures, const gamedata::LootTables* lootTables);
+    /** Phase 21P: local seasonal event progression total recorded for a character. */
+    [[nodiscard]] std::uint64_t event_progress(const std::string& characterId, std::string_view progression) const;
+    /** Phase 21P: true if an NPC has a resolved open-world person slot in the loaded interaction data. */
+    [[nodiscard]] bool has_open_world_person(std::string_view npcId) const;
+    /** Phase 21P: true if an eligible player objective has no open-world grant and uses proximity auto-grant. */
+    [[nodiscard]] bool uses_proximity_auto_grant(const gamedata::QuestObjective& objective) const;
+    /** Phase 21P: true if an eligible objective self-completes (including unplaced destination NPCs). */
+    [[nodiscard]] bool self_completes_for_world(const gamedata::QuestObjective& objective) const;
     /**
      * Stage QG2a: @return True for an objective that the push rule grants (PushObjectiveOnReqMet, decision B of the orchestrator: each row of
      * the data but the three rows of kPushExcluded).
@@ -960,6 +1057,27 @@ private:
         std::uint64_t sampleNs{0};
     };
     std::map<std::tuple<EntityId, std::uint64_t, std::uint8_t>, Dwell> m_dwell;
+    /** Phase 21N Part B: the fallbacks already logged, by character id and fallback kind (each fallback logs once per character). */
+    mutable std::set<std::pair<std::string, std::string>> m_fallbackLogged;
+    /** Phase 21N Part C: lazily built index of spawned open-world kill categories and native game-event producers. */
+    mutable bool m_standInIndexBuilt{false};
+    mutable std::unordered_set<std::string> m_openWorldKillCategories;
+    mutable std::unordered_set<std::string> m_gameEventProducers;
+    mutable std::unordered_set<std::string> m_openWorldObjectTags;
+    mutable std::unordered_set<std::string> m_resolvedPersons;
+    struct ProximityAutoGrant {
+        std::uint32_t objectiveIndex{0};
+        float x{0.0F};
+        float y{0.0F};
+        std::string label;
+    };
+    mutable std::vector<ProximityAutoGrant> m_proximityGrants;
+    mutable std::unordered_set<std::uint32_t> m_proximityGrantCrcs;
+    std::set<EntityId> m_proximityGrantsDirty;
+    /** Phase 21P: locally recorded seasonal event progression by character id and lower-case progression id. */
+    std::map<std::pair<std::string, std::string>, std::uint64_t> m_eventProgress;
+    void ensure_stand_in_index() const;
+    void check_proximity_auto_grants(Entity& entity);
     std::set<EntityId> m_patrolLooks;
     void schedule_patrol(const Entity& entity);
     /** Stage QG2a: the characters whose level changed, and the characters whose bits changed (the push looks at the next tick). */

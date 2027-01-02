@@ -25,6 +25,7 @@ inline constexpr std::uint32_t kTypeDropInventoryItems = 1838; // ItemDropCompon
 inline constexpr std::uint32_t kTypeSetLockState = 2549;       // ItemRepairComponentServerFacet_RequestSetLockState
 inline constexpr std::uint32_t kTypeUseItem = 2917;            // ContainerComponentServerFacet_ServerUseItem (stage 1.3b)
 inline constexpr std::uint32_t kTypeInitiateSalvage = 1733;    // CraftingComponentServerFacet_InitiateSalvage (stage 1.8d: the open)
+inline constexpr std::uint32_t kTypeSalvageItemsInInventory = 6468; // CraftingComponentServerFacet_SalvageItemsInInventory (22469132 {FFF40D4B-...})
 inline constexpr std::uint32_t kTypeEquipItem = 3895;          // PaperdollComponentServerFacet_ServerEquipItem
 inline constexpr std::uint32_t kTypeUnequipItem = 3896;        // PaperdollComponentServerFacet_ServerUnequipItem
 inline constexpr std::uint32_t kTypeSwapItems = 3900;          // PaperdollComponentServerFacet_ServerSwapItems
@@ -159,6 +160,13 @@ struct PaperdollDropRequest {
 [[nodiscard]] std::optional<LockRequest> read_lock_request(std::span<const std::uint8_t> body);
 /** Stage 1.8d: @return The salvage request (1733), or no value for a body of a different form. */
 [[nodiscard]] std::optional<SalvageRequest> read_salvage_request(std::span<const std::uint8_t> body);
+
+/** Phase 21N: CraftingComponentServerFacet_SalvageItemsInInventory (6468): target:u64, entity:u64, count:size, bagSlots:u32*. */
+struct BulkSalvageRequest {
+    ComponentCall call;
+    std::vector<std::uint32_t> slots;
+};
+[[nodiscard]] std::optional<BulkSalvageRequest> read_bulk_salvage_request(std::span<const std::uint8_t> body);
 [[nodiscard]] std::optional<EquipRequest> read_equip_request(std::span<const std::uint8_t> body);
 [[nodiscard]] std::optional<UnequipRequest> read_unequip_request(std::span<const std::uint8_t> body);
 [[nodiscard]] std::optional<SwapRequest> read_swap_request(std::span<const std::uint8_t> body);

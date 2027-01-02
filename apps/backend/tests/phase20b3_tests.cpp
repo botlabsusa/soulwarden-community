@@ -81,14 +81,14 @@ void p20b3_migration(const Options&) {
     {
         state::Store s;
         check(s.open(db.string()), "P20B3M: a fresh store opens");
-        check(s.schema_version() == 35, "P20B3M: a fresh database has schema 35");
+        check(s.schema_version() == 36, "P20B3M: a fresh database has schema 35");
     }
     check(p20b3_exec(db, "DROP TABLE character_client_settings; PRAGMA user_version=34;"), "P20B3M: a schema v34 database is prepared");
     check(p20b3_scalar(db, "PRAGMA user_version;") == "34", "P20B3M: user_version is 34 before the migration");
     {
         state::Store s;
         check(s.open(db.string()), "P20B3M: the v34 database opens and migrates");
-        check(s.schema_version() == 35, "P20B3M: the migrated database has schema 35");
+        check(s.schema_version() == 36, "P20B3M: the migrated database has schema 35");
         const std::vector<std::uint8_t> payload = p20b3_settings(1, 2, {9, 8, 7, 6});
         check(s.set_client_settings("c1", 2515, payload, 1), "P20B3M: the new table takes a row");
         const auto read = s.client_settings("c1", 2515);

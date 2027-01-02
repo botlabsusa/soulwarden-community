@@ -129,6 +129,8 @@ struct PvpMatchOptions {
     std::uint32_t respawnSeconds{5};
     /** Optional specific map id (e.g. Arena3v3_02, OutpostRush_004_Trench, CTF_002_Wide). */
     std::string mapId;
+    /** Phase 21I: spawn level-matched Arena Champion bot opponent(s) when a solo player enters Arena3v3. */
+    bool botFill{false};
 };
 
 /** Phase 17C: capture objective inside OutpostRush, War, or CaptureTheFlag. */
@@ -162,6 +164,12 @@ struct PvpMatchState {
     std::vector<PvpCapturePoint> objectives;
     /** For CaptureTheFlag: flagCarriers[0] = character carrying Team 1's flag, [1] = Team 2's flag. */
     std::array<std::string, 2> flagCarriers{};
+    /** Phase 21I: solo Arena bot-fill state (Team 2 bot opponent entities, level, and round transition timer). */
+    bool hasBots{false};
+    std::vector<EntityId> botEntities;
+    std::uint32_t botLevel{1};
+    std::uint8_t pendingRoundWinner{0};
+    WorldClock::time_point nextRoundAt{};
 };
 
 /** Phase 17C: one queued player awaiting an instanced PvP match. */
@@ -560,6 +568,7 @@ public:
     [[nodiscard]] PvpModeStatus pvp_mode_status(const std::string& characterId = {}) const;
     [[nodiscard]] const PvpQueueEntry* queued_pvp(const std::string& characterId) const;
     /** Phase 20P: create a pending match offer for queued entrants (replicated via 3312 group 1) and accept/decline via 5741. */
+    [[nodiscard]] bool in_pvp_match(const std::string& characterId) const;
     [[nodiscard]] std::string offer_pvp_match(std::string_view mode, const std::vector<std::string>& entrants, PvpMatchOptions options = {});
     [[nodiscard]] PvpQueueResult accept_pvp_match(const std::string& characterId, const std::string& matchId, bool accept);
 
@@ -628,6 +637,8 @@ private:
     void tick_pvp_match(Instance& instance, WorldClock::time_point now);
     void start_next_arena_round(Instance& instance);
     void finish_pvp_match(Instance& instance, std::uint8_t winnerTeam, const char* reason);
+    void spawn_arena_bots(Instance& instance);
+    void clear_arena_bots(Instance& instance);
     void grant_pvp_match_crates(Instance& instance, std::uint8_t winnerTeam);
     void on_pvp_member_departed(Instance& instance, const std::string& characterId, std::uint8_t departedTeam);
     void restore_pvp_member_state(Entity& character, const InstanceMember& member);

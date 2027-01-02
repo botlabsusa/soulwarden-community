@@ -46,7 +46,29 @@ bool same_values(const SoloTuning& left, const SoloTuning& right) {
            && same_float(left.expeditionEnemyHpMultiplier, right.expeditionEnemyHpMultiplier)
            && same_float(left.expeditionEnemyDamageMultiplier, right.expeditionEnemyDamageMultiplier)
            && left.unlockLockedEliteChests == right.unlockLockedEliteChests
-           && same_float(left.craftCooldownMultiplier, right.craftCooldownMultiplier);
+           && same_float(left.craftCooldownMultiplier, right.craftCooldownMultiplier)
+           && left.soloArenaBotFill == right.soloArenaBotFill
+           && left.soloArenaOfferDelaySeconds == right.soloArenaOfferDelaySeconds
+           && left.breachesEnabled == right.breachesEnabled
+           && left.breachScheduleIntervalSeconds == right.breachScheduleIntervalSeconds
+           && left.breachDurationSeconds == right.breachDurationSeconds
+           && left.breachMaxActive == right.breachMaxActive
+           && left.breachRespawnSeconds == right.breachRespawnSeconds
+           && same_float(left.breachEnemyHpMultiplier, right.breachEnemyHpMultiplier)
+           && same_float(left.breachEnemyDamageMultiplier, right.breachEnemyDamageMultiplier)
+           && left.invasionsEnabled == right.invasionsEnabled
+           && left.invasionScheduleIntervalSeconds == right.invasionScheduleIntervalSeconds
+           && left.invasionDurationSeconds == right.invasionDurationSeconds
+           && left.invasionWaveCount == right.invasionWaveCount
+           && same_float(left.invasionEnemyHpMultiplier, right.invasionEnemyHpMultiplier)
+           && same_float(left.invasionEnemyDamageMultiplier, right.invasionEnemyDamageMultiplier)
+           && left.seasonsEnabled == right.seasonsEnabled
+           && same_float(left.seasonXpMultiplier, right.seasonXpMultiplier)
+           && left.seasonsUnlockPremiumOffline == right.seasonsUnlockPremiumOffline
+           && left.leaderboardsEnabled == right.leaderboardsEnabled
+           && left.musicEnabled == right.musicEnabled
+           && same_float(left.musicXpMultiplier, right.musicXpMultiplier)
+           && left.mailEnabled == right.mailEnabled;
 }
 
 std::string lower_ascii(std::string_view text) {
@@ -132,6 +154,12 @@ SoloTuning solo_tuning_preset(std::string_view name) {
         tuning.tradingPostListingFeeRate = 0.01F;
         tuning.soloMarketAutoBuyback = true;
         tuning.unlockLockedEliteChests = true;
+        tuning.breachRespawnSeconds = 300;
+        tuning.breachEnemyHpMultiplier = 0.55F;
+        tuning.breachEnemyDamageMultiplier = 0.60F;
+        tuning.invasionEnemyHpMultiplier = 0.50F;
+        tuning.invasionEnemyDamageMultiplier = 0.55F;
+        tuning.seasonXpMultiplier = 1.5F;
         return tuning;
     }
     if (name == "solo-relaxed") {
@@ -150,6 +178,12 @@ SoloTuning solo_tuning_preset(std::string_view name) {
         tuning.soloMarketAutoBuyback = true;
         tuning.unlockLockedEliteChests = true;
         tuning.craftCooldownMultiplier = 0.5F;
+        tuning.breachRespawnSeconds = 180;
+        tuning.breachEnemyHpMultiplier = 0.40F;
+        tuning.breachEnemyDamageMultiplier = 0.45F;
+        tuning.invasionEnemyHpMultiplier = 0.35F;
+        tuning.invasionEnemyDamageMultiplier = 0.40F;
+        tuning.seasonXpMultiplier = 2.0F;
         return tuning;
     }
     tuning.preset = "vanilla";
@@ -187,6 +221,23 @@ SoloTuning clamp_solo_tuning(SoloTuning tuning) {
         clamp_float(tuning.expeditionEnemyDamageMultiplier, kMinExpeditionMultiplier, kMaxExpeditionMultiplier, 1.0F);
     // Phase 8A: crafting/Gypsum Kiln cooldown multiplier (0.0 disables cooldowns, 1.0 is vanilla).
     tuning.craftCooldownMultiplier = clamp_float(tuning.craftCooldownMultiplier, 0.0F, 1.0F, 1.0F);
+    tuning.soloArenaOfferDelaySeconds = std::min<std::uint32_t>(tuning.soloArenaOfferDelaySeconds, 30U);
+    tuning.breachScheduleIntervalSeconds = std::clamp<std::uint32_t>(tuning.breachScheduleIntervalSeconds, 60U, 7200U);
+    tuning.breachDurationSeconds = std::clamp<std::uint32_t>(tuning.breachDurationSeconds, 60U, 3600U);
+    tuning.breachMaxActive = std::min<std::uint32_t>(tuning.breachMaxActive, 10U);
+    tuning.breachRespawnSeconds = std::min<std::uint32_t>(tuning.breachRespawnSeconds, 7200U);
+    tuning.breachEnemyHpMultiplier = clamp_float(tuning.breachEnemyHpMultiplier, kMinExpeditionMultiplier, kMaxExpeditionMultiplier, 1.0F);
+    tuning.breachEnemyDamageMultiplier = clamp_float(tuning.breachEnemyDamageMultiplier, kMinExpeditionMultiplier, kMaxExpeditionMultiplier, 1.0F);
+    tuning.invasionScheduleIntervalSeconds = std::clamp<std::uint32_t>(tuning.invasionScheduleIntervalSeconds, 300U, 14400U);
+    tuning.invasionDurationSeconds = std::clamp<std::uint32_t>(tuning.invasionDurationSeconds, 180U, 3600U);
+    tuning.invasionWaveCount = std::clamp<std::uint32_t>(tuning.invasionWaveCount, 1U, 8U);
+    tuning.invasionEnemyHpMultiplier = clamp_float(tuning.invasionEnemyHpMultiplier, kMinExpeditionMultiplier, kMaxExpeditionMultiplier, 1.0F);
+    tuning.invasionEnemyDamageMultiplier = clamp_float(tuning.invasionEnemyDamageMultiplier, kMinExpeditionMultiplier, kMaxExpeditionMultiplier, 1.0F);
+    tuning.seasonXpMultiplier = clamp_float(tuning.seasonXpMultiplier, 0.5F, 5.0F, 1.0F);
+    tuning.musicXpMultiplier = clamp_float(tuning.musicXpMultiplier, 0.5F, 5.0F, 1.0F);
+    // Phase 21: beachArrivalBaseline and restedXpEnabled are always on (ftuePrologue is forced false on load & HTTP patch).
+    tuning.beachArrivalBaseline = true;
+    tuning.restedXpEnabled = true;
 
     if (same_values(tuning, solo_tuning_preset("vanilla"))) {
         tuning.preset = "vanilla";
@@ -230,10 +281,9 @@ nlohmann::json solo_tuning_to_json(const SoloTuning& tuning) {
         {"tradingPostTaxRate", tuning.tradingPostTaxRate},
         {"tradingPostListingFeeRate", tuning.tradingPostListingFeeRate},
         {"soloMarketAutoBuyback", tuning.soloMarketAutoBuyback},
-        {"beachArrivalBaseline", tuning.beachArrivalBaseline},
-        {"restedXpEnabled", tuning.restedXpEnabled},
+        {"beachArrivalBaseline", true},
+        {"restedXpEnabled", true},
         {"restedXpAccrualMultiplier", tuning.restedXpAccrualMultiplier},
-        {"ftuePrologue", tuning.ftuePrologue},
         {"deathDurabilityLossPercent", tuning.deathDurabilityLossPercent},
         {"fastTravelBaseAzoth", tuning.fastTravelBaseAzoth},
         {"fastTravelAzothPer100m", tuning.fastTravelAzothPer100m},
@@ -246,6 +296,28 @@ nlohmann::json solo_tuning_to_json(const SoloTuning& tuning) {
         {"expeditionEnemyDamageMultiplier", tuning.expeditionEnemyDamageMultiplier},
         {"unlockLockedEliteChests", tuning.unlockLockedEliteChests},
         {"craftCooldownMultiplier", tuning.craftCooldownMultiplier},
+        {"soloArenaBotFill", tuning.soloArenaBotFill},
+        {"soloArenaOfferDelaySeconds", tuning.soloArenaOfferDelaySeconds},
+        {"breachesEnabled", tuning.breachesEnabled},
+        {"breachScheduleIntervalSeconds", tuning.breachScheduleIntervalSeconds},
+        {"breachDurationSeconds", tuning.breachDurationSeconds},
+        {"breachMaxActive", tuning.breachMaxActive},
+        {"breachRespawnSeconds", tuning.breachRespawnSeconds},
+        {"breachEnemyHpMultiplier", tuning.breachEnemyHpMultiplier},
+        {"breachEnemyDamageMultiplier", tuning.breachEnemyDamageMultiplier},
+        {"invasionsEnabled", tuning.invasionsEnabled},
+        {"invasionScheduleIntervalSeconds", tuning.invasionScheduleIntervalSeconds},
+        {"invasionDurationSeconds", tuning.invasionDurationSeconds},
+        {"invasionWaveCount", tuning.invasionWaveCount},
+        {"invasionEnemyHpMultiplier", tuning.invasionEnemyHpMultiplier},
+        {"invasionEnemyDamageMultiplier", tuning.invasionEnemyDamageMultiplier},
+        {"seasonsEnabled", tuning.seasonsEnabled},
+        {"seasonXpMultiplier", tuning.seasonXpMultiplier},
+        {"seasonsUnlockPremiumOffline", tuning.seasonsUnlockPremiumOffline},
+        {"leaderboardsEnabled", tuning.leaderboardsEnabled},
+        {"musicEnabled", tuning.musicEnabled},
+        {"musicXpMultiplier", tuning.musicXpMultiplier},
+        {"mailEnabled", tuning.mailEnabled},
     };
 }
 
@@ -280,7 +352,6 @@ nlohmann::json solo_tuning_hooks_json() {
         {"beachArrivalBaseline", true},
         {"restedXpEnabled", true},
         {"restedXpAccrualMultiplier", true},
-        {"ftuePrologue", true},
         {"deathDurabilityLossPercent", true},
         {"fastTravelAzothCost", true},
         {"fastTravelBaseAzoth", true},
@@ -295,6 +366,28 @@ nlohmann::json solo_tuning_hooks_json() {
         {"mutationTiers", true},
         {"unlockLockedEliteChests", true},
         {"craftCooldownMultiplier", true},
+        {"soloArenaBotFill", true},
+        {"soloArenaOfferDelaySeconds", true},
+        {"breachesEnabled", true},
+        {"breachScheduleIntervalSeconds", true},
+        {"breachDurationSeconds", true},
+        {"breachMaxActive", true},
+        {"breachRespawnSeconds", true},
+        {"breachEnemyHpMultiplier", true},
+        {"breachEnemyDamageMultiplier", true},
+        {"invasionsEnabled", true},
+        {"invasionScheduleIntervalSeconds", true},
+        {"invasionDurationSeconds", true},
+        {"invasionWaveCount", true},
+        {"invasionEnemyHpMultiplier", true},
+        {"invasionEnemyDamageMultiplier", true},
+        {"seasonsEnabled", true},
+        {"seasonXpMultiplier", true},
+        {"seasonsUnlockPremiumOffline", true},
+        {"leaderboardsEnabled", true},
+        {"musicEnabled", true},
+        {"musicXpMultiplier", true},
+        {"mailEnabled", true},
         {"notes", "Phase 5E: server-side fast travel with an Azoth cost (base + distance + load) and shrine/inn discovery, driven by "
                   "/admin/v1/travel-network. The client map fast-travel request is not captured yet (teleport via F8 Travel / respawn stays free)."},
     };
@@ -364,8 +457,7 @@ bool apply_solo_tuning_patch(const nlohmann::json& patch, SoloTuning& out, std::
         || !read_bool_field(patch, "soloMarketAutoBuyback", next.soloMarketAutoBuyback, error)
         || !read_bool_field(patch, "beachArrivalBaseline", next.beachArrivalBaseline, error)
         || !read_bool_field(patch, "restedXpEnabled", next.restedXpEnabled, error)
-        || !read_number_field(patch, "restedXpAccrualMultiplier", next.restedXpAccrualMultiplier, error)
-        || !read_bool_field(patch, "ftuePrologue", next.ftuePrologue, error)) {
+        || !read_number_field(patch, "restedXpAccrualMultiplier", next.restedXpAccrualMultiplier, error)) {
         return false;
     }
     if (patch.contains("deathDurabilityLossPercent")) {
@@ -413,9 +505,59 @@ bool apply_solo_tuning_patch(const nlohmann::json& patch, SoloTuning& out, std::
     if (!read_number_field(patch, "expeditionEnemyHpMultiplier", next.expeditionEnemyHpMultiplier, error)
         || !read_number_field(patch, "expeditionEnemyDamageMultiplier", next.expeditionEnemyDamageMultiplier, error)
         || !read_bool_field(patch, "unlockLockedEliteChests", next.unlockLockedEliteChests, error)
-        || !read_number_field(patch, "craftCooldownMultiplier", next.craftCooldownMultiplier, error)) {
+        || !read_number_field(patch, "craftCooldownMultiplier", next.craftCooldownMultiplier, error)
+        || !read_bool_field(patch, "soloArenaBotFill", next.soloArenaBotFill, error)) {
         return false;
     }
+    if (const auto it = patch.find("soloArenaOfferDelaySeconds"); it != patch.end()) {
+        if (!it->is_number_integer() || it->get<std::int64_t>() < 0 || it->get<std::int64_t>() > 30) {
+            error = "soloArenaOfferDelaySeconds must be an integer between 0 and 30";
+            return false;
+        }
+        next.soloArenaOfferDelaySeconds = static_cast<std::uint32_t>(it->get<std::int64_t>());
+    }
+    if (!read_bool_field(patch, "breachesEnabled", next.breachesEnabled, error)
+        || !read_number_field(patch, "breachEnemyHpMultiplier", next.breachEnemyHpMultiplier, error)
+        || !read_number_field(patch, "breachEnemyDamageMultiplier", next.breachEnemyDamageMultiplier, error)) {
+        return false;
+    }
+    const auto read_u32_range = [&](const char* key, std::uint32_t lo, std::uint32_t hi, std::uint32_t& dst) -> bool {
+        if (const auto it = patch.find(key); it != patch.end()) {
+            if (!it->is_number_integer() || it->get<std::int64_t>() < static_cast<std::int64_t>(lo)
+                || it->get<std::int64_t>() > static_cast<std::int64_t>(hi)) {
+                error = std::string(key) + " must be an integer between " + std::to_string(lo) + " and " + std::to_string(hi);
+                return false;
+            }
+            dst = static_cast<std::uint32_t>(it->get<std::int64_t>());
+        }
+        return true;
+    };
+    if (!read_u32_range("breachScheduleIntervalSeconds", 60U, 7200U, next.breachScheduleIntervalSeconds)
+        || !read_u32_range("breachDurationSeconds", 60U, 3600U, next.breachDurationSeconds)
+        || !read_u32_range("breachMaxActive", 0U, 10U, next.breachMaxActive)
+        || !read_u32_range("breachRespawnSeconds", 0U, 7200U, next.breachRespawnSeconds)) {
+        return false;
+    }
+    if (!read_bool_field(patch, "invasionsEnabled", next.invasionsEnabled, error)
+        || !read_number_field(patch, "invasionEnemyHpMultiplier", next.invasionEnemyHpMultiplier, error)
+        || !read_number_field(patch, "invasionEnemyDamageMultiplier", next.invasionEnemyDamageMultiplier, error)
+        || !read_u32_range("invasionScheduleIntervalSeconds", 300U, 14400U, next.invasionScheduleIntervalSeconds)
+        || !read_u32_range("invasionDurationSeconds", 180U, 3600U, next.invasionDurationSeconds)
+        || !read_u32_range("invasionWaveCount", 1U, 8U, next.invasionWaveCount)) {
+        return false;
+    }
+    if (!read_bool_field(patch, "seasonsEnabled", next.seasonsEnabled, error)
+        || !read_number_field(patch, "seasonXpMultiplier", next.seasonXpMultiplier, error)
+        || !read_bool_field(patch, "seasonsUnlockPremiumOffline", next.seasonsUnlockPremiumOffline, error)
+        || !read_bool_field(patch, "leaderboardsEnabled", next.leaderboardsEnabled, error)
+        || !read_bool_field(patch, "musicEnabled", next.musicEnabled, error)
+        || !read_number_field(patch, "musicXpMultiplier", next.musicXpMultiplier, error)
+        || !read_bool_field(patch, "mailEnabled", next.mailEnabled, error)) {
+        return false;
+    }
+    next.ftuePrologue = false;
+    next.beachArrivalBaseline = true;
+    next.restedXpEnabled = true;
     out = clamp_solo_tuning(next);
     return true;
 }
@@ -438,7 +580,39 @@ bool load_solo_tuning(const std::filesystem::path& path, SoloTuning& out, std::s
         error = std::string("invalid JSON in ") + path.string() + ": " + ex.what();
         return false;
     }
-    return apply_solo_tuning_patch(parsed, out, error);
+    if (!apply_solo_tuning_patch(parsed, out, error)) {
+        return false;
+    }
+    // Phase 21J: a saved solo configuration from before the breach settings gets the solo defaults for the missing fields.
+    const bool solo = out.preset == "solo-balanced" || out.preset == "solo-relaxed"
+                      || ((out.preset == "custom" || out.preset == "solo") && (out.scalingPreset == "solo" || out.eliteBossHpMultiplier < 1.0F))
+                      || out.scalingPreset == "duo" || out.scalingPreset == "trio";
+    if (solo) {
+        const SoloTuning defaults = solo_tuning_preset(out.preset == "solo-relaxed" ? "solo-relaxed" : "solo-balanced");
+        if (!parsed.contains("breachRespawnSeconds")) {
+            out.breachRespawnSeconds = defaults.breachRespawnSeconds;
+        }
+        if (!parsed.contains("breachEnemyHpMultiplier")) {
+            out.breachEnemyHpMultiplier = defaults.breachEnemyHpMultiplier;
+        }
+        if (!parsed.contains("breachEnemyDamageMultiplier")) {
+            out.breachEnemyDamageMultiplier = defaults.breachEnemyDamageMultiplier;
+        }
+        if (!parsed.contains("invasionEnemyHpMultiplier")) {
+            out.invasionEnemyHpMultiplier = defaults.invasionEnemyHpMultiplier;
+        }
+        if (!parsed.contains("invasionEnemyDamageMultiplier")) {
+            out.invasionEnemyDamageMultiplier = defaults.invasionEnemyDamageMultiplier;
+        }
+        if (!parsed.contains("seasonXpMultiplier")) {
+            out.seasonXpMultiplier = defaults.seasonXpMultiplier;
+        }
+        if (!parsed.contains("musicXpMultiplier")) {
+            out.musicXpMultiplier = defaults.musicXpMultiplier;
+        }
+        out = clamp_solo_tuning(out);
+    }
+    return true;
 }
 
 bool save_solo_tuning(const std::filesystem::path& path, const SoloTuning& tuning, std::string& error) {

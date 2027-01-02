@@ -42,6 +42,9 @@ struct HttpResponse {
 
 using HttpHandler = std::function<HttpResponse(const HttpRequest&)>;
 
+/** Names the route of the HTTP request of this thread for an error log line. Null: no route. */
+void set_http_route(const std::string* route);
+
 /** Loopback HTTP/1.1 listener with one thread per connection. */
 class HttpServer {
 public:

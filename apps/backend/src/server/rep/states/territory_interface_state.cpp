@@ -29,12 +29,22 @@ hub::Bytes encode_territory_interface_state(const world::Entity& entity, View vi
     }
     StateWriter state(3);
     hub::Writer& progression = state.field(1, 0);
-    progression.size(static_cast<std::uint32_t>(entity.object.projects.size()));
-    for (const std::uint32_t project : entity.object.projects) {
-        progression.u8(world::town_rule::kAlwaysAvailableKey);
-        progression.u32(project);
-        progression.u64(0); // timeProjectEnds
-        progression.u32(0); // currentProgress
+    if (!entity.object.projectEntries.empty()) {
+        progression.size(static_cast<std::uint32_t>(entity.object.projectEntries.size()));
+        for (const world::BoardProjectEntry& entry : entity.object.projectEntries) {
+            progression.u8(entry.progressionType);
+            progression.u32(entry.projectId);
+            progression.u64(entry.timeProjectEnds);
+            progression.u32(entry.currentProgress);
+        }
+    } else {
+        progression.size(static_cast<std::uint32_t>(entity.object.projects.size()));
+        for (const std::uint32_t project : entity.object.projects) {
+            progression.u8(world::town_rule::kAlwaysAvailableKey);
+            progression.u32(project);
+            progression.u64(0); // timeProjectEnds
+            progression.u32(0); // currentProgress
+        }
     }
     progression.size(0); // the completed projects
     progression.u32(0);  // the default project record

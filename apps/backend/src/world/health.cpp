@@ -23,6 +23,18 @@ HealthResult Health::apply(Entity& target, float damage) {
         result.error = HealthError::badValue;
         return result;
     }
+    if (target.kind == EntityKind::player && target.duelId != 0) {
+        m_world.duels().tick();
+        if (target.duelId != 0 && damage > 0.0F && target.vitals.health - damage <= 0.0F) {
+            // Phase 21T-C: a lethal blow ends the duel without a death, durability loss, or death penalty.
+            target.vitals.health = 1.0F;
+            result.after = target.vitals.health;
+            target.life.foughtAt = m_world.clock().now();
+            m_world.touch(target.id, ComponentKey::vitals);
+            m_world.duels().defeated(target);
+            return result;
+        }
+    }
     target.vitals.health = std::max(target.vitals.health - damage, 0.0F);
     result.after = target.vitals.health;
     target.life.foughtAt = m_world.clock().now();
@@ -38,9 +50,11 @@ HealthResult Health::apply(Entity& target, float damage) {
         // maximum). No item is dropped or removed.
         // Phase 6D: a death in a mutated expedition counts against the run score.
         m_world.instances().player_died(target);
-        const double loss = m_world.solo_tuning().deathDurabilityLossPercent;
-        if (loss > 0.0) {
-            (void)m_world.inventory().apply_death_durability_loss(target.characterId, loss);
+        if (!m_world.instances().in_pvp_match(target.characterId)) {
+            const double loss = m_world.solo_tuning().deathDurabilityLossPercent;
+            if (loss > 0.0) {
+                (void)m_world.inventory().apply_death_durability_loss(target.characterId, loss);
+            }
         }
     }
     if (result.died) {
@@ -160,6 +174,9 @@ void Health::status_damage(Entity& target, float amount, const gamedata::StatusR
     if (const Entity* source_entity = source.attacker != 0 ? m_world.find(source.attacker) : nullptr;
         source_entity != nullptr && source_entity->kind == EntityKind::creature && m_world.in_settlement(target)) {
         return;
+    }
+    if (target.duelId != 0) {
+        m_world.duels().tick();
     }
     // Phase 18A: a damage-over-time status from another player follows the same PvP rule as the direct damage paths
     // (Combat::strike_amount): both players flagged and hostile, and neither inside a settlement. Creature and self sources are unchanged.

@@ -342,8 +342,8 @@ void no_data(const Options& options) {
     host.steps(10, {&client});
     const world::Entity* entity = host.world.find_character(kQuestA);
     check(entity != nullptr && !entity->quests.loaded && host.world.quests().data() == nullptr, "no quest data: the character has no quest");
-    check(own_fragments(client, kObjectivesSlot, kObjectivesType).empty() && own_fragments(client, kSeasonsSlot, kSeasonsType).empty(),
-          "no quest data: no Objectives state and no readiness state after 2709");
+    check(own_fragments(client, kObjectivesSlot, kObjectivesType).empty() && own_fragments(client, kSeasonsSlot, kSeasonsType).size() == 1,
+          "no quest data: no Objectives state, and the Season 10 tracked-stat state after 2709");
     check(!host.world.quests().grant(*host.world.find_character(kQuestA), "06_getoffbeach", "command", 0).ok()
               && host.world.quests().apply_template(kQuestA, "Level60_Test").error == world::QuestError::noData,
           "no quest data: a grant and a template are refused");

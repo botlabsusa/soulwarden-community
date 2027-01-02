@@ -602,6 +602,43 @@ bool LootTables::load(const std::string& path) {
             return fail("the vitals row " + name + " is in the file two times");
         }
     }
+    // Phase 21N Part C: add the three PlaytestT5700-only Set 3 artifacts to open-world named solo boss loot
+    // (CreatureLootNamed: maxRoll 100000, AND table) at a rare but nonzero chance (0.5%, threshold 99500) so they
+    // are obtainable in solo offline play and reachable in the quest-support manifest.
+    for (LootTable& table : data.tables) {
+        if (lower_text(table.id) == "creaturelootnamed") {
+            static const std::array<const char*, 3> kSoloBossArtifacts = {
+                "Artifact_Set3_1hThrowingAxe",
+                "Artifact_Set3_2hWarhammer",
+                "Artifact_Set3_MediumHead",
+            };
+            bool added = false;
+            for (const char* itemId : kSoloBossArtifacts) {
+                const std::string wanted = lower_text(itemId);
+                const bool exists = std::any_of(table.entries.begin(), table.entries.end(), [&](const LootEntry& entry) {
+                    return entry.kind == LootEntryKind::item && lower_text(entry.id) == wanted;
+                });
+                if (!exists) {
+                    LootEntry entry;
+                    entry.kind = LootEntryKind::item;
+                    entry.id = itemId;
+                    entry.index = 0;
+                    entry.threshold = table.maxRoll > 500 ? table.maxRoll - 500 : 0;
+                    entry.quantityMin = 1;
+                    entry.quantityMax = 1;
+                    entry.gearScoreMin = 700;
+                    entry.gearScoreMax = 700;
+                    table.entries.push_back(std::move(entry));
+                    added = true;
+                }
+            }
+            if (added) {
+                std::stable_sort(table.entries.begin(), table.entries.end(),
+                                 [](const LootEntry& left, const LootEntry& right) { return left.threshold < right.threshold; });
+            }
+            break;
+        }
+    }
     std::string error;
     if (!check(data, error)) {
         return fail(error);
@@ -817,6 +854,9 @@ std::vector<std::string> LootTables::kill_categories(const LootVitals* vitals, s
             // 09A_M5_Glue gets its source too.
             {"fl_rat_hercynerat_09fl02b", {"fl_hercyne_corvid_09fl02b"}},
             {"fl_rat_hercynerat_named_09fl02b", {"fl_hercyne_corvid_09fl02b"}},
+            // Phase 21N Part C: 99C_MSQ_10_Andrometus (same-family AngryEarth stand-in): 99C_MSQ_10_BottledBlight
+            // (quest drop of the missing encounter wave boss dryad_fulgoris) from the nearby Blight_Fiend at ancient_ruins_50235.
+            {"blight_fiend_13wf02b", {"dryad_fulgoris"}},
         };
         const std::size_t baseCount = categories.size();
         for (std::size_t i = 0; i < baseCount; ++i) {

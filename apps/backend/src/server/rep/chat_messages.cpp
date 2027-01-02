@@ -41,11 +41,13 @@ std::optional<ChatSend> read_chat_send(std::span<const std::uint8_t> body) {
 }
 
 bool chat_channel_is_public(std::uint32_t channel) {
-    return channel == kChatChannelArea || channel == kChatChannelGlobal;
+    return channel == kChatChannelArea || channel == kChatChannelGlobal || channel == kChatChannelCompany
+           || channel == kChatChannelGroup || channel == kChatChannelRecruitment || channel == kChatChannelFaction;
 }
 
 std::vector<std::uint8_t> write_chat_batch(std::uint64_t target, std::uint64_t entity, const std::string& senderId,
-                                          const std::string& senderName, std::uint32_t channel, const std::string& text) {
+                                          const std::string& senderName, std::uint32_t channel, const std::string& text,
+                                          const std::string& recipientName) {
     hub::Writer out;
     out.u64(target);
     out.u64(entity);
@@ -53,7 +55,7 @@ std::vector<std::uint8_t> write_chat_batch(std::uint64_t target, std::uint64_t e
     out.string(senderId);
     out.string(senderName);
     out.u8(kChatSenderKind);
-    out.string("");
+    out.string(recipientName);
     out.u32(channel);
     out.string(text);
     out.string("");
@@ -64,6 +66,25 @@ std::vector<std::uint8_t> write_chat_batch(std::uint64_t target, std::uint64_t e
     out.boolean(true);
     out.u8(kChatTrailer);
     return out.data();
+}
+
+std::vector<std::uint8_t> write_localized_system_chat(std::uint64_t target, std::uint64_t entity, const std::string& body,
+                                                      std::uint32_t channel, const std::string& senderName,
+                                                      const std::string& recipientName,
+                                                      std::span<const std::pair<std::uint32_t, std::string>> params) {
+    hub::Writer writer;
+    writer.u64(target);
+    writer.u64(entity);
+    writer.string(senderName);
+    writer.string(recipientName);
+    writer.u32(channel);
+    writer.string(body);
+    writer.size(static_cast<std::uint32_t>(params.size()));
+    for (const auto& [key, val] : params) {
+        writer.u32(key);
+        writer.string(val);
+    }
+    return writer.data();
 }
 
 bool ChatRateLimit::allow(std::chrono::steady_clock::time_point now) {

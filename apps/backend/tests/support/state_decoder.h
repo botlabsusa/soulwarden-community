@@ -309,6 +309,135 @@ inline int value_size(std::uint32_t type, unsigned group, unsigned field, std::s
             return rest.size() >= 4 && rest[0] == 0x00 && rest[1] == 0x01 && rest[2] == 0x01 && rest[3] == 0x00 ? 4 : -1;
         }
         return -1;
+    case 2768: { // Phase 21G part B PlayerHousingReplicatedState (slot 6).
+        if (group != 0) {
+            return -1;
+        }
+        server::hub::Reader reader(rest);
+        if (field == 0 || field == 2 || field == 3 || field == 4) {
+            return 1; // hasPurchasedHouse, lastHouseRequestResponse, m_isWithinAPlot, m_isFastTravelChanneling
+        }
+        if (field == 1) { // ownedHouses: changes:size = 0, version(has=0):u8, count:size = 0
+            if (reader.size() != 0 || reader.u8() != 0 || reader.size() != 0 || !reader.ok()) {
+                return -1;
+            }
+            return static_cast<int>(reader.position());
+        }
+        if (field == 5 || field == 6) {
+            return 8; // m_phasedHousingPlotEntityId, m_phasedHouseDataEntityId
+        }
+        if (field == 7 || field == 8) {
+            const std::uint32_t len = reader.size();
+            reader.raw(len);
+            return reader.ok() ? static_cast<int>(reader.position()) : -1;
+        }
+        return -1;
+    }
+    case 3663: { // Phase 21G part B HouseDataReplicatedState (housedatamaster slot 1).
+        if (group != 0 || field != 0) {
+            return -1;
+        }
+        server::hub::Reader reader(rest);
+        if (reader.size() != 0) { // changes:size = 0 (full form)
+            return -1;
+        }
+        if (reader.u8() != 0) { // version has = 0
+            return -1;
+        }
+        const std::uint32_t count = reader.size();
+        for (std::uint32_t i = 0; i < count; ++i) {
+            reader.u16();
+            reader.u16();
+            reader.u16();
+            const std::uint8_t qh = reader.u8();
+            const unsigned largest = (qh >> 5U) & 3U;
+            for (unsigned axis = 0; axis < 4; ++axis) {
+                if (axis != largest && ((qh >> (1U + axis)) & 1U) == 0) {
+                    reader.u8();
+                }
+            }
+            reader.u32();
+            reader.u8();
+            if (!reader.ok()) {
+                return -1;
+            }
+        }
+        return reader.ok() ? static_cast<int>(reader.position()) : -1;
+    }
+    case 3147: { // Phase 21H GuildsComponentReplicatedState (slot 56). Only the confirmed fields.
+        server::hub::Reader reader(rest);
+        const auto text = [&]() -> bool {
+            const std::uint32_t length = reader.size();
+            reader.raw(length);
+            return reader.ok();
+        };
+        const auto vector_header = [&]() -> std::uint32_t {
+            if (reader.size() != 0 || reader.u8() != 0) {
+                return 0xFFFFFFFFU;
+            }
+            return reader.size();
+        };
+        if (group == 0 && field == 0) {
+            return 16; // guildId, 16 raw UUID bytes
+        }
+        if (group == 0 && field == 1) {
+            return 2; // guildRank u16
+        }
+        if (group != 1) {
+            return -1;
+        }
+        if (field == 2) { // motd string
+            if (!text()) return -1;
+            return static_cast<int>(reader.position());
+        }
+        if (field == 3) { // PlayerId: u8 flags, 16 UUID bytes when bit 0
+            const std::uint8_t flags = reader.u8();
+            if ((flags & 1U) != 0) {
+                reader.raw(16);
+            }
+            return reader.ok() ? static_cast<int>(reader.position()) : -1;
+        }
+        if (field == 4 || field == 23) {
+            return 8; // motdTime, outstanding invites
+        }
+        if (field == 18) {
+            return 1; // wasKicked
+        }
+        if (field == 14 || field == 15 || field == 16 || field == 17) {
+            const std::uint32_t count = vector_header();
+            if (count == 0xFFFFFFFFU || !reader.ok()) {
+                return -1;
+            }
+            for (std::uint32_t i = 0; i < count; ++i) {
+                if (field == 14) {
+                    if (!text()) return -1;
+                } else if (field == 15) {
+                    reader.u16();
+                } else if (field == 16) {
+                    reader.u8();
+                } else {
+                    reader.u64();
+                }
+            }
+            return reader.ok() ? static_cast<int>(reader.position()) : -1;
+        }
+        if (field == 22) { // guildInvites map
+            const std::uint32_t count = vector_header();
+            if (count == 0xFFFFFFFFU || !reader.ok()) {
+                return -1;
+            }
+            for (std::uint32_t i = 0; i < count; ++i) {
+                reader.raw(16);
+                if (!text()) return -1;
+                reader.raw(36); // GuildCrest
+                if (!text()) return -1;
+                reader.u32();
+                reader.u64();
+            }
+            return reader.ok() ? static_cast<int>(reader.position()) : -1;
+        }
+        return -1;
+    }
     case 2930: // Interact (stage 2.5a): Enabled (a flag) and HasInteractors (u32); CooldownUpdates is not sent.
         return group == 0 && field == 0 ? 1 : group == 0 && field == 1 ? 4 : -1;
     case 81: { // Gathering (stage 3.5b.1): group 1, nine fields (status, remaining, speed, num, ref, water ref, active, G, sync ref).
@@ -335,8 +464,60 @@ inline int value_size(std::uint32_t type, unsigned group, unsigned field, std::s
         const std::uint32_t element = field == 0 ? 17U : field == 1 || field == 2 || field == 5 ? 8U : field == 3 ? 56U : 18U;
         return static_cast<int>(reader.position() + element * count);
     }
-    case 5606: // SeasonsRewardsTrackedStat (stage 1.8a): group 0 field 0, initialized (one byte).
-        return group == 0 && field == 0 ? 1 : -1;
+    case 5606: { // SeasonsRewardsTrackedStat: initialized, then the full tracked-stat lists of Phase 21K-UI.
+        if (group != 0 || field > 4) {
+            return -1;
+        }
+        if (field == 0) {
+            return 1;
+        }
+        constexpr std::size_t kElements[] = {0, 4, 2, 2, 4};
+        return progress_wire::list_size(rest, kElements[field], 4096);
+    }
+    case 5485: { // SeasonsRewardsReplicatedState (slot 72): 20 fields of client 22469132.
+        if (group != 0 || field > 19) {
+            return -1;
+        }
+        switch (field) {
+        case 0:
+        case 4:
+        case 5:
+        case 10:
+        case 12:
+            return 1;
+        case 7:
+        case 8:
+        case 11:
+            return 2;
+        case 9:
+        case 19:
+            return 8;
+        case 6: { // activitiesTasks: plain vector, size then u32 elements.
+            server::hub::Reader reader(rest);
+            const std::uint32_t count = reader.size();
+            if (!reader.ok() || count > 256) {
+                return -1;
+            }
+            reader.raw(static_cast<std::size_t>(count) * 4);
+            return reader.ok() ? static_cast<int>(reader.position()) : -1;
+        }
+        case 1:
+        case 2:
+        case 3:
+            return progress_wire::list_size(rest, 2, 4096);
+        case 13:
+            return progress_wire::list_size(rest, 4, 4096);
+        case 14:
+            return progress_wire::list_size(rest, 1, 4096);
+        case 15:
+        case 16:
+        case 17:
+        case 18:
+            return progress_wire::list_size(rest, 8, 4096);
+        default:
+            return -1;
+        }
+    }
     case 3829: { // ObjectiveInteractor (stage QG6a): the provider (16), the expiration (u64), the mission vector (52-byte elements with
                  // no ingredient), the town map (territory:u16 seed:u32 count:size u32* count:size u32*).
         if (group != 0 || field > 3) {
@@ -634,6 +815,7 @@ inline unsigned group_count(std::uint32_t type) {
     case 2938:
     case 2027:
     case 205:
+    case 5485:
     case 5606:
     case 6786:
     case 2133:
@@ -644,11 +826,14 @@ inline unsigned group_count(std::uint32_t type) {
     case 3312:
     case 3652:
     case 2406:
+    case 2768:
+    case 3663:
         return 1;
     case 3752:
     case 81:
     case 3857:
     case 4176:
+    case 3147: // Phase 21H: GuildsComponentReplicatedState, 2 groups.
         return 2;
     case 4236:
     case 3152:

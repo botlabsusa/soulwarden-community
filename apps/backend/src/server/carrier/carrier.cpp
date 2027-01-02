@@ -142,6 +142,9 @@ void Connection::receive(std::span<const std::uint8_t> datagram) {
         }
         message.channel = channel;
         message.chunks = (messageFlags & kFlagChunks) != 0 ? reader.u16() : 1;
+        // Code review #282: a chunk count of 0 is never sent by the client and can never be reassembled
+        // (release_received would pop nothing and spin). Drop it; release_received skips it if it is queued.
+        const bool zeroChunks = (messageFlags & kFlagChunks) != 0 && message.chunks == 0;
         if ((messageFlags & kFlagSequential) != 0) {
             ++previousSequence[channel];
         } else {
@@ -188,6 +191,19 @@ void Connection::receive(std::span<const std::uint8_t> datagram) {
             }
             position = previous;
         }
+        if (zeroChunks) {
+            // Drop it. When it is the next reliable message, count it as passed so later messages are not stuck
+            // behind a gap; when it arrives early, queue it and release_received skips it in its turn.
+            if (!duplicate && message.reliable
+                && distance(m_receivedReliableSequence[channel], message.reliableSequence) > 1) {
+                queue.insert(position, std::move(message));
+            } else if (!duplicate && message.reliable
+                       && distance(m_receivedReliableSequence[channel], message.reliableSequence) == 1) {
+                m_receivedReliableSequence[channel] = message.reliableSequence;
+                m_receivedSequence[channel] = message.sequence;
+            }
+            continue;
+        }
         if (!duplicate) {
             queue.insert(position, std::move(message));
         }
@@ -220,6 +236,13 @@ void Connection::release_received() {
                 break; // A gap in the reliable sequence.
             }
             const std::size_t chunks = front.chunks;
+            if (chunks == 0) {
+                // Code review #282: skip a message with a chunk count of 0 so the loop always makes progress.
+                m_receivedSequence[channel] = front.sequence;
+                m_receivedReliableSequence[channel] = front.reliableSequence;
+                queue.pop_front();
+                continue;
+            }
             if (queue.size() < chunks) {
                 break;
             }

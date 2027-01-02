@@ -546,7 +546,7 @@ void query_secrecy(const Options& options) {
     }
     check(other && !idInLog && !folder_has(folder, std::string("character=") + kCharacterB),
           "the query of each admin request that gets a log line is not recorded (a character id of a refused request)");
-    // A request that is not for the admin interface keeps its query.
+    // A request that is not for the admin interface loses its query too.
     service::HttpRequest request;
     request.method = "GET";
     request.path = "/administrator";
@@ -557,8 +557,8 @@ void query_secrecy(const Options& options) {
     exact.path = "/admin";
     exact.query = "token=x";
     exact.target = "/admin?token=x";
-    check(capture::recorded_target(request) == "/administrator?a=1" && capture::recorded_target(exact) == "/admin?(not recorded)",
-          "a path that only starts with the letters of /admin keeps its query, and the path /admin does not");
+    check(capture::recorded_target(request) == "/administrator?(not recorded)" && capture::recorded_target(exact) == "/admin?(not recorded)",
+          "a path that only starts with the letters of /admin and the path /admin both lose their query");
 }
 
 /** X8: an argument of a command with a wrong JSON form changes nothing (review finding 2 of stage 1.7). */

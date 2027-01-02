@@ -338,7 +338,7 @@ void encoder_views(const Options&) {
         return fields_text(decode_state(codec.type, codec.encode(entity, view, clock)));
     };
     const std::span<const StateCodec> codecs = player_codecs();
-    check(codecs.size() == 37 && codecs[0].slot == 0 && codecs[0].type == 10 && codecs[1].slot == 9 && codecs[1].type == 3935
+    check(codecs.size() == 44 && codecs[0].slot == 0 && codecs[0].type == 10 && codecs[1].slot == 9 && codecs[1].type == 3935
               && codecs[2].slot == 16 && codecs[2].type == 11 && codecs[3].slot == 41 && codecs[3].type == 15
               && codecs[4].slot == 47 && codecs[4].type == 1652 && codecs[5].slot == 12 && codecs[5].type == 1195
               && codecs[6].slot == 19 && codecs[6].type == 3133 && codecs[7].slot == 66 && codecs[7].type == 3210
@@ -357,22 +357,35 @@ void encoder_views(const Options&) {
               && codecs[25].ownerOnly && codecs[26].slot == 77 && codecs[26].type == 2938
               && codecs[26].key == world::ComponentKey::globalStorage && codecs[26].ownerOnly && codecs[27].slot == 63
               && codecs[27].type == 205 && codecs[27].key == world::ComponentKey::crafting && codecs[27].ownerOnly
-              && codecs[28].slot == 73 && codecs[28].type == 5606 && codecs[28].key == world::ComponentKey::seasons && codecs[28].ownerOnly
-              && codecs[28].afterObjectivesEnable && codecs[29].slot == 22 && codecs[29].type == 3857
-              && codecs[29].key == world::ComponentKey::objectives && codecs[29].ownerOnly && codecs[29].afterObjectivesEnable
-              && codecs[30].slot == 49 && codecs[30].type == 3152 && codecs[30].key == world::ComponentKey::faction && !codecs[30].ownerOnly
-              && !codecs[30].afterObjectivesEnable && codecs[31].slot == 55 && codecs[31].type == 4176
-              && codecs[31].key == world::ComponentKey::social && codecs[31].ownerOnly && codecs[31].afterObjectivesEnable
-              && codecs[32].slot == 10 && codecs[32].type == 3829 && codecs[32].key == world::ComponentKey::objectiveInteractor
-              && codecs[32].ownerOnly && !codecs[32].afterObjectivesEnable && codecs[33].slot == 68 && codecs[33].type == 497
-              && codecs[33].key == world::ComponentKey::gameEvent && codecs[33].ownerOnly && !codecs[33].afterObjectivesEnable
-              && codecs[34].slot == 24 && codecs[34].type == 3312 && codecs[34].key == world::ComponentKey::gameModeParticipant
-              && codecs[34].ownerOnly && !codecs[34].afterObjectivesEnable
-              && codecs[35].slot == 20 && codecs[35].type == 3652 && codecs[35].key == world::ComponentKey::playerHome
-              && codecs[35].ownerOnly && !codecs[35].afterObjectivesEnable
-              && codecs[36].slot == 4 && codecs[36].type == 2406 && codecs[36].key == world::ComponentKey::playerArena
-              && codecs[36].ownerOnly && !codecs[36].afterObjectivesEnable
-              && std::count_if(codecs.begin(), codecs.end(), [](const StateCodec& codec) { return codec.afterObjectivesEnable; }) == 3,
+              && codecs[28].slot == 72 && codecs[28].type == 5485 && codecs[28].key == world::ComponentKey::seasonsRewards && codecs[28].ownerOnly
+              && codecs[28].afterObjectivesEnable && codecs[29].slot == 73 && codecs[29].type == 5606 && codecs[29].key == world::ComponentKey::seasons && codecs[29].ownerOnly
+              && codecs[29].afterObjectivesEnable && codecs[30].slot == 22 && codecs[30].type == 3857
+              && codecs[30].key == world::ComponentKey::objectives && codecs[30].ownerOnly && codecs[30].afterObjectivesEnable
+              && codecs[31].slot == 49 && codecs[31].type == 3152 && codecs[31].key == world::ComponentKey::faction && !codecs[31].ownerOnly
+              && !codecs[31].afterObjectivesEnable && codecs[32].slot == 55 && codecs[32].type == 4176
+              && codecs[32].key == world::ComponentKey::social && codecs[32].ownerOnly && codecs[32].afterObjectivesEnable
+              && codecs[33].slot == 51 && codecs[33].type == 1994 && codecs[33].key == world::ComponentKey::groups
+              && codecs[33].ownerOnly && codecs[33].afterObjectivesEnable
+              && codecs[34].slot == 58 && codecs[34].type == 3408 && codecs[34].key == world::ComponentKey::genericInvite
+              && codecs[34].ownerOnly && codecs[34].afterObjectivesEnable
+              && codecs[35].slot == 59 && codecs[35].type == 4251 && codecs[35].key == world::ComponentKey::p2pTrade
+              && codecs[35].ownerOnly && codecs[35].afterObjectivesEnable
+              && codecs[36].slot == 56 && codecs[36].type == 3147 && codecs[36].key == world::ComponentKey::guilds
+              && codecs[36].ownerOnly && codecs[36].afterObjectivesEnable
+              && codecs[37].slot == 6 && codecs[37].type == 2768 && codecs[37].key == world::ComponentKey::playerHousing
+              && codecs[37].ownerOnly && codecs[37].afterObjectivesEnable
+              && codecs[38].slot == 38 && codecs[38].type == 6044 && codecs[38].key == world::ComponentKey::quickCourse
+              && codecs[38].ownerOnly && codecs[38].afterObjectivesEnable
+              && codecs[39].slot == 10 && codecs[39].type == 3829 && codecs[39].key == world::ComponentKey::objectiveInteractor
+              && codecs[39].ownerOnly && !codecs[39].afterObjectivesEnable && codecs[40].slot == 68 && codecs[40].type == 497
+              && codecs[40].key == world::ComponentKey::gameEvent && codecs[40].ownerOnly && !codecs[40].afterObjectivesEnable
+              && codecs[41].slot == 24 && codecs[41].type == 3312 && codecs[41].key == world::ComponentKey::gameModeParticipant
+              && codecs[41].ownerOnly && !codecs[41].afterObjectivesEnable
+              && codecs[42].slot == 20 && codecs[42].type == 3652 && codecs[42].key == world::ComponentKey::playerHome
+              && codecs[42].ownerOnly && !codecs[42].afterObjectivesEnable
+              && codecs[43].slot == 4 && codecs[43].type == 2406 && codecs[43].key == world::ComponentKey::playerArena
+              && codecs[43].ownerOnly && !codecs[43].afterObjectivesEnable
+              && std::count_if(codecs.begin(), codecs.end(), [](const StateCodec& codec) { return codec.afterObjectivesEnable; }) == 10,
           "one encoder for each component state: metadata (0, 10), player (9, 3935), movement (16, 11), vitals (41, 15), "
           "mana (47, 1652, user test 1), appearance (12, 1195), from stage 1.1b the entitlements (19, 3133) and the "
           "achievements (66, 3210) before the level, from stage 1.3 progression (70, 899), currency (60, 3786), "

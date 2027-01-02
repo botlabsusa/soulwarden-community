@@ -1278,6 +1278,7 @@ void Instances::end_instance(std::uint64_t id, const char* cause) {
     for (const EntityId object : found->second.objects) {
         (void)m_world.interactions().remove_object(object);
     }
+    clear_arena_bots(found->second);
     const std::size_t removed = m_world.clear_space(space);
     // Stage DG3: the objects of the level set of the space go (their states are of this space).
     m_world.interactions().space_ended(space);
@@ -1304,6 +1305,32 @@ void Instances::creature_died(const Entity& creature) {
         return;
     }
     Instance& instance = instIt->second;
+    // Phase 21I: solo 3v3 Arena bot opponent defeated -> Team 1 wins the round.
+    if (instance.pvpMatch.active && !instance.pvpMatch.finished && instance.pvpMatch.hasBots) {
+        PvpMatchState& pm = instance.pvpMatch;
+        if (std::find(pm.botEntities.begin(), pm.botEntities.end(), creature.id) != pm.botEntities.end()) {
+            bool anyBotAlive = false;
+            for (const EntityId botId : pm.botEntities) {
+                if (botId == creature.id) {
+                    continue;
+                }
+                const Entity* bot = m_world.creatures().find(botId);
+                if (bot != nullptr && !bot->life.dead) {
+                    anyBotAlive = true;
+                    break;
+                }
+            }
+            if (!anyBotAlive && pm.pendingRoundWinner == 0U) {
+                ++pm.kills[0];
+                ++pm.scores[0];
+                pm.pendingRoundWinner = 1U;
+                pm.nextRoundAt = m_world.clock().now() + std::chrono::seconds(2);
+                log::write("world: Arena3v3 instance %llu bot defeated: Team 1 wins round %u (score %u-%u)",
+                           static_cast<unsigned long long>(instance.id), pm.round, pm.scores[0], pm.scores[1]);
+            }
+            return;
+        }
+    }
     if (instance.bossEncounters.empty()) {
         m_world.mutators().creature_died(instance, false);
         return;
@@ -1380,6 +1407,12 @@ void Instances::credit_boss(Instance& instance, const gamedata::LevelBossEncount
                    instance.defeatedBosses.size(), instance.bossEncounters.size());
         // Phase 6D: the score, the medal, and the rewards of a mutated run.
         m_world.mutators().complete(instance);
+        // Phase 21Q: TaskCompleteDungeon looks again for the members of the completed expedition.
+        for (const auto& [memberId, member] : instance.members) {
+            if (Entity* character = m_world.find_character(memberId); character != nullptr) {
+                m_world.quests().mode_changed(*character);
+            }
+        }
     }
 }
 
@@ -1388,7 +1421,31 @@ void Instances::player_died(const Entity& character) {
     if (found == m_byCharacter.end() || character.space == kMainSpace) {
         return;
     }
-    m_world.mutators().player_died(m_instances.at(found->second));
+    Instance& instance = m_instances.at(found->second);
+    m_world.mutators().player_died(instance);
+    // Phase 21I: player defeated by Arena bot opponent -> Team 2 wins the round.
+    PvpMatchState& pm = instance.pvpMatch;
+    if (pm.active && !pm.finished && pm.kind == PvpModeKind::arena3v3 && pm.hasBots && pm.pendingRoundWinner == 0U) {
+        bool team1Alive = false;
+        for (const auto& [cid, member] : instance.members) {
+            if (member.pvpTeam != 1U) {
+                continue;
+            }
+            const Entity* e = m_world.find_character(cid);
+            if (e != nullptr && e->space == instance.space && !e->life.dead) {
+                team1Alive = true;
+                break;
+            }
+        }
+        if (!team1Alive) {
+            ++pm.kills[1];
+            ++pm.scores[1];
+            pm.pendingRoundWinner = 2U;
+            pm.nextRoundAt = m_world.clock().now() + std::chrono::seconds(2);
+            log::write("world: Arena3v3 instance %llu Team 1 defeated by bot: Team 2 wins round %u (score %u-%u)",
+                       static_cast<unsigned long long>(instance.id), pm.round, pm.scores[0], pm.scores[1]);
+        }
+    }
 }
 
 bool Instances::expedition_space(SpaceId space) const {
@@ -1845,6 +1902,61 @@ const gamedata::GameMap* Instances::find_pvp_map(PvpModeKind kind, std::string_v
 }
 
 
+bool Instances::in_pvp_match(const std::string& characterId) const {
+    const Instance* inst = instance_of(characterId);
+    return inst != nullptr && inst->pvpMatch.active && !inst->pvpMatch.finished;
+}
+
+void Instances::clear_arena_bots(Instance& instance) {
+    for (const EntityId botId : instance.pvpMatch.botEntities) {
+        (void)m_world.creatures().remove(botId);
+    }
+    instance.pvpMatch.botEntities.clear();
+}
+
+void Instances::spawn_arena_bots(Instance& instance) {
+    clear_arena_bots(instance);
+    if (!m_world.creatures().has_data()) {
+        return;
+    }
+    const gamedata::CreatureData* cdata = m_world.options().creatureData;
+    if (cdata == nullptr || !cdata->loaded() || cdata->kinds().empty()) {
+        return;
+    }
+    // Prefer humanoid swordsman templates from extracted game data; fall back to any valid kind for minimal test datasets.
+    static constexpr const char* kBotCandidates[] = {
+        "Damned_1H_Swordsman_M-F_16",
+        "Damned_1H_Swordsman_M-F_25",
+        "Damned_1H_Swordsman_M-F_60",
+    };
+    const gamedata::CreatureKind* chosen = nullptr;
+    for (const char* id : kBotCandidates) {
+        if (const gamedata::CreatureKind* k = cdata->find_kind(id)) {
+            chosen = k;
+            break;
+        }
+    }
+    if (chosen == nullptr) {
+        chosen = &cdata->kinds().front();
+    }
+    std::optional<std::uint32_t> level = std::nullopt;
+    if (instance.pvpMatch.botLevel > 0U && cdata->has_level(instance.pvpMatch.botLevel)) {
+        level = instance.pvpMatch.botLevel;
+    } else if (cdata->has_level(chosen->level)) {
+        level = chosen->level;
+    }
+    const state::WorldPosition& spawnPos = instance.pvpMatch.teamSpawns[1];
+    const float heading = instance.pvpMatch.teamHeadings[1];
+    const CreatureResult spawned = m_world.creatures().spawn(chosen->id, spawnPos, heading, level, instance.space);
+    if (spawned.entity != nullptr) {
+        instance.pvpMatch.botEntities.push_back(spawned.entity->id);
+        log::write("world: Arena3v3 instance %llu round %u spawned bot opponent %016llx (%s, level %u) at %.1f %.1f %.1f",
+                   static_cast<unsigned long long>(instance.id), instance.pvpMatch.round,
+                   static_cast<unsigned long long>(spawned.entity->id), chosen->id.c_str(),
+                   spawned.entity->creature.level, spawnPos.x, spawnPos.y, spawnPos.z);
+    }
+}
+
 std::string Instances::offer_pvp_match(std::string_view mode, const std::vector<std::string>& entrants, PvpMatchOptions options) {
     const PvpModeKind kind = pvp_mode_kind(mode);
     if (kind == PvpModeKind::none || entrants.empty()) {
@@ -2244,9 +2356,20 @@ Instance* Instances::launch_pvp_match(PvpModeKind kind, const std::string& modeN
             membership_changed(m.characterId);
         }
     }
-    log::write("world: started PvP %s match instance %llu (map %s, %zu player(s), target %u, limit %us)",
+    if (kind == PvpModeKind::arena3v3 && (options.botFill || members.size() == 1U) && m_world.creatures().has_data()) {
+        std::uint32_t level = 1U;
+        for (const InstanceMember& m : members) {
+            if (const Entity* e = m_world.find_character(m.characterId)) {
+                level = std::max<std::uint32_t>(level, e->progression.level);
+            }
+        }
+        instance->pvpMatch.hasBots = true;
+        instance->pvpMatch.botLevel = level;
+        spawn_arena_bots(*instance);
+    }
+    log::write("world: started PvP %s match instance %llu (map %s, %zu player(s), bots=%u, target %u, limit %us)",
                modeName.c_str(), static_cast<unsigned long long>(id), mapId.c_str(), members.size(),
-               instance->pvpMatch.targetScore, durationSec);
+               instance->pvpMatch.hasBots ? 1U : 0U, instance->pvpMatch.targetScore, durationSec);
     return instance;
 }
 
@@ -2275,6 +2398,9 @@ void Instances::start_next_arena_round(Instance& instance) {
         const std::size_t idx = member.pvpTeam >= 1 && member.pvpTeam <= 2 ? static_cast<std::size_t>(member.pvpTeam - 1) : 0U;
         e->facing = instance.pvpMatch.teamHeadings[idx];
         (void)m_world.travel(cid, instance.pvpMatch.teamSpawns[idx], TravelScreen::off);
+    }
+    if (instance.pvpMatch.hasBots) {
+        spawn_arena_bots(instance);
     }
     log::write("world: Arena3v3 instance %llu starting round %u (score %u-%u)",
                static_cast<unsigned long long>(instance.id), instance.pvpMatch.round,
@@ -2305,6 +2431,7 @@ void Instances::finish_pvp_match(Instance& instance, std::uint8_t winnerTeam, co
                instance.mode.c_str(), static_cast<unsigned long long>(instance.id), reason, winnerTeam,
                instance.pvpMatch.scores[0], instance.pvpMatch.scores[1],
                instance.pvpMatch.kills[0], instance.pvpMatch.kills[1]);
+    clear_arena_bots(instance);
     grant_pvp_match_crates(instance, winnerTeam);
     for (const std::string& cid : memberIds) {
         (void)leave(cid, InstanceLeave::command);
@@ -2532,6 +2659,35 @@ void Instances::on_pvp_match_kill(Entity& killer, Entity& victim) {
 }
 
 void Instances::tick_pvp_matches(WorldClock::time_point now) {
+    // Phase 21I: opt-in solo 3v3 Arena matchmaking — if a single player waits >= soloArenaOfferDelaySeconds
+    // with soloArenaBotFill enabled, send them a native 3312 Group 1 match-ready offer for a bot-filled Arena.
+    if (m_world.solo_tuning().soloArenaBotFill && !m_pvpQueue.empty()) {
+        std::vector<PvpQueueEntry> arenaQueued;
+        for (const PvpQueueEntry& entry : m_pvpQueue) {
+            if (entry.kind == PvpModeKind::arena3v3) {
+                arenaQueued.push_back(entry);
+            }
+        }
+        if (arenaQueued.size() == 1U) {
+            const PvpQueueEntry& solo = arenaQueued.front();
+            const auto delay = std::chrono::seconds(m_world.solo_tuning().soloArenaOfferDelaySeconds);
+            if (now >= solo.queuedAt && (now - solo.queuedAt) >= delay) {
+                Entity* e = m_world.find_character(solo.characterId);
+                if (e != nullptr && e->space == kMainSpace && !m_byCharacter.contains(solo.characterId)
+                    && !e->pvpMatchOffer.has_value()) {
+                    PvpMatchOptions soloOpts = solo.options;
+                    soloOpts.minPlayers = 1;
+                    soloOpts.botFill = true;
+                    const std::string matchId = offer_pvp_match("Arena3v3", {solo.characterId}, soloOpts);
+                    if (!matchId.empty()) {
+                        log::write("world: pvp solo arena offer %s sent to %s (bot fill)",
+                                   matchId.c_str(), solo.characterId.c_str());
+                    }
+                }
+            }
+        }
+    }
+
     std::vector<std::uint64_t> activeIds;
     for (const auto& [id, inst] : m_instances) {
         if (inst.pvpMatch.active && !inst.pvpMatch.finished) {
@@ -2553,6 +2709,22 @@ void Instances::tick_pvp_match(Instance& instance, WorldClock::time_point now) {
     }
     const float dt = std::max(0.0F, std::chrono::duration<float>(now - pm.lastTick).count());
     pm.lastTick = now;
+
+    // 0. Phase 21I: pending Arena bot round transition.
+    if (pm.pendingRoundWinner != 0U) {
+        if (now >= pm.nextRoundAt) {
+            const std::uint8_t winner = pm.pendingRoundWinner;
+            pm.pendingRoundWinner = 0U;
+            pm.nextRoundAt = WorldClock::time_point{};
+            clear_arena_bots(instance);
+            if (winner >= 1U && winner <= 2U && pm.scores[winner - 1U] >= pm.targetScore) {
+                finish_pvp_match(instance, winner, "target rounds won");
+            } else {
+                start_next_arena_round(instance);
+            }
+        }
+        return;
+    }
 
     // 1. Auto-respawn dead players in OPR/War/CTF once respawn timer elapses.
     if (pm.kind != PvpModeKind::arena3v3) {

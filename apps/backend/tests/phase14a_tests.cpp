@@ -1649,7 +1649,7 @@ void phase15_dynamic_town_board_lifecycle(const Options&) {
     check(done.ok(), "P15B: Town Board complete (CM_ReturnToGiver) succeeded: " + done.detail);
 
     // Verify SQLite v34 persistence across reload.
-    check(live.store.schema_version() == 35, "P15B: SQLite schema stays v34");
+    check(live.store.schema_version() == 36, "P15B: SQLite schema stays v34");
     check(live.world->leave(1), "P15B: character leaves cleanly");
     const world::EnterResult reloaded = live.world->enter(2, live.sink, kCharA, persona);
     check(reloaded.entity != nullptr, "P15B: character reloaded cleanly");
@@ -1825,8 +1825,9 @@ void phase15_support_manifest(const Options&) {
             }
         }
     }
-    // Phase 18D Herihor stand-in: +1 (challengingpharaoh chain)
-    check(msqSup == 328 && msqTot == 358, "P15D: MainStoryQuest exact 328 / 358 (Phase 20D-1 Quest_18028)");
+    // Phase 18D Herihor stand-in: +1 (challengingpharaoh chain).
+    // Phase 21N Part B stand-ins raised this count from 328 to 330; Part C same-family kill stand-ins raised it to 338 (+8 MSQ).
+    check(msqSup == 344 && msqTot == 358, "P15D: MainStoryQuest exact 344 / 358 (Phase 21P)");
     check(mountUnlockSup == 14 && mountUnlockTot == 14, "P15D: MountUnlock exact 14 / 14");
     check(pvpSup >= 125, "P15D: Phase 17A open-world PvP Faction Missions supported (>= 125)");
     check(devSup == 0, "P15D: developer supported count stays 0");
@@ -1973,13 +1974,15 @@ void phase15_faction_r5_stand_ins(const Options&) {
     // The overall 1,750 / 2,147 is verified on the live admin manifest; this harness manifest counts 2 fewer overall, while the
     // 3 finales and the guardrails match the live manifest exactly.
     check(overallSup >= 1874, "P15R5: overall supported quests in the test manifest >= 1,874 after Phase 17A (got " + std::to_string(overallSup) + ")");
-    check(covSup == 16, "P15R5: FactionStory_Covenant 16 / 19");
-    check(marSup == 15, "P15R5: FactionStory_Marauders 15 / 18");
-    check(synSup == 15, "P15R5: FactionStory_Syndicate 15 / 18");
-    // Phase 18D Herihor stand-in: +1 (challengingpharaoh chain)
-    check(msqSup == 328 && msqTot == 358, "P15R5: MainStoryQuest exact 328 / 358 (Phase 20D-1 Quest_18028)");
+    check(covSup == 19, "P15R5: FactionStory_Covenant 19 / 19"); // Phase 21N stand-ins raised this count from 16 to 19 (rank-up rows covered by 9806).
+    check(marSup == 18, "P15R5: FactionStory_Marauders 18 / 18"); // Phase 21N stand-ins raised this count from 15 to 18 (rank-up rows covered by 9806).
+    check(synSup == 18, "P15R5: FactionStory_Syndicate 18 / 18"); // Phase 21N stand-ins raised this count from 15 to 18 (rank-up rows covered by 9806).
+    // Phase 18D Herihor stand-in: +1 (challengingpharaoh chain).
+    // Phase 21N Part B stand-ins raised this count from 328 to 330; Part C same-family kill stand-ins raised it to 338 (+8 MSQ).
+    check(msqSup == 344 && msqTot == 358, "P15R5: MainStoryQuest exact 344 / 358 (Phase 21P)");
     const json* kim = row_of(manifest, "09A_M6_FindKim");
-    check(kim != nullptr && !kim->value("supported", false), "P15R5: MSQ 09A_M6_FindKim stays blocked");
+    // Phase 21N Part C: 09A_M6_FindKim is now supported via same-family AncientGuardian kill credit within 150 m of its pin.
+    check(kim != nullptr && kim->value("supported", false), "P15R5: MSQ 09A_M6_FindKim supported (Phase 21N Part C)");
     check(mountUnlockSup == 14 && mountUnlockTot == 14, "P15R5: MountUnlock exact 14 / 14");
     check(pvpSup >= 125, "P15R5: Phase 17A open-world PvP Faction Missions supported (>= 125)");
     check(devSup == 0, "P15R5: developer supported count stays 0");
@@ -2183,14 +2186,26 @@ void phase16_runtime_chain_bridge(const Options&) {
     check(world.quests().available(hero, *powerOfGods) != world::QuestError::none,
           "P16B: 1624_0501_powerofthegods unavailable before 16_BSMSQ_09");
 
-    // 2. Completing 1624_0303_accursedalchemy (16_BSMSQ_09) immediately bridges 16_BSMSQ_10!
+    // 2. Phase 21N Part C: 1624_0401_thedemonscauldron is supported by the same-family kill stand-in, so it is no longer bridged.
+    //    The player completes 1624_0401 (16_BSMSQ_10) before 1624_0501_powerofthegods and FM_1604_objective unlock.
     grant_ach("16_BSMSQ_09");
-    check(world.quests().conditional(hero, "16_BSMSQ_10"), "P16B: 16_BSMSQ_10 bridged true after 16_BSMSQ_09");
+    check(!world.quests().conditional(hero, "16_BSMSQ_10"), "P16B: 16_BSMSQ_10 is not bridged after 16_BSMSQ_09 (supported since Phase 21N Part C)");
     check(world.quests().conditional(hero, "!16_BSMSQ_10"), "P16B: negative polarity !16_BSMSQ_10 stays true (never broken by bridge)");
+    check(world.quests().available(hero, *powerOfGods) != world::QuestError::none,
+          "P16B: 1624_0501_powerofthegods stays locked after 16_BSMSQ_09");
+    check(!world.quests().conditional(hero, fm1604->required),
+          "P16B: Brimstone Faction Mission FM_1604_objective gate stays locked after 16_BSMSQ_09");
+    grant_ach("16_BSMSQ_10");
     check(world.quests().available(hero, *powerOfGods) == world::QuestError::none,
-          "P16B: 1624_0501_powerofthegods unlocks immediately after 16_BSMSQ_09");
+          "P16B: 1624_0501_powerofthegods unlocks after 16_BSMSQ_10");
     check(world.quests().conditional(hero, fm1604->required),
-          "P16B: Brimstone Faction Mission FM_1604_objective gate unlocks immediately after 16_BSMSQ_09");
+          "P16B: Brimstone Faction Mission FM_1604_objective gate unlocks after 16_BSMSQ_10");
+
+    // 2b. Phase 21P: 99E_MSQ_09_TheMotherwell is supported by solo stand-ins, so it is no longer bridged.
+    check(!world.quests().conditional(hero, "99E_MSQ_09"), "P16B: 99E_MSQ_09 false before 99E_MSQ_08");
+    grant_ach("99E_MSQ_08");
+    check(!world.quests().conditional(hero, "99E_MSQ_09"), "P16B: 99E_MSQ_09 is not bridged after 99E_MSQ_08 (supported since Phase 21P)");
+    check(world.quests().conditional(hero, "!99E_MSQ_09"), "P16B: negative polarity !99E_MSQ_09 stays true (never broken by bridge)");
 
     // 3. Multi-hop transitive bridge: 09A_M4 -> blocked 09A_M5 -> blocked 09A_M6 -> 09A_M7_ExtractKim.
     // Phase 20E-2: 09A_M5 is supported by its approved substitute, so the chain is no longer bridged: after 09A_M4 the player
@@ -2289,8 +2304,9 @@ void phase16_full_catalog_zero_stranded(const Options&) {
         }
     }
     check(unbridgedStranded == 0, "P16C: 0 supported quests stranded behind unbridged blocked-only prerequisites");
-    // Phase 18D Herihor stand-in: +1 (challengingpharaoh chain)
-    check(msqSup == 328 && msqTot == 358, "P16C: MainStoryQuest exact 328 / 358");
+    // Phase 18D Herihor stand-in: +1 (challengingpharaoh chain).
+    // Phase 21N Part B stand-ins raised this count from 328 to 330; Part C same-family kill stand-ins raised it to 338 (+8 MSQ).
+    check(msqSup == 344 && msqTot == 358, "P16C: MainStoryQuest exact 344 / 358 (Phase 21P)");
     check(mountUnlockSup == 14 && mountUnlockTot == 14, "P16C: MountUnlock exact 14 / 14");
     check(pvpSup >= 125, "P16C: Phase 17A open-world PvP Faction Missions supported (>= 125)");
     check(devSup == 0, "P16C: developer supported count stays 0");
@@ -2559,8 +2575,9 @@ void phase17a_full_catalog_invariants(const Options&) {
     check(totalSup >= 1874, "P17A4: total supported quests >= 1,874 (got " + std::to_string(totalSup) + ")");
     check(pvpSup >= 125, "P17A4: open-world PvP Faction Missions supported >= 125 (got " + std::to_string(pvpSup) + ")");
     check(controlPointSup >= 3, "P17A4: Fort Control Point (taskcontrolpoint) PvP missions unlocked in Phase 17B");
-    // Phase 18D Herihor stand-in: +1 (challengingpharaoh chain)
-    check(msqSup == 328 && msqTot == 358, "P17A4: MainStoryQuest untouched (328 / 358)");
+    // Phase 18D Herihor stand-in: +1 (challengingpharaoh chain).
+    // Phase 21N Part B stand-ins raised this count from 328 to 330; Part C same-family kill stand-ins raised it to 338 (+8 MSQ).
+    check(msqSup == 344 && msqTot == 358, "P17A4: MainStoryQuest exact 344 / 358 (Phase 21P)");
     check(mountSup == 14 && mountTot == 14, "P17A4: MountUnlock untouched (14 / 14)");
     check(devSup == 0, "P17A4: developer supported count stays 0");
     const json* ftue = row_of(manifest, "01_SoleSurvivor2");
@@ -2878,8 +2895,9 @@ void phase17b_full_catalog_invariants(const Options&) {
         }
         return n;
     }();
-    // Phase 18D Herihor stand-in: +1 (challengingpharaoh chain)
-    check(msqSup == 328, "P17B4: MainStoryQuest untouched (328 / 358, Phase 20D-1)");
+    // Phase 18D Herihor stand-in: +1 (challengingpharaoh chain).
+    // Phase 21N Part B stand-ins raised this count from 328 to 330; Part C same-family kill stand-ins raised it to 338 (+8 MSQ).
+    check(msqSup == 344, "P17B4: MainStoryQuest exact 344 / 358 (Phase 21P)");
     const json* ftue = row_of(manifest, "01_SoleSurvivor2");
     const json* cap = task_of(ftue, "01_SoleSurvivor2_KillCaptain");
     check(cap != nullptr && !cap->value("supported", false), "P17B4: Damned_Commander_FTUE stays blocked");
@@ -3204,8 +3222,9 @@ void phase17c_full_catalog_invariants(const Options&) {
         }
     }
     check(devSup == 0, "P17C5: developer supported count stays 0");
-    // Phase 18D Herihor stand-in: +1 (challengingpharaoh chain)
-    check(msqSup == 328, "P17C5: MainStoryQuest untouched (328 / 358, Phase 20D-1)");
+    // Phase 18D Herihor stand-in: +1 (challengingpharaoh chain).
+    // Phase 21N Part B stand-ins raised this count from 328 to 330; Part C same-family kill stand-ins raised it to 338 (+8 MSQ).
+    check(msqSup == 344, "P17C5: MainStoryQuest exact 344 / 358 (Phase 21P)");
     check(mountSup == 14, "P17C5: MountUnlock untouched (14)");
     const json* ftue = row_of(manifest, "01_SoleSurvivor2");
     const json* cap = task_of(ftue, "01_SoleSurvivor2_KillCaptain");

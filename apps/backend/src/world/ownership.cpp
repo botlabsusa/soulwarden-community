@@ -1,4 +1,5 @@
 #include "world/ownership.h"
+#include "gamedata/season10_tables.h"
 
 #include <algorithm>
 #include <set>
@@ -163,11 +164,19 @@ void Ownership::set_bits(Entity& entity, const std::vector<std::string>& aliases
         for (std::uint32_t bit = 0; bit < kAllEntitlementBits; ++bit) {
             entitlementBits.insert(bit);
         }
-    } else if (tables() != nullptr) {
-        for (const std::string& alias : aliases) {
-            if (const gamedata::EntitlementRow* row = tables()->entitlement(alias)) {
-                entitlementBits.insert(row->index);
+        if (!m_world.solo_tuning().seasonsUnlockPremiumOffline) {
+            entitlementBits.erase(gamedata::kEntitlementSeasonPassPurchaseSeason10Bit);
+        }
+    } else {
+        if (tables() != nullptr) {
+            for (const std::string& alias : aliases) {
+                if (const gamedata::EntitlementRow* row = tables()->entitlement(alias)) {
+                    entitlementBits.insert(row->index);
+                }
             }
+        }
+        if (m_world.solo_tuning().seasonsUnlockPremiumOffline) {
+            entitlementBits.insert(gamedata::kEntitlementSeasonPassPurchaseSeason10Bit);
         }
     }
     for (const std::string& id : achievements) {
@@ -218,10 +227,29 @@ bool Ownership::grant_account(const std::string& personaId, const char* source) 
 }
 
 void Ownership::entered(Entity& entity) {
+    // Phase 21T-A: the client itself refuses OpenTradingPostOption (action 21) without S_hearthhome (2050).
+    // Give it to existing characters at world entry, before the first record. A repeat entry writes nothing.
+    bool tradingPostFallback = false;
+    if (!entity.characterId.empty() && achievement_bit("S_hearthhome")) {
+        const std::vector<std::string> stored = m_store.list_achievements(entity.characterId);
+        const bool has = std::any_of(stored.begin(), stored.end(), [](std::string id) {
+            std::transform(id.begin(), id.end(), id.begin(), [](char c) {
+                return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+            });
+            return id == "s_hearthhome";
+        });
+        if (!has && !m_store.grant_achievements(entity.characterId, {"S_hearthhome"})) {
+            log::write("ownership: the database did not accept the Trading Post unlock of character %s: the entity has it, and "
+                       "the grant comes again at the next world entry", entity.characterId.c_str());
+            tradingPostFallback = true;
+        }
+    }
     if (tables() == nullptr) {
         // No expansion data: no grant, but the achievements that the character earned in play (a lore page, stage 2.5a)
         // come from their rows.
-        set_bits(entity, {}, m_store.list_achievements(entity.characterId));
+        std::vector<std::string> stored = m_store.list_achievements(entity.characterId);
+        if (tradingPostFallback) stored.push_back("S_hearthhome");
+        set_bits(entity, {}, stored);
         return;
     }
     const std::vector<std::string> policy = policy_aliases();
@@ -241,7 +269,8 @@ void Ownership::entered(Entity& entity) {
                        added.front().c_str());
         }
     }
-    const std::vector<std::string> achievements = joined(m_store.list_achievements(entity.characterId), granted);
+    std::vector<std::string> achievements = joined(m_store.list_achievements(entity.characterId), granted);
+    if (tradingPostFallback) achievements.push_back("S_hearthhome");
     set_bits(entity, aliases, achievements);
     give_rewards(entity, aliases);
     const gamedata::ExpansionRow* expansion = tables() != nullptr ? tables()->owned_expansion() : nullptr;

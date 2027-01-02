@@ -643,7 +643,8 @@ InteractionVerdict Interactions::check(Entity& character, const InteractionReque
     for (const std::int32_t required : {option->requiredAchievement, bound.requiredAchievement}) {
         if (required >= 0) {
             const auto& ach = rows->achievements()[static_cast<std::size_t>(required)];
-            // Phase 20M: waive only S_hearthhome (requiredAchievement 139) on OpenTradingPostOption (action 21); do not grant it.
+            // Phase 20M/21T-A: fallback waiver of S_hearthhome (requiredAchievement 139) on OpenTradingPostOption (action 21); since
+            // Phase 21T-A the achievement is granted at character creation and at world entry.
             if (option->name == "OpenTradingPostOption" && option->action == 21
                 && (required == 139 || ach.id == "S_hearthhome")) {
                 continue;

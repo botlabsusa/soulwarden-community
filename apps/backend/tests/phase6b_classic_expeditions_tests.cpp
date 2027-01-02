@@ -496,7 +496,7 @@ void phase6b_boss_rewards_and_schema(const Options&) {
         check(instances.leave(kCharA, world::InstanceLeave::request).error == world::InstanceError::none, "P6B4: leave Glacial Tarn");
     }
 
-    check(run.store.schema_version() == 35, "P6B4: SQLite schema stays at v31");
+    check(run.store.schema_version() == 36, "P6B4: SQLite schema stays at v31");
 }
 
 } // namespace

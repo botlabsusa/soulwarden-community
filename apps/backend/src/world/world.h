@@ -55,6 +55,16 @@
 #include "world/runes.h"
 #include "world/skills.h"
 #include "world/factions.h"
+#include "world/groups.h"
+#include "world/companies.h"
+#include "world/breaches.h"
+#include "world/invasions.h"
+#include "world/leaderboards.h"
+#include "world/mail.h"
+#include "world/music.h"
+#include "world/seasons.h"
+#include "world/p2p_trade.h"
+#include "world/duels.h"
 #include "world/solo_tuning.h"
 #include "world/mutators.h"
 #include "world/projectiles.h"
@@ -256,6 +266,12 @@ public:
         (void)whisperCrc;
     }
 
+    /** Phase 21S: a solo mount race / quick course ended (6065 QuickCourseComponent RPC). */
+    virtual void quick_course_ended(std::uint32_t courseCrc, bool succeeded) {
+        (void)courseCrc;
+        (void)succeeded;
+    }
+
     /**
      * Stage 1.8a: the auto-pin option of the client of this session for an objective type (message 2709: one flag for each type of the
      * client enum EObjectiveType). No value: no flag (no 2709 yet, a type above the list, or a sink with no client).
@@ -298,6 +314,34 @@ public:
         (void)text;
     }
 
+    /** Phase 21A: whisper delivery (channel 11, with recipientName filled) to sender and recipient. */
+    virtual void whisper_chat(const std::string& senderId, const std::string& senderName, const std::string& recipientName,
+                              const std::string& text) {
+        (void)senderId;
+        (void)senderName;
+        (void)recipientName;
+        (void)text;
+    }
+
+    /** Phase 21A: localized system chat error notification (1886). */
+    virtual void system_chat_error(const std::string& message, const std::string& recipientName) {
+        (void)message;
+        (void)recipientName;
+    }
+
+    /**
+     * Phase 21O: one plain server text line on the System channel (message 293, channel 12), used for mail notices and
+     * /mail replies. A sink with no client does nothing.
+     */
+    virtual void system_chat_line(const std::string& text) {
+        (void)text;
+    }
+
+    /** Phase 21T-C: duel notice on message 293, System channel 12, from "Duel". */
+    virtual void duel_chat_line(const std::string& text) {
+        (void)text;
+    }
+
     /** Phase 20F-2: a Title achievement was newly unlocked for the character of this session (4146 OnTitleUnlock). */
     virtual void title_unlocked(std::uint32_t titleCrc) {
         (void)titleCrc;
@@ -307,6 +351,27 @@ public:
     virtual void meta_achievements_unlocked(const std::vector<std::uint32_t>& crcs) {
         (void)crcs;
     }
+    /** Phase 21E: PlayerGenericInviteComponentClientFacet_OnInviteFailed (2454). */
+    virtual void generic_invite_failed(std::uint32_t activityCrc, std::uint32_t reason) {
+        (void)activityCrc;
+        (void)reason;
+    }
+    /** Phase 21E: P2PTradeComponentClientFacet_OnTradeSessionStarted (2652). */
+    virtual void trade_session_started(const std::string& partnerCharacterId) {
+        (void)partnerCharacterId;
+    }
+    /** Phase 21E: P2PTradeComponentClientFacet_OnOtherPlayerConfirmed (3506). */
+    virtual void trade_other_confirmed() {}
+    /** Phase 21E: P2PTradeComponentClientFacet_OnTradeSessionEnded (2179). */
+    virtual void trade_session_ended(std::uint32_t reason) {
+        (void)reason;
+    }
+    /** Phase 21H: GuildsComponentClientFacet_OnGuildDataUpdated (5429). */
+    virtual void guild_data_updated(const std::array<std::uint8_t, 16>& guildUuid) {
+        (void)guildUuid;
+    }
+    /** Phase 21H: GuildsComponentClientFacet_OnKickedFromGuildMsg (3598). */
+    virtual void guild_kicked() {}
 
 protected:
     ~SessionSink() = default;
@@ -1052,6 +1117,78 @@ public:
         return m_health;
     }
     /** @return The rewards of a kill: the credit, the experience, the mastery, the loot, and the coin (a part of the creature system). */
+    /** Phase 21D: real LAN groups for friends (max 5, ephemeral session state). */
+    GroupManager& groups() {
+        return m_groups;
+    }
+    const GroupManager& groups() const {
+        return m_groups;
+    }
+    /** Phase 21H: persistent companies (guilds) backed by backend_metadata. */
+    CompanyManager& companies() {
+        return m_companies;
+    }
+    const CompanyManager& companies() const {
+        return m_companies;
+    }
+    BreachManager& breaches() {
+        return m_breaches;
+    }
+    const BreachManager& breaches() const {
+        return m_breaches;
+    }
+    InvasionManager& invasions() {
+        return m_invasions;
+    }
+    const InvasionManager& invasions() const {
+        return m_invasions;
+    }
+    SeasonManager& seasons() {
+        return m_seasons;
+    }
+    const SeasonManager& seasons() const {
+        return m_seasons;
+    }
+    LeaderboardManager& leaderboards() {
+        return m_leaderboards;
+    }
+    const LeaderboardManager& leaderboards() const {
+        return m_leaderboards;
+    }
+    MusicManager& music() {
+        return m_music;
+    }
+    const MusicManager& music() const {
+        return m_music;
+    }
+    MailManager& mail() {
+        return m_mail;
+    }
+    const MailManager& mail() const {
+        return m_mail;
+    }
+    /** Phase 21H: notify online member sessions of guild update (5429) or kick (3598). */
+    void notify_guild_updated(const std::vector<std::string>& characterIds, const std::array<std::uint8_t, 16>& guildUuid);
+    void notify_guild_kicked(const std::string& characterId);
+    /** Phase 21D: finds an online player entity by exact characterId or case-insensitive character name. */
+    [[nodiscard]] Entity* find_online_character_by_id_or_name(std::string_view key);
+    /** Phase 21E: returns the SessionSink of an online character, or nullptr if offline / no sink. */
+    [[nodiscard]] SessionSink* sink_for_character(const std::string& characterId);
+
+    /** Phase 21E: real LAN player-to-player trade (in-range, atomic SQLite Batch swap). */
+    Duels& duels() {
+        return m_duels;
+    }
+    const Duels& duels() const {
+        return m_duels;
+    }
+    P2PTradeManager& trades() {
+        return m_trades;
+    }
+    const P2PTradeManager& trades() const {
+        return m_trades;
+    }
+
     [[nodiscard]] Rewards& rewards() {
         return m_rewards;
     }
@@ -1305,6 +1442,8 @@ public:
     void interaction_cancelled(SessionId session);
     /** Stage 1.8b: gives a session a whisper for its client (SessionSink::whisper). */
     void whisper(SessionId session, std::uint32_t whisperCrc);
+    /** Phase 21S: gives a session the end of a mount race / quick course (SessionSink::quick_course_ended, RPC 6065). */
+    void quick_course_ended(SessionId session, std::uint32_t courseCrc, bool succeeded);
     /** Stage QG9a: the result 3094 of an entry request at an entrance (SessionSink::dungeon_result). */
     void dungeon_result(SessionId session, std::uint64_t target, std::uint64_t entity, std::uint32_t result);
     /**
@@ -1321,6 +1460,8 @@ public:
      */
     static constexpr float kChatAreaRange = 100.0F;
     std::size_t relay_public_chat(SessionId session, std::uint32_t channel, const std::string& text);
+    /** Phase 21A: routes a channel-11 whisper by case-insensitive character name; respects blocks; sends 1886 error if offline/blocked. */
+    [[nodiscard]] bool relay_whisper(SessionId session, const std::string& recipientName, const std::string& text);
 
     /** Phase 20F-2: persists equipped title (empty clears) and updates live SocialReplicatedState if in world. */
     [[nodiscard]] bool set_equipped_title(const std::string& characterId, const std::string& titleId);
@@ -1328,6 +1469,30 @@ public:
     void notify_title_unlock(Entity& entity, std::string_view achievementId);
     /** Phase 20F-3: records a newly unlocked achievement on the entity and notifies its owning session (3801 + 4146 if Title). */
     void notify_achievement_unlock(Entity& entity, std::string_view achievementId);
+
+    /** Phase 21C: live online status and persisted friend/block list management across LAN sessions. */
+    struct FriendStatusEntry {
+        std::string characterId;
+        std::string characterName;
+        bool online{false};
+    };
+    struct SocialActionResult {
+        bool ok{false};
+        std::uint32_t errorCode{0};
+        std::string errorMessage;
+    };
+    [[nodiscard]] bool is_character_online(const std::string& characterId) const;
+    [[nodiscard]] std::vector<std::string> online_character_ids() const;
+    [[nodiscard]] std::vector<FriendStatusEntry> friends_with_status(const std::string& characterId);
+    [[nodiscard]] SocialActionResult request_friend_status_change(const std::string& actorCharacterId, std::uint32_t statusChange,
+                                                                  const std::string& targetCharacterId);
+    [[nodiscard]] SocialActionResult set_social_block(const std::string& actorCharacterId, const std::string& targetCharacterId);
+    [[nodiscard]] SocialActionResult clear_social_block(const std::string& actorCharacterId, const std::string& targetCharacterId);
+    [[nodiscard]] bool clear_all_social_blocks(const std::string& actorCharacterId);
+    [[nodiscard]] bool remove_all_friends(const std::string& actorCharacterId);
+    [[nodiscard]] bool remove_all_friend_invites(const std::string& actorCharacterId);
+    void refresh_social_state(const std::string& characterId);
+    void notify_friends_presence(const std::string& characterId);
 
 private:
     void run(Task& task, const char* kind);
@@ -1410,6 +1575,16 @@ private:
     Combat m_combat;
     Health m_health;
     Rewards m_rewards;
+    GroupManager m_groups;
+    CompanyManager m_companies;
+    BreachManager m_breaches;
+    InvasionManager m_invasions;
+    SeasonManager m_seasons;
+    LeaderboardManager m_leaderboards;
+    MusicManager m_music;
+    MailManager m_mail;
+    P2PTradeManager m_trades;
+    Duels m_duels;
     Abilities m_abilities;
     Gear m_gear;
     Passives m_passives;

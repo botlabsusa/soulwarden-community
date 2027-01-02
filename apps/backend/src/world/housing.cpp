@@ -1,6 +1,7 @@
 #include "world/housing.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <unordered_set>
@@ -14,6 +15,11 @@
 
 namespace soulwarden::backend::world {
 namespace {
+
+/** Asset id of slices/housing/housedatamaster.dynamicslice (subId 2) in client 22469132 assetcatalog.catalog. */
+constexpr std::array<std::uint8_t, 16> kHouseDataMasterSliceAsset{
+    0x90, 0x1E, 0x86, 0xD0, 0x93, 0xA2, 0x5F, 0x4B, 0xBF, 0xE7, 0x6F, 0x0B, 0x3C, 0xEF, 0x35, 0x4B};
+constexpr std::uint32_t kHouseDataMasterSliceSubId = 2;
 
 constexpr std::uint64_t kSecondNs = 1000000000ULL;
 constexpr std::uint64_t kMinuteNs = 60ULL * kSecondNs;
@@ -149,6 +155,7 @@ void Housing::entered(Entity& character) {
     character.houses = m_store.list_houses(character.characterId);
     character.houseItems = m_store.list_all_house_items(character.characterId);
     (void)recompute_trophy_buffs(character);
+    m_world.touch(character.id, ComponentKey::playerHousing);
 }
 
 BuyHouseResult Housing::buy_house(Entity& character, const std::string& plotId, std::uint32_t territoryId,
@@ -242,6 +249,7 @@ BuyHouseResult Housing::buy_house(Entity& character, const std::string& plotId, 
     character.houses.push_back(row);
     character.enteredHouseId = row.houseId;
     ++m_counts.housesBought;
+    sync_house_data_entity(character);
 
     result.house = row;
     result.coinSpent = cost;
@@ -304,10 +312,69 @@ HousingError Housing::abandon_house(Entity& character, std::uint64_t houseId) {
         character.houseItems.end());
     if (character.enteredHouseId == targetId) {
         character.enteredHouseId = 0;
+        despawn_house_data_entity(character);
+    } else {
+        m_world.touch(character.id, ComponentKey::playerHousing);
     }
     ++m_counts.housesAbandoned;
     (void)recompute_trophy_buffs(character);
     return HousingError::none;
+}
+
+void Housing::sync_house_data_entity(Entity& character) {
+    if (character.enteredHouseId == 0) {
+        despawn_house_data_entity(character);
+        return;
+    }
+    Entity* obj = character.houseDataEntityId != 0 ? m_world.find(character.houseDataEntityId) : nullptr;
+    if (obj == nullptr) {
+        ObjectBody body;
+        body.asset = kHouseDataMasterSliceAsset;
+        body.subId = kHouseDataMasterSliceSubId;
+        body.spawned = true;
+        body.houseDataEntity = true;
+        body.houseDataOwnerCharacterId = character.characterId;
+        body.houseDataHouseId = character.enteredHouseId;
+        Entity& spawned = m_world.spawn_object(body, character.position);
+        spawned.name = "housedata";
+        character.houseDataEntityId = spawned.id;
+        obj = &spawned;
+    }
+    obj->object.houseDataOwnerCharacterId = character.characterId;
+    obj->object.houseDataHouseId = character.enteredHouseId;
+    obj->object.houseDataItems.clear();
+    const gamedata::ItemCatalog* catalog = m_world.options().itemCatalog;
+    for (const state::HouseItemRow& row : character.houseItems) {
+        if (row.houseId != character.enteredHouseId) {
+            continue;
+        }
+        HouseDataItemSnapshot snap;
+        snap.posX = row.posX;
+        snap.posY = row.posY;
+        snap.posZ = row.posZ;
+        snap.rotX = row.rotX;
+        snap.rotY = row.rotY;
+        snap.rotZ = row.rotZ;
+        snap.rotW = row.rotW;
+        if (catalog != nullptr) {
+            if (const gamedata::ItemDefinition* def = catalog->find(row.itemId); def != nullptr) {
+                snap.itemIndex = def->index;
+            }
+        }
+        snap.state = 0U;
+        obj->object.houseDataItems.push_back(snap);
+    }
+    m_world.touch(obj->id, ComponentKey::houseData);
+    m_world.touch(character.id, ComponentKey::playerHousing);
+}
+
+void Housing::despawn_house_data_entity(Entity& character) {
+    if (character.houseDataEntityId != 0) {
+        const EntityId eid = character.houseDataEntityId;
+        character.houseDataEntityId = 0;
+        m_world.remove_object(eid);
+    }
+    m_world.touch(character.id, ComponentKey::playerHousing);
 }
 
 HousingError Housing::enter_house(Entity& character, std::uint64_t houseId) {
@@ -316,11 +383,17 @@ HousingError Housing::enter_house(Entity& character, std::uint64_t houseId) {
         return HousingError::houseNotFound;
     }
     character.enteredHouseId = house->houseId;
+    sync_house_data_entity(character);
     return HousingError::none;
 }
 
 void Housing::exit_house(Entity& character) {
     character.enteredHouseId = 0;
+    despawn_house_data_entity(character);
+}
+
+void Housing::on_disconnect(Entity& character) {
+    exit_house(character);
 }
 
 std::uint64_t Housing::taxes_due(const Entity& character, std::uint64_t houseId) const {
@@ -606,6 +679,9 @@ PlaceHouseItemResult Housing::place_item(Entity& character, std::uint64_t houseI
     result.item = placedRow;
     result.activeTrophyBuffCount = recompute_trophy_buffs(character);
     m_world.quests().progression_changed(character); // Phase 14B: TaskHouseScore.
+    if (character.enteredHouseId == placedRow.houseId) {
+        sync_house_data_entity(character);
+    }
     return result;
 }
 
@@ -649,6 +725,9 @@ HousingError Housing::move_item(Entity& character, std::uint64_t houseId, std::u
     target->rotZ = rotZ;
     target->rotW = rotW;
     ++m_counts.itemsMoved;
+    if (character.enteredHouseId == house->houseId) {
+        sync_house_data_entity(character);
+    }
     return HousingError::none;
 }
 
@@ -702,6 +781,9 @@ RemoveHouseItemResult Housing::remove_item(Entity& character, std::uint64_t hous
     result.instanceId = instanceId;
     result.itemId = itemId;
     result.activeTrophyBuffCount = recompute_trophy_buffs(character);
+    if (character.enteredHouseId == house->houseId) {
+        sync_house_data_entity(character);
+    }
     return result;
 }
 
@@ -752,6 +834,9 @@ HousingError Housing::remove_all_furniture(Entity& character, std::uint64_t hous
     (void)m_world.inventory().finish(itemPlan, "remove all housing items");
     m_counts.itemsRemoved += returns.size();
     (void)recompute_trophy_buffs(character);
+    if (character.enteredHouseId == targetId) {
+        sync_house_data_entity(character);
+    }
     return HousingError::none;
 }
 
@@ -786,6 +871,8 @@ std::size_t Housing::recompute_trophy_buffs(Entity& character) {
             }
             ++count;
             character.activeTrophyBuffs.push_back(item.trophyBuffId);
+            // Phase 21G/21K: the six season XP trophies (Season5..Season10_TrophySeasonXPBonus) have no status row in the status data of
+            // this build; they stay listed in activeTrophyBuffs and SeasonManager::season_xp_trophy_bonus reads them (+10% Season XP each, max +30%).
             StatusApply how;
             how.permanent = true;
             how.source = src;

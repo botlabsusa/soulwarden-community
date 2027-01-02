@@ -62,6 +62,8 @@ struct QuestGameEvent {
     /** Phase 17A: PvpXp / PVPXP and AzothSalt rewards (paid on PvP Faction Mission hand-ins). */
     std::uint64_t pvpXp{0};
     std::uint64_t azothSalt{0};
+    /** Phase 21K: SeasonsXp reward paid into offline Season Pass progression. */
+    std::uint64_t seasonsXp{0};
     /** AchievementId: an achievement of the event. */
     std::string achievement;
     /** WhisperId or WhisperID: the whisper of the event (166 of 170 TaskTriggerGameEvent rows name an event with one). */

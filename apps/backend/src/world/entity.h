@@ -21,6 +21,7 @@ class QuestData;
 } // namespace soulwarden::backend::gamedata
 #include "state/creation_data.h"
 #include "state/store.h"
+#include "world/group_ping.h"
 #include "world/ids.h"
 #include "world/item.h"
 #include "world/world_clock.h"
@@ -206,6 +207,8 @@ enum class ComponentKey {
      * on the HUD only after it (live check L1 of stage 1.8a). Only the owner gets it, after the first message 2709 of its session.
      */
     seasons,
+    /** Phase 21K-UI: SeasonsRewardsComponent (slot 72, type 5485). Owner only, after first 2709. */
+    seasonsRewards,
     /**
      * The PositionInTheWorld state of a stationary target (stage QG5c1, type 13, the place slot of its slice: a totem, a nest): its place and
      * its rotation. It has no movement state; each observer gets the place in its first record.
@@ -243,6 +246,10 @@ enum class ComponentKey {
     territoryInterface,
     /** Stage QG6a: the LandClaimManager state of the world entity (type 3086, slot 2 of slices/globalgde): the claims of the towns. */
     landClaims,
+    /** Phase 21R: GlobalMapDataManager state of the world entity (type 3780, slot 1 of slices/globalgde): live breach map icons. */
+    globalMapData,
+    /** Phase 21R: WarData state of the world entity (type 1739, slot 5 of slices/globalgde): active invasions and wars. */
+    warData,
     /**
      * Stage QG6b (docs/systems/mission-boards.md, the daily bonus): the GameEvent state of a character (slot 68, type 497): field 1
      * dailyBonusesUsed, the uses of the daily bonus of the faction missions. Owner only.
@@ -263,6 +270,24 @@ enum class ComponentKey {
      * the dungeon checkpoints of its instance (respawn type 10). Owner only; after a leave the empty list.
      */
     playerHome,
+    /** Phase 21D client wiring: GroupsComponentReplicatedState (slot 51, type 1994). Owner only. */
+    groups,
+    /** Phase 21D client wiring: GroupDataComponentReplicatedState (type 942, slices/groups/groupgde.dynamicslice). */
+    groupData,
+    /** Phase 21E client wiring: PlayerGenericInviteReplicatedState (slot 58, type 3408). Owner only. */
+    genericInvite,
+    /** Phase 21E client wiring: P2PTradeReplicatedState (slot 59, type 4251). Owner only. */
+    p2pTrade,
+    /** Phase 21H: GuildsComponentReplicatedState (slot 56, type 3147). Owner only. */
+    guilds,
+    /** Phase 21G part B: PlayerHousingReplicatedState (slot 6, type 2768). Owner only. */
+    playerHousing,
+    /** Phase 21G part B: HouseDataReplicatedState (slot 1, type 3663, slices/housing/housedatamaster.dynamicslice). */
+    houseData,
+    /** Phase 21S: RewardTrackComponentReplicatedState (slot 34, type 4913). Owner only. */
+    pvpRewardTrack,
+    /** Phase 21S: QuickCourseComponentReplicatedState (slot 38, type 6044). Owner only. */
+    quickCourse,
 };
 
 /**
@@ -1222,6 +1247,14 @@ struct Creature {
     WorldClock::time_point recordedAt{};
     /** True from the moment at which the health of the creature is 0. A dead creature does not get health again. */
     bool dead{false};
+    /** Phase 21J: true if this creature belongs to a Corrupted Breach (open-world portal wave or Myrkgard Darkness encounter). */
+    bool breach{false};
+    /** Phase 21J: active BreachManager breach id (0 for native Myrkgard Darkness encounters or non-breach creatures). */
+    std::uint64_t breachId{0};
+    /** Phase 21J Part B: true if this creature belongs to an active Settlement Defense Invasion. */
+    bool invasion{false};
+    /** Phase 21J Part B: active InvasionManager invasion id (0 for non-invasion creatures). */
+    std::uint64_t invasionId{0};
     /**
      * The skinning of the body (stage 3.6a, world/gathering.h): the slot of the GatherableController component of the slice (0: no
      * state of the server) and the state (4 Healthy: the body can be skinned; 8 Depleted: it was skinned).
@@ -1962,6 +1995,27 @@ struct ObjectBound {
  * Stage QG6a: one claim of the LandClaimManager state (type 3086) of the world entity: a territory and the ids of its active projects
  * (the CRC-32 of each ProjectId). The town screen of a board lists a project only when the claim of the territory of the player has it.
  */
+/** Phase 21F: one completed settlement category upgrade in TerritoryProgressionSummaryData (type 3086, field 15). */
+struct LandClaimUpgrade {
+    std::uint32_t category{0};
+    std::uint8_t level{0};
+};
+
+/** Phase 21F: one active project entry in TerritoryProgressionSummaryData (type 3086, field 15). */
+struct LandClaimProject {
+    std::uint32_t projectId{0};
+    std::uint8_t progressionType{6};
+    std::uint32_t activeState{0};
+};
+
+/** Phase 21F: one active project entry in TerritoryInterfaceReplicatedState (type 1746, group 1 field 0). */
+struct BoardProjectEntry {
+    std::uint8_t progressionType{6};
+    std::uint32_t projectId{0};
+    std::uint64_t timeProjectEnds{0};
+    std::uint32_t currentProgress{0};
+};
+
 struct LandClaim {
     std::uint16_t territory{0};
     std::vector<std::uint32_t> projects;
@@ -1970,11 +2024,133 @@ struct LandClaim {
      * 0 none, 1 Syndicate, 2 Marauder, 3 Covenant. The owner faction of the LandClaimOwnerData (field 16).
      */
     std::uint8_t ownerFaction{0};
-    /** Phase 20B-1: the territory level of the progression summary (field 15). The backend has no town project level: 0. */
+    /** Phase 20B-1 / 21F: the territory level of the progression summary (field 15). */
     std::uint8_t level{0};
+    /** Phase 21F: completed settlement category upgrades (category 1..10, categoryLevel 1..3) for field 15. */
+    std::vector<LandClaimUpgrade> upgrades;
+    /** Phase 21F: typed active projects for field 15 (falls back to projects with AlwaysAvailable if empty). */
+    std::vector<LandClaimProject> activeProjects;
+    /** Phase 21J: Darkness/Corrupted Breach threat level (0..100) for field 6 (replicatedDarknessThreshold, u32). */
+    std::uint32_t darknessThreshold{0};
+    /** Phase 21J: Next Darkness/Breach schedule cycle end time (server clock ns) for field 7 (replicatedDarknessCycleEnd, u64). */
+    std::uint64_t darknessCycleEndNs{0};
 };
 
 /** The values of an object entity (EntityKind::object, stage 2.5a; a server child: stage 2.5b). */
+/** Phase 21D client wiring: one inbound or outbound group invite entry for GroupsComponentReplicatedState (1994). */
+struct GenericInviteParticipantSnapshot {
+    std::array<std::uint8_t, 16> characterUuid{};
+    std::uint32_t state{0};
+};
+
+struct GenericInviteSnapshot {
+    std::array<std::uint8_t, 16> inviteId{};
+    std::uint32_t activityCrc{0};
+    std::uint8_t forwardType{0};
+    std::vector<GenericInviteParticipantSnapshot> participants;
+    std::int64_t expiryTimeNs{0};
+};
+
+struct P2PTradeSnapshot {
+    std::vector<ItemInstance> ownOfferedItems;
+    std::uint64_t ownOfferedCoin{0};
+    bool ownOfferIsLockedIn{false};
+    std::vector<ItemInstance> otherOfferedItems;
+    std::uint64_t otherOfferedCoin{0};
+    bool otherOfferIsLockedIn{false};
+    bool canReceiveOtherItems{true};
+};
+
+struct GuildInviteSnapshot {
+    std::array<std::uint8_t, 16> guildUuid{};
+    std::string guildName;
+    std::uint16_t fgImage{0};
+    std::array<float, 4> fgColor{1.0F, 1.0F, 1.0F, 1.0F};
+    std::uint16_t bgImage{0};
+    std::array<float, 4> bgColor{0.0F, 0.0F, 0.0F, 1.0F};
+    std::string inviterName;
+    std::uint32_t faction{0};
+    std::uint64_t createdMs{0};
+};
+
+struct GuildSnapshot {
+    std::array<std::uint8_t, 16> guildUuid{};
+    std::string guildUuidText;
+    std::uint16_t guildRank{0xFFFFU};
+    std::string motd;
+    std::array<std::uint8_t, 16> motdAuthorUuid{};
+    bool hasMotdAuthor{false};
+    std::uint64_t motdTimeMs{0};
+    bool wasKicked{false};
+    std::vector<std::string> memberCharIds;
+    std::vector<std::uint16_t> memberRanks;
+    std::vector<std::uint8_t> memberOnline;
+    std::vector<std::uint64_t> memberLastOnline;
+    std::vector<GuildInviteSnapshot> invites;
+    std::uint64_t outstandingInvites{0};
+};
+
+struct GroupInviteView {
+    std::array<std::uint8_t, 16> inviteUuid{};
+    std::array<std::uint8_t, 16> otherCharacterUuid{};
+    std::array<std::uint8_t, 16> groupUuid{};
+};
+
+/** Phase 21G part B: one placed item snapshot for HouseDataReplicatedState (3663). */
+struct HouseDataItemSnapshot {
+    float posX{0.0F};
+    float posY{0.0F};
+    float posZ{0.0F};
+    float rotX{0.0F};
+    float rotY{0.0F};
+    float rotZ{0.0F};
+    float rotW{1.0F};
+    std::uint32_t itemIndex{0};
+    std::uint8_t state{0};
+};
+
+/** Phase 21D client wiring: one member slot snapshot for GroupDataComponentReplicatedState (942). */
+struct GroupDataMemberSnapshot {
+    std::array<std::uint8_t, 16> characterUuid{};
+    std::string name;
+    std::uint8_t role{0};
+    std::uint8_t healthPct{100};
+    std::uint8_t manaPct{100};
+    std::uint8_t faction{0};
+    std::uint8_t level{1};
+    bool isLeader{false};
+    bool online{true};
+    std::optional<PingData> ping;
+    std::optional<TargetPingData> targetPing;
+};
+
+/** Phase 21R: one map icon entry of GlobalMapDataManagerComponentReplicatedState (type 3780, slot 1 of slices/globalgde). */
+struct GlobalMapDataEntry {
+    std::uint64_t entityId{0};
+    float x{0.0F};
+    float y{0.0F};
+    std::uint16_t territoryId{0};
+    std::uint32_t spawnerTag{0};
+    bool isActive{true};
+    bool operator==(const GlobalMapDataEntry&) const = default;
+};
+
+/** Phase 21R: one war/invasion entry of WarDataComponentReplicatedState (type 1739, slot 5 of slices/globalgde). */
+struct WarDataEntry {
+    std::array<std::uint8_t, 16> warId{};
+    std::array<std::uint8_t, 16> attackerGuildId{};
+    std::array<std::uint8_t, 16> defenderGuildId{};
+    std::uint16_t territoryId{0};
+    std::uint32_t warType{0};   // 1 = eWarType_Pvp, 2 = eWarType_Invasion
+    std::uint32_t warPhase{0};  // 0 = PreWar, 1 = War, 2 = Conquest, 3 = Complete, 4 = Resolution
+    std::uint8_t attackerFaction{0};
+    std::uint8_t defenderFaction{0};
+    std::uint8_t warCampTier{0};
+    std::uint64_t conquestTimeNs{0};
+    std::uint64_t phaseEndTimeNs{0};
+    bool operator==(const WarDataEntry&) const = default;
+};
+
 struct ObjectBody {
     /** The index of the object in the interaction data (a level object), or of its template (a server child). */
     std::uint32_t index{0};
@@ -2028,6 +2204,8 @@ struct ObjectBody {
     std::array<std::uint8_t, 16> providerIdentity{};
     /** Stage QG6a: the active projects of the town of a board (the CRC-32 of each ProjectId): the mission system sets them at its spawn. */
     std::vector<std::uint32_t> projects;
+    /** Phase 21F: typed active projects with live progress for TerritoryInterfaceReplicatedState (type 1746). */
+    std::vector<BoardProjectEntry> projectEntries;
     /**
      * Stage QG6a: true for the world entity (slices/globalgde.dynamicslice, World::world_entity): each session observes it at each
      * distance, and it stays while the backend runs.
@@ -2035,6 +2213,23 @@ struct ObjectBody {
     bool world{false};
     /** Stage QG6a: the claims of the LandClaimManager state of the world entity (the territories of the boards; the mission system). */
     std::vector<LandClaim> landClaims;
+    /** Phase 21R: live breach/portal map icons for GlobalMapDataManager (type 3780, slot 1). */
+    std::vector<GlobalMapDataEntry> globalMapData;
+    bool globalMapDataSynced{false};
+    /** Phase 21R: active invasion/war entries for WarData (type 1739, slot 5). */
+    std::vector<WarDataEntry> warData;
+    bool warDataSynced{false};
+    /** Phase 21D client wiring: true for a spawned group entity (slices/groups/groupgde.dynamicslice). */
+    bool groupEntity{false};
+    std::uint64_t groupEntityId{0};
+    std::string groupDataIdText;
+    std::vector<GroupDataMemberSnapshot> groupMembers;
+    std::optional<LeaderPingData> groupLeaderPing;
+    /** Phase 21G part B: true for a spawned HouseData entity (slices/housing/housedatamaster.dynamicslice). */
+    bool houseDataEntity{false};
+    std::string houseDataOwnerCharacterId;
+    std::uint64_t houseDataHouseId{0};
+    std::vector<HouseDataItemSnapshot> houseDataItems;
 };
 
 /** One task element of the Objectives state of an encounter root (stage QG5c2): the generated task index, the progress, the state. */
@@ -2373,6 +2568,10 @@ struct Entity {
     SkillSet skills;
     /** Stage QG7: the faction of a character (the faction system; world/factions.h). */
     FactionState faction;
+    /** Phase 21T-C: accepted duel of this character. Memory only: not saved and not replicated. */
+    std::uint64_t duelId{0};
+    EntityId duelOpponent{0};
+    bool duelActive{false};
     /** The items, the equipment, and the coin of the character. The inventory system changes them (world/inventory.h). */
     Bag bag;
     Equipment equipment;
@@ -2428,6 +2627,8 @@ struct Entity {
     std::vector<state::HouseItemRow> houseItems;
     std::vector<std::string> activeTrophyBuffs;
     std::uint64_t enteredHouseId{0};
+    /** Phase 21G part B: spawned slices/housing/housedatamaster.dynamicslice entity id while inside enteredHouseId. */
+    EntityId houseDataEntityId{0};
     /**
      * The committed interaction of the character (stage 2.5a): a copy of the value of the interaction system. No value: none.
      * `interactionEnded` is the world revision of the last end of one (the Interactor state of a session that got the begin
@@ -2525,9 +2726,82 @@ struct Entity {
     WorldClock::time_point lastSave{};
     /** Phase 20F-2: equipped player title CRC (0 = none) and newly unlocked title CRCs awaiting 4144 ClearNewTitles. */
     std::uint32_t equippedTitleCrc{0};
+    /** Phase 21D: ephemeral LAN group ID (0 when ungrouped; distinct from dungeon/arena gameModeMembership). */
+    std::uint64_t groupId{0};
+    /** Phase 21D client wiring: dashed lowercase group UUID string and invite snapshots for state 1994 (slot 51). */
+    std::string groupUuidText;
+    std::vector<GroupInviteView> inboundGroupInvites;
+    std::vector<GroupInviteView> outboundGroupInvites;
+    /** Phase 21E client wiring: replicated snapshots for PlayerGenericInviteReplicatedState (3408) & P2PTradeReplicatedState (4251). */
+    GenericInviteSnapshot genericInvite;
+    P2PTradeSnapshot p2pTrade;
+    /** Phase 21H: replicated snapshot for GuildsComponentReplicatedState (slot 56, type 3147). */
+    GuildSnapshot guild;
+    /** Phase 21C: persisted friend, incoming invite, and block character IDs for SocialReplicatedState (4176). */
+    std::vector<std::string> friends;
+    std::vector<std::string> friendInvites;
+    std::vector<std::string> blockedCharacters;
     std::vector<std::uint32_t> newTitleCrcs;
     /** Phase 20F-3: newly unlocked MetaAchievement CRCs awaiting 3227 clear. */
     std::vector<std::uint32_t> pendingAchievementCrcs;
+    /** Phase 21K-UI: replicated Season 10 snapshot for slots 72 (5485), 73 (5606), and 65 (911 SeasonPass). */
+    struct SeasonReplicationSnapshot {
+        struct StatEntry {
+            std::uint16_t statIndex{0};
+            std::uint32_t value{0};
+            bool operator==(const StatEntry&) const = default;
+        };
+        bool initialized{false};
+        std::uint32_t seasonIdCrc{0x22215AD9U};
+        std::uint64_t seasonXp{0};
+        std::uint32_t seasonLevel{0};
+        std::uint8_t cardTemplate{1};
+        std::uint16_t stampedMask{0};
+        std::uint16_t wildStampedMask{0};
+        std::array<std::uint16_t, 2> claimedTasksMask{};
+        bool rewardClaimed{false};
+        std::uint8_t rerollCount{0};
+        std::vector<std::uint32_t> activitiesTasks;
+        std::uint16_t cardCount{0};
+        std::uint16_t wildStampCount{0};
+        std::uint64_t wildStampAwardBound{0};
+        std::uint8_t wildStampAwardsThisSession{0};
+        std::uint16_t wildStampAwardRemaining{0};
+        std::array<std::uint64_t, 5> redeemBitmask{};
+        std::uint64_t firstCharacterConnectTime{0};
+        std::vector<StatEntry> journeyStats;
+        std::vector<StatEntry> activityStats;
+        bool operator==(const SeasonReplicationSnapshot&) const = default;
+    };
+    SeasonReplicationSnapshot seasonSnapshot;
+
+    /** Phase 21S: PvP Reward Track replicated state (slot 34, type 4913). */
+    struct PvpRolledReward {
+        std::uint32_t entryId{0};
+        std::uint32_t azothSaltCost{0}; // Earned Azoth Salt cost (never premium); 0 pending datasheet extraction.
+        ItemInstance item;
+        std::string itemId;
+        std::uint8_t stage{0};
+        std::uint8_t rewardType{1}; // PvpRewardType (0=Invalid, 1=Item, 2=LootTable, 3=LootBucket, 4=GameEvent, 5=Entitlement).
+    };
+    struct PvpRewardTrackState {
+        std::uint16_t pvpXpRank{0};
+        std::uint16_t rolledForRank{0xFFFFU};
+        std::vector<PvpRolledReward> rolledRewards;
+        std::vector<std::uint8_t> selectedRewards;
+        bool synced{false};
+    };
+    PvpRewardTrackState pvpRewardTrack;
+
+    /** Phase 21S: Mount Races (QuickCourseComponent, slot 38, type 6044) state & solo best times. */
+    struct QuickCourseState {
+        std::map<std::uint32_t, std::uint8_t> activeRaceSection;
+        std::map<std::string, std::uint64_t> bestTimesMs;
+        std::map<std::string, std::vector<std::uint64_t>> lastSplitsMs;
+        std::uint32_t completions{0};
+        bool synced{false};
+    };
+    QuickCourseState quickCourse;
 };
 
 /**

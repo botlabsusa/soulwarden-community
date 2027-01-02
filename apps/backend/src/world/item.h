@@ -44,6 +44,8 @@ inline constexpr std::uint8_t kLoad = 0x11;
  * Stage 1.8d: the items of an opened loot container (OpenRewardChest; client notice dispatcher 0x48E2CC0 at 0x48E2E95: the reward box
  * branch of inventory/rewardcelebrationpopup OnRewardChestOpened; research quests-18d rules Q7).
  */
+/** Phase 21N: item removed by salvage (sync reason 24 alongside 26 OpenRewardChest and 33 SalvageReward). */
+inline constexpr std::uint8_t kItemSalvaged = 24;
 inline constexpr std::uint8_t kOpenRewardChest = 26;
 inline constexpr std::uint8_t kLockStateChanged = 28;
 /**

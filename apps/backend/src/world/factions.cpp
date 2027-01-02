@@ -519,6 +519,11 @@ bool Factions::are_hostile(const Entity& attacker, const Entity& target) {
     if (attacker.id == target.id || attacker.space != target.space) {
         return false;
     }
+    // Phase 21T-C: only the two players of an accepted duel. Every other pair keeps the existing rules.
+    if (attacker.duelId != 0 && attacker.duelId == target.duelId
+        && attacker.duelOpponent == target.id && target.duelOpponent == attacker.id) {
+        return attacker.duelActive && target.duelActive;
+    }
     // Phase 17C: inside an instanced PvP match, opposing teams (1 vs 2) are hostile even if same open-world faction; teammates cannot friendly-fire.
     if (attacker.faction.pvpMatchTeam != 0 || target.faction.pvpMatchTeam != 0) {
         return attacker.faction.pvpMatchTeam != 0 && target.faction.pvpMatchTeam != 0
@@ -538,6 +543,11 @@ bool Factions::are_hostile(const Entity& attacker, const Entity& target) {
 bool Factions::can_attack_player(const Entity& attacker, const Entity& target) const {
     if (!are_hostile(attacker, target)) {
         return false;
+    }
+    // An accepted duel is consensual, so the pair can fight wherever it started.
+    if (attacker.duelId != 0 && attacker.duelId == target.duelId
+        && attacker.duelOpponent == target.id && target.duelOpponent == attacker.id) {
+        return true;
     }
     // Instanced PvP matches run in dedicated spaces and are not blocked by open-world settlement sanctuaries.
     if (attacker.faction.pvpMatchTeam != 0 && target.faction.pvpMatchTeam != 0) {

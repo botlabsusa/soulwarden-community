@@ -196,10 +196,23 @@ public:
     void interaction_cancelled() override;
     /** Stage 1.8b: the whisper 5070 of a game event of a quest task (world/quests.h). */
     void whisper(std::uint32_t whisperCrc) override;
+    /** Phase 21S: quick course / mount race ended (RPC 6065). */
+    void quick_course_ended(std::uint32_t courseCrc, bool succeeded) override;
     /** Phase 20F-1: a public chat line, sent as message 293 to the Chat component of this session's character. */
     void public_chat(const std::string& senderId, const std::string& senderName, std::uint32_t channel, const std::string& text) override;
+    void whisper_chat(const std::string& senderId, const std::string& senderName, const std::string& recipientName,
+                      const std::string& text) override;
+    void system_chat_error(const std::string& message, const std::string& recipientName) override;
+    void system_chat_line(const std::string& text) override;
+    void duel_chat_line(const std::string& text) override;
     void title_unlocked(std::uint32_t titleCrc) override;
     void meta_achievements_unlocked(const std::vector<std::uint32_t>& crcs) override;
+    void generic_invite_failed(std::uint32_t activityCrc, std::uint32_t reason) override;
+    void trade_session_started(const std::string& partnerCharacterId) override;
+    void trade_other_confirmed() override;
+    void trade_session_ended(std::uint32_t reason) override;
+    void guild_data_updated(const std::array<std::uint8_t, 16>& guildUuid) override;
+    void guild_kicked() override;
     /** Stage QG9a: the result 3094 of an entry request at the entrance of a game mode (world/instances.h). */
     void dungeon_result(std::uint64_t target, std::uint64_t entity, std::uint32_t result) override;
 
@@ -412,6 +425,7 @@ private:
     void handle_use_item(std::span<const std::uint8_t> body);
     /** Stage 1.8d: 1733, the open of a loot container item of the bag (world/item_containers.h). */
     void handle_salvage(std::span<const std::uint8_t> body);
+    void handle_bulk_salvage(std::span<const std::uint8_t> body);
     /**
      * The crafting (stage 3.7a, world/crafting.h, server/rep/crafting_messages.h): request 2997 and stop 2999 of the client go to the
      * crafting system with the session (the character comes from the session); 7044 and 7039 of the crafting screen get the empty search
@@ -442,9 +456,12 @@ private:
     void handle_trading_post_request(std::uint32_t type, std::span<const std::uint8_t> body);
     void handle_pvp_flag_request(std::uint32_t type, std::span<const std::uint8_t> body);
     void handle_pvp_queue_request(std::uint32_t type, std::span<const std::uint8_t> body);
+    void handle_seasons_request(std::uint32_t type, std::span<const std::uint8_t> body);
     void handle_title_request(std::uint32_t type, std::span<const std::uint8_t> body);
+    void handle_social_request(std::uint32_t type, std::span<const std::uint8_t> body);
     void handle_achievement_request(std::uint32_t type, std::span<const std::uint8_t> body);
     void handle_group_request(std::uint32_t type, std::span<const std::uint8_t> body);
+    void handle_generic_invite_request(std::uint32_t type, std::span<const std::uint8_t> body);
     void handle_trade_request(std::uint32_t type, std::span<const std::uint8_t> body);
     void handle_company_request(std::uint32_t type, std::span<const std::uint8_t> body);
     /**
@@ -644,6 +661,7 @@ private:
     std::uint64_t m_socialTitleTarget{0};
     std::uint64_t m_metaAchievementTarget{0};
     std::uint64_t m_groupsTarget{0};
+    std::uint64_t m_genericInviteTarget{0};
     std::uint64_t m_tradeTarget{0};
     std::uint64_t m_guildTarget{0};
     std::uint8_t m_groupRole{0};

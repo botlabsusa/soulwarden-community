@@ -1,6 +1,7 @@
 #include <algorithm>
 
 #include "gamedata/progression_tables.h"
+#include "gamedata/season10_tables.h"
 #include "server/rep/replication.h"
 #include "server/rep/states/state_codecs.h"
 #include "world/skills.h"
@@ -114,8 +115,17 @@ void begin_list(hub::Writer& writer, std::uint64_t sequence, std::size_t count) 
 
 } // namespace
 
+hub::Bytes encode_categorical(const world::SkillSet& skills, const world::Entity::SeasonReplicationSnapshot& season, std::uint64_t sequence);
+
 hub::Bytes encode_categorical(const world::SkillSet& skills, std::uint64_t sequence) {
-    std::size_t count = 0;
+    const world::Entity::SeasonReplicationSnapshot none;
+    return encode_categorical(skills, none, sequence);
+}
+
+hub::Bytes encode_categorical(const world::SkillSet& skills, const world::Entity::SeasonReplicationSnapshot& season, std::uint64_t sequence) {
+    const bool addSeasonPass = season.initialized
+        && skills.progressions.find(gamedata::kSeasonPassProgressionCrc) == skills.progressions.end();
+    std::size_t count = addSeasonPass ? 1 : 0;
     for (const auto& [id, value] : skills.progressions) {
         count += value.rank != 0 || value.points != 0 ? 1 : 0;
     }
@@ -133,6 +143,11 @@ hub::Bytes encode_categorical(const world::SkillSet& skills, std::uint64_t seque
         ids.u32(id);
         ranks.u16(value.rank);
         points.u64(value.points);
+    }
+    if (addSeasonPass) {
+        ids.u32(gamedata::kSeasonPassProgressionCrc);
+        ranks.u16(static_cast<std::uint16_t>(season.seasonLevel));
+        points.u64(season.seasonXp);
     }
     return state.finish();
 }
@@ -260,7 +275,7 @@ hub::Bytes encode_categorical_state(const world::Entity& entity, View view, cons
         return {};
     }
     const auto changed = entity.changed.find(world::ComponentKey::categorical);
-    return encode_categorical(entity.skills, changed == entity.changed.end() ? 1 : changed->second);
+    return encode_categorical(entity.skills, entity.seasonSnapshot, changed == entity.changed.end() ? 1 : changed->second);
 }
 
 std::vector<hub::Bytes> encode_points_state(const world::Entity& entity, View view, const PartsRequest& request) {

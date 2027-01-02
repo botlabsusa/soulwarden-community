@@ -188,7 +188,7 @@ void register_dev_progress_routes(Router& router, const Services& services) {
             return message(403, "forbidden");
         }
         // Stage 1.8e: the support manifest (a reader of the world; some seconds with the whole quest data).
-        return in_world(services, [](world::World& target) { return json_reply(200, commands::quest_support_json(target).dump()); });
+        return json_reply(200, commands::cached_quest_support_json_text(services.world));
     });
 }
 

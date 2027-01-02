@@ -490,6 +490,7 @@ bool Chests::complete(Entity& entity, const InteractionContext& context) {
         context.creatureLevel = chest.contentLevel.value_or(character->progression.level);
         context.tags = chest.tags;
         context.container = true;
+        context.globalRollMod = m_world.rewards().global_roll_mod(*character);
         const std::uint32_t root = *m_world.rewards().tables()->table_index(chest.root);
         std::vector<LootDrop> rolled = m_world.rewards().roll_root(root, context);
         // Phase 20R: a mapped chest root can add one sourceless learning item of the level band of the chest (furniture schematics also

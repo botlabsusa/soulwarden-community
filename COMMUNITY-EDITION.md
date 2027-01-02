@@ -1,6 +1,6 @@
 # Soulwarden Community
 
-**Community build for community play** — a solo and small-group co-op local server build of New World: Aeternum, with the Windows WPF Admin launcher, the "Soulwarden Community Edition" Windows Guest launcher, and the "Soulwarden Community Edition" CachyOS / Linux Steam-free launcher.
+**Community build for community play** — a solo and small-group co-op local server build of New World: Aeternum, with the "Soulwarden Community Edition" Windows Guest launcher, and the "Soulwarden Community Edition" CachyOS / Linux Steam-free launcher.
 
 A community fork of [Project Soulwarden](https://github.com/DevNvll/soulwarden) (MIT licensed), extending the local New World: Aeternum server (build `22469132`) with self-contained progression, economy, housing, expeditions, guest auth, and launchers for Windows and Linux.
 
@@ -10,7 +10,7 @@ A community fork of [Project Soulwarden](https://github.com/DevNvll/soulwarden) 
 
 ## What's Added in Soulwarden Community
 
-The player database is **SQLite schema v35**. Older databases are migrated forward when the backend opens them.
+The player database is **SQLite schema v36**. Older databases are migrated forward when the backend opens them.
 
 ### Gameplay & Progression
 - **Solo Tuning & Economy** — Live-configurable XP, coin, loot, gathering, and damage multipliers (`/admin/v1/tuning`) with a built-in `solo-veteran` Level 65 character preset.
@@ -44,8 +44,7 @@ The player database is **SQLite schema v35**. Older databases are migrated forwa
 - **Guest Accounts & Auth** — PBKDF2-HMAC-SHA256 salted guest accounts (`/v1/auth/login|me|logout`), `X-Soulwarden-Admin`-gated `/admin/v1/guests`, and a persisted `requireGuestAuth` toggle (off by default). The game login ticket itself is still the local stub of upstream, so only expose the server on a network you trust.
 - **Server Manifest & Whitelisted Auto-Patcher** — `GET /v1/client/manifest.json` and `GET /v1/client/files/{name}` strictly whitelisted to Soulwarden's own `steam_api64.dll` and `SoulwardenGuestLauncher.exe` (never serves New World client files).
 - **Hot SQLite Backups** — On-demand SQLite snapshots via `/admin/v1/backups` (`SOULWARDEN_BACKUP_DIR`, defaults to `./backups`).
-- **Windows WPF Launchers**:
-  - `tools/win-launcher-gui` (`SoulwardenLauncher.exe`): Admin launcher that opens maximized, with Solo Tuning (including scaling presets, death durability, and fast-travel Azoth tuning), Territory/Buffs, Backups, World/Systems, Guest Accounts, a Phase 5 & 6 tab (Mounts, Salvage & Repair, Shrine & Travel Network, Mutated Expeditions), and a Phase 9 Endgame Gear & Respec card (Umbral upgrades 700 to 800, gem and Runeglass socketing, Azoth weapon mastery respec) with a Phase 9 server status card (schema version and Daily Soul Trial rotation).
+- **Windows WPF Guest Launcher**:
   - `tools/win-guest-launcher` (`SoulwardenGuestLauncher.exe`): "Soulwarden Community Edition" friend launcher that opens maximized over an Aeternum background, with no admin controls, Guest Sign In, and Launch Readiness with the SHA-256 Verify/Sync auto-patcher. Point it at your own New World build `22469132` game folder.
 - **CachyOS / Linux Steam-Free Launcher** — `tools/linux-launcher`: a "Soulwarden Community Edition" GUI (`soulwarden-launcher-gui.py`) that opens maximized over an Aeternum background with a command-line fallback (`play-soulwarden-linux.sh`), LAN / Tailscale / Custom server choice with a live `/v1/tls/ca.pem` check, Guest Sign-In or a local display name, bundled GE-Proton with `umu-launcher` or a system `proton-cachyos`, and automatic hook, certificate, and `soulwarden.ini` staging into an isolated Wine prefix. See [`tools/linux-launcher/README-CACHYOS.txt`](tools/linux-launcher/README-CACHYOS.txt). This repository has the launcher scripts only; the hook DLL and the Proton runtime archives are not included.
 
@@ -64,7 +63,7 @@ See the [README](README.md) for the upstream feature list, build and test steps,
 ### Phases 14–20 Highlights (Schema v35)
 - **Quest Coverage & World Systems (Phases 14–16, 18D, 20D, 20E-2):** Quest support expanded to **1,920+ / 2,147** with **0 stranded quests**, including multi-tag POI go-to, mode-scoped level spawn kill sources, Artifact perk sources, mount reward boxes, custom PvE faction mission board & `M_ReturnToGiver` turn-in, chest quest-drop binding, expedition level quest-item drops, mount races (`taskquickcourse`) with Riding XP float fix, dynamic Town Board / Community Goal missions, CE stand-ins for 3 Rank-5 Faction Story finales and Herihor (Challenging Pharaoh task 38), automatic blocked-step chain bridging, refused quest encounters, quest blocker stand-ins, and `09A_M5` unblocked.
 - **Opt-In PvP, Forts & Instanced Matches (Phases 17–18, 20A–20B, 20P):** Open-world PvP flagging (unflagged solo PvE characters remain completely immune), PvP faction missions, **39 Fort Control Points**, instanced **3v3 Arena**, **Outpost Rush**, **War** (spawning at **Brightwood Fortress**), and **Capture the Flag** with tiered PvP reward crates, guest launcher Join Match buttons (`/v1/pvp/*`), and native in-game PvP flag & queue windows (Phase 20P).
-- **Bug Reports & Launcher Parity (Phases 19A–19D, 20A, 20C):** **F12** bug reporting across Windows Guest, Linux/CachyOS Guest, and Windows Admin launchers (`/v1/bugreports`, `/admin/v1/bugreports/*`) with automatic screenshot capture, text-only fallback, and Linux Wayland fallback; guest launcher **Trading Post** (`/v1/market`) and **Storage** (`/v1/storage`) tabs; strict Admin vs. Guest launcher separation.
+- **Bug Reports & Launcher Parity (Phases 19A–19D, 20A, 20C):** **F12** bug reporting across the Windows Guest and Linux/CachyOS Guest launchers (`/v1/bugreports`, `/admin/v1/bugreports/*`) with automatic screenshot capture, text-only fallback, and Linux Wayland fallback; guest launcher **Trading Post** (`/v1/market`) and **Storage** (`/v1/storage`) tabs; strict Admin vs. Guest launcher separation.
 - **Combat, Travel, Recipes & Settings (Phases 20B, 20E, 20R):** Sacred Ground aim and territory/inn polish, per-character persisted client settings (**schema v35** `character_client_settings`), generic creature attacks (main creature file kinds with no attack reduced 791 → 102 of 4,151), creature special effects (totem healing, Medusa gaze, nest spawns, corruption barbs), fixed teleporters and Necropolis pads, and **recipe learning** with trophy/rune upgrades and learning-item loot sources.
 - **Native In-Game Windows & Social (Phases 20N, 20M, 20F):** Native in-game **Storage Shed** (Phase 20N), native **Trading Post** (Phase 20M), **Global** and **Area (100 m)** chat (Phase 20F-1), native **Titles** (Phase 20F-2), native **Achievements** (Phase 20F-3), and solo-offline replies for **Groups** (Phase 20F-4), **Player Trade** (Phase 20F-5), and **Companies** (Phase 20F-6) so none of the social windows hang.
 
@@ -72,3 +71,21 @@ See the [README](README.md) for the upstream feature list, build and test steps,
 - [PvP](docs/systems/pvp.md) · [Chat](docs/systems/chat.md) · [Titles](docs/systems/titles.md) · [Achievements](docs/systems/achievements.md) · [Groups](docs/systems/groups.md) · [Player Trade](docs/systems/trade.md) · [Companies](docs/systems/companies.md)
 - [Storage](docs/systems/storage.md) · [Trading Post](docs/systems/trading-post.md) · [Bug Reports](docs/systems/bug-reports.md) · [Mounts](docs/systems/mounts.md) · [Fishing](docs/systems/fishing.md) · [Launchers](docs/systems/launchers.md)
 - [Field Guide](docs/SOULWARDEN-CE-FIELD-GUIDE.md) · [Roadmap](docs/ROADMAP.md)
+
+### Phase 21 Highlights (Schema v36)
+
+- **Defaults:** The Season Pass premium track is on by default for every character, with nothing to buy (`seasonsUnlockPremiumOffline` defaults to true and can still be turned off). The FTUE prologue is off and its toggle is removed: `ftuePrologue` is no longer part of `/admin/v1/tuning`, and a saved or posted value is ignored. The beach arrival start with its starting perks, and rested XP, are always on, with no toggle.
+- **Social:** Whispers, faction, company, group, and recruitment chat channels, persisted friends, invites, and the social block list. Real groups (invite, accept, leave, kick, promote, group chat, shared quest kill credit), real player-to-player trade with generic invites, and real companies (create, invites, ranks, kick/leave, company chat, guild state).
+- **Housing & Territory:** Housing combat and loot-luck trophies apply, housing client state is sent, and town projects and territory levels sync per territory.
+- **Events:** Scheduled solo-scaled Corrupted Breaches and opt-in scheduled solo-scaled Settlement Defense Invasions with native rewards. Opt-in solo 3v3 Arena with bot opponents.
+- **Seasons:** Offline Season Pass, Activity Cards, Journeys, and season XP trophies, with native Season Pass, Journey, and Activity Card state.
+- **Offline Extras:** Offline leaderboards, music performances and buffs, quest song and emote tasks, and persistent mail. In-game mail through chat, with the unread count at login.
+- **Quests:** Crafting from storage, bulk salvage, same-family kill credit, artifact boss remaps, retired quest flag, and solo fallbacks for more player quests, reward skips, and weapon-family and dungeon evaluators.
+- **World Map:** Breach, invasion, and war data on the world map.
+- **Mount Races:** Solo runs on the mount race courses keep checkpoint times and your best time.
+- **Trading Post:** New characters, and existing characters at login, get the Hearth & Home unlock the client requires, so the Trading Post opens for them.
+- **Group Pings:** Map pings and target markers show for your group members. Solo pings are off.
+- **Duels (experimental):** Chat commands `/duel <name>`, `/duel accept`, and `/duel decline`. Losing a duel ends it instead of killing you. The client's own duel screens are not wired.
+- **PvP Reward Track:** Built, but not enabled: its reward data is not available yet.
+- **Logging Hardening:** Raw packet hex logging is off unless `SOULWARDEN_LOG_PACKET_HEX=1`. Query strings, cookies, admin headers, and authentication bodies are redacted in logs and captures, and HTTP errors name the handler and request.
+- **Launchers:** This repository ships the "Soulwarden Community Edition" Guest Launchers for Windows and Linux. The Admin Launcher is not included.

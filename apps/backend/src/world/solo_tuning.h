@@ -90,6 +90,51 @@ struct SoloTuning {
      * 0.0 disables timed recipe cooldowns for solo play; 0.5 halves them.
      */
     float craftCooldownMultiplier{1.0F};
+    /**
+     * Phase 21I: Opt-in solo 3v3 Arena bot fill. When true, a solo player queued for Arena3v3 receives a native
+     * match-ready offer after soloArenaOfferDelaySeconds if no second human player joins, spawning a level-matched
+     * Arena Champion bot at Team 2's spawn. Setting false restricts Arena3v3 to 2+ human players.
+     */
+    bool soloArenaBotFill{true};
+    /** Phase 21I: Seconds a solo Arena3v3 queued player waits before receiving a bot-filled match offer (0..30, default 3). */
+    std::uint32_t soloArenaOfferDelaySeconds{3};
+    /**
+     * Phase 21J: Server-scheduled solo-scaled Corrupted Breaches (open-world portals + Myrkgard Darkness encounters).
+     * breachesEnabled toggles scheduled breaches; breachScheduleIntervalSeconds (60..7200, default 900) controls open-world
+     * rotation; breachDurationSeconds (60..3600, default 600) controls active breach lifetime; breachMaxActive (0..10, default 3)
+     * caps simultaneous open-world breaches; breachRespawnSeconds (0..7200, default 0 = vanilla 3000s) overrides Myrkgard Darkness
+     * respawn; breachEnemyHpMultiplier/breachEnemyDamageMultiplier (0.15..2.0, default 1.0 vanilla) scale breach enemies for solo play.
+     */
+    bool breachesEnabled{true};
+    std::uint32_t breachScheduleIntervalSeconds{900};
+    std::uint32_t breachDurationSeconds{600};
+    std::uint32_t breachMaxActive{3};
+    std::uint32_t breachRespawnSeconds{0};
+    float breachEnemyHpMultiplier{1.0F};
+    float breachEnemyDamageMultiplier{1.0F};
+    /**
+     * Phase 21J Part B: Opt-in, server-scheduled, solo-scaled Settlement Defense Invasions.
+     * invasionsEnabled defaults to false (strictly opt-in); nothing happens to players who have not opted in.
+     */
+    bool invasionsEnabled{false};
+    std::uint32_t invasionScheduleIntervalSeconds{3600};
+    std::uint32_t invasionDurationSeconds{900};
+    std::uint32_t invasionWaveCount{4};
+    float invasionEnemyHpMultiplier{1.0F};
+    float invasionEnemyDamageMultiplier{1.0F};
+    /**
+     * Phase 21K: Offline Seasons, Activity Cards & Journeys.
+     * Paid store and Marks of Fortune are excluded. The premium track is owned offline
+     * in every preset; seasonsUnlockPremiumOffline can be set to false to disable it.
+     */
+    bool seasonsEnabled{true};
+    float seasonXpMultiplier{1.0F};
+    bool seasonsUnlockPremiumOffline{true};
+    /** Phase 21L: Offline Leaderboards, Music Performances, and Mail. */
+    bool leaderboardsEnabled{true};
+    bool musicEnabled{true};
+    float musicXpMultiplier{1.0F};
+    bool mailEnabled{true};
 };
 
 inline constexpr float kMinRewardMultiplier = 1.0F;

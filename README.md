@@ -13,7 +13,7 @@ This is an independent community project with no affiliation with Amazon Games. 
 
 ---
 
-## What's Included (Through Phase 20 · Schema v35)
+## What's Included (Through Phase 21 · Schema v36)
 
 ### Combat, Builds & Progression
 - **Caps & Core Progression:** Level 70, Gear Score 800, Trade Skill 250, Rested XP, and Trade Skill Aptitude rollover across all 17 eligible skills (1/3, 2/3, 3/3 reward crates + Emerald Gypsum daily cap).
@@ -47,7 +47,7 @@ This is an independent community project with no affiliation with Amazon Games. 
 - **Open-World PvP & Strict Solo Immunity:** Opt-in PvP and Free-For-All (FFA) flagging (`set_pvp_flag`, immediate in settlements, 30 s pending unflag outside sanctuaries), flagged-only player combat (melee, projectiles, AoE) with `PvpXp`, `AzothSalt`, and kill/death quest credit, plus the Faction Representative PvP mission tab (`3818`). Unflagged solo PvE players remain 100% immune to PvP targeting, damage, fort ticks, and flag changes.
 - **Fort Control Points:** 39 open-world Fort Control Point capture rings (`taskcontrolpoint`, `pvp_forttakeover`) for flagged players.
 - **Instanced PvP Modes:** 3v3 Arena (`Arena3v3`), Outpost Rush (`OutpostRush`), War (`War`), and Capture the Flag (`CaptureTheFlag`) queued via admin commands (`join_pvp_mode`, `leave_pvp_mode`, `pvp_mode_status`), supporting small friend counts (`minPlayers=2`) or solo practice (`minPlayers=1`) with automatic same-faction team splitting and clean return-place / PvP-flag restoration on exit or disconnect.
-- **Join Match (Phase 18C):** The Windows Guest Launcher, the Linux Guest Launcher, and the Windows Admin Launcher have Join match buttons for 3v3 Arena, Outpost Rush, War, and Capture the Flag. A guest joins, leaves, and reads status through `POST /v1/pvp/join`, `POST /v1/pvp/leave`, and `GET /v1/pvp/status` with the guest session. Those routes act only on the signed-in account's in-world character.
+- **Join Match (Phase 18C):** The Windows Guest Launcher and the Linux Guest Launcher have Join match buttons for 3v3 Arena, Outpost Rush, War, and Capture the Flag. A guest joins, leaves, and reads status through `POST /v1/pvp/join`, `POST /v1/pvp/leave`, and `GET /v1/pvp/status` with the guest session. Those routes act only on the signed-in account's in-world character.
 - **Reward Crates (Phase 18B):** At the end of an Outpost Rush or 3v3 Arena match with a winner, each member still in the match gets a reward. Outpost Rush gives the winner `OutpostRushRewardT1` and the loser `OutpostRushRewardLossT1` (one crate, Dark Matter, and Gypsum). 3v3 Arena gives the winner a `DailyArenaCache`. A match with no winner gives nothing. War and Capture the Flag give no crate. A player who forfeits or disconnects before the end gets no crate.
 - **War at Brightwood Fortress (Phase 18E):** War team spawns and the three capture points (Point A, Point B, and Fort Keep) are at Brightwood Fortress.
 - **Unflagged-Player Immunity:** Damage over time from another player, including bleed, follows the same rule as direct damage: both players must be flagged and hostile, and neither may be inside a settlement.
@@ -58,11 +58,10 @@ This is an independent community project with no affiliation with Amazon Games. 
 
 ### Bug Reports (Phase 19)
 - **Guest Filing:** A signed-in guest can file a bug report with a screenshot through `POST /v1/bugreports`. The Windows and Linux Guest Launchers open the report form with **F12** while the game is running, or with the **Report a bug** button. The key can be changed in the launcher. The screenshot is a JPEG, scaled to at most 2560 px and kept under about 2.5 MB. The server records the account, character, zone, position, and time, and hides the user name in personal paths in the description.
-- **Admin Filing and Review:** The Windows Admin Launcher has the same **Report a bug** button and **F12** hotkey. It files through `POST /admin/v1/bugreports` for the selected character. The **Bug Reports** tab lists reports, shows the screenshot, and can resolve, reopen, or delete a report.
+- **Admin Review:** Reports can be listed, resolved, reopened, or deleted through the admin bug report routes.
 - **Known Limits:** A bug report needs a screenshot. Each guest session or admin token can store at most 3 reports in 10 minutes, and at most 1 in 10 seconds. On Linux, the F12 grab needs an X11 or XWayland display; if the grab is unavailable, use **Report a bug** or bind `soulwarden-launcher-gui.py --bug-report` to a desktop shortcut.
 
 ### Launchers
-- **Windows Admin Launcher (`SoulwardenLauncher.exe`):** Maximized 4K-DPI WPF control panel for Solo Tuning, scaling presets, Phase 5 & 6 systems, Phase 9 Endgame Gear & Respec, Phase 11–13 controls (Lore progress, live Quest Support counts, and Day/Night World Clock), Daily Soul Trial status, backups, Guest Accounts, Join match buttons, and the Bug Reports tab.
 - **Windows Guest Launcher (`SoulwardenGuestLauncher.exe`):** Sleek **"Soulwarden Community Edition"** maximized launcher with zero admin controls, Guest Sign In, SHA-256 auto-patching, Join match buttons, and F12 bug reporting.
 - **Linux Steam-Free Guest Launcher (`tools/linux-launcher/`):** Maximized Tk/GTK **"Soulwarden Community Edition"** GUI launching directly through GE-Proton 11 + `umu-launcher` with no Steam client required, plus Join match buttons and F12 bug reporting.
 
@@ -74,6 +73,24 @@ This is an independent community project with no affiliation with Amazon Games. 
 - **Quests, Combat, Travel & Recipes (Phases 20B, 20D, 20E, 20R):** Quest support expanded to **1,920+ / 2,147** (0 stranded, `09A_M5` unblocked), generic creature attacks and creature special effects (totem healing, Medusa gaze, nest spawns, corruption barbs), fixed world teleporters & Necropolis pads, recipe learning with trophy/rune upgrades and learning-item loot sources, and per-character persisted client settings (**schema v35** `character_client_settings`).
 - **Bug Reports & Wayland Fallback (Phase 20A):** F12 bug reporting with automatic screenshot capture, text-only fallback, and Linux Wayland fallback.
 - **Documentation:** [COMMUNITY-EDITION.md](COMMUNITY-EDITION.md), [Field Guide](docs/SOULWARDEN-CE-FIELD-GUIDE.md), [Roadmap](docs/ROADMAP.md), and system pages under [`docs/systems/`](docs/systems/) ([PvP](docs/systems/pvp.md), [Chat](docs/systems/chat.md), [Storage](docs/systems/storage.md), [Trading Post](docs/systems/trading-post.md), [Bug Reports](docs/systems/bug-reports.md), [Mounts](docs/systems/mounts.md), [Fishing](docs/systems/fishing.md), [Launchers](docs/systems/launchers.md)).
+
+### Phase 21 (Schema v36)
+
+- **Defaults:** The Season Pass premium track is on by default for every character, with nothing to buy (`seasonsUnlockPremiumOffline` defaults to true and can still be turned off). The FTUE prologue is off and its toggle is removed: `ftuePrologue` is no longer part of `/admin/v1/tuning`, and a saved or posted value is ignored. The beach arrival start with its starting perks, and rested XP, are always on, with no toggle.
+- **Social:** Whispers, faction, company, group, and recruitment chat channels, persisted friends, invites, and the social block list. Real groups (invite, accept, leave, kick, promote, group chat, shared quest kill credit), real player-to-player trade with generic invites, and real companies (create, invites, ranks, kick/leave, company chat, guild state).
+- **Housing & Territory:** Housing combat and loot-luck trophies apply, housing client state is sent, and town projects and territory levels sync per territory.
+- **Events:** Scheduled solo-scaled Corrupted Breaches and opt-in scheduled solo-scaled Settlement Defense Invasions with native rewards. Opt-in solo 3v3 Arena with bot opponents.
+- **Seasons:** Offline Season Pass, Activity Cards, Journeys, and season XP trophies, with native Season Pass, Journey, and Activity Card state.
+- **Offline Extras:** Offline leaderboards, music performances and buffs, quest song and emote tasks, and persistent mail. In-game mail through chat, with the unread count at login.
+- **Quests:** Crafting from storage, bulk salvage, same-family kill credit, artifact boss remaps, retired quest flag, and solo fallbacks for more player quests, reward skips, and weapon-family and dungeon evaluators.
+- **World Map:** Breach, invasion, and war data on the world map.
+- **Mount Races:** Solo runs on the mount race courses keep checkpoint times and your best time.
+- **Trading Post:** New characters, and existing characters at login, get the Hearth & Home unlock the client requires, so the Trading Post opens for them.
+- **Group Pings:** Map pings and target markers show for your group members. Solo pings are off.
+- **Duels (experimental):** Chat commands `/duel <name>`, `/duel accept`, and `/duel decline`. Losing a duel ends it instead of killing you. The client's own duel screens are not wired.
+- **PvP Reward Track:** Built, but not enabled: its reward data is not available yet.
+- **Logging Hardening:** Raw packet hex logging is off unless `SOULWARDEN_LOG_PACKET_HEX=1`. Query strings, cookies, admin headers, and authentication bodies are redacted in logs and captures, and HTTP errors name the handler and request.
+- **Launchers:** This repository ships the "Soulwarden Community Edition" Guest Launchers for Windows and Linux. The Admin Launcher is not included.
 
 ---
 
@@ -87,7 +104,7 @@ Requirements: Linux x86_64, `clang++` (C++20), `cmake` 3.25+, `ninja`, `python3`
 # Build the backend binary (outputs apps/backend/dist/soulwarden-backend)
 ./tools/build-soulwarden-backend.sh
 
-# Run the backend test suite (1,532 cases, in-memory SQLite)
+# Run the backend test suite (in-memory SQLite)
 ./tools/test-soulwarden-backend.sh
 ```
 
@@ -103,17 +120,7 @@ Extract game data locally from your own *New World* build `22469132` game folder
 
 Set `SOULWARDEN_ADMIN_TOKEN` in the server's environment before enabling admin routes, and build the client hook (`steam_api64.dll`) with `./tools/build-soulwarden-game-hook.sh`.
 
-### 2. Windows Admin Launcher (`SoulwardenLauncher.exe`)
-
-Built with .NET SDK (WPF, Windows x64, zero extra NuGet packages):
-
-```powershell
-dotnet publish tools\win-launcher-gui\SoulwardenLauncher.csproj -c Release -r win-x64 --self-contained true
-```
-
-Point `soulwarden.ini` at your server address and admin token to manage Solo Tuning, Mounts, Salvage/Repair, Travel Network, Mutators, Phase 9 Endgame Gear & Respec, backups, and Guest Accounts. See [`tools/win-launcher-gui/README.md`](tools/win-launcher-gui/README.md).
-
-### 3. Windows Guest Launcher (`SoulwardenGuestLauncher.exe`)
+### 2. Windows Guest Launcher (`SoulwardenGuestLauncher.exe`)
 
 Built with .NET SDK (WPF, Windows x64, zero admin code):
 
@@ -123,7 +130,7 @@ dotnet publish tools\win-guest-launcher\SoulwardenGuestLauncher.csproj -c Releas
 
 Open `SoulwardenGuestLauncher.exe`, enter your server URL, sign in (if `requireGuestAuth` is enabled), point it at your own build `22469132` game folder, click **Verify / Sync** to pull `steam_api64.dll` via `/v1/client/manifest.json`, and click **Play**. See [`tools/win-guest-launcher/README.txt`](tools/win-guest-launcher/README.txt).
 
-### 4. Linux Steam-Free Guest Launcher (`tools/linux-launcher/`)
+### 3. Linux Steam-Free Guest Launcher (`tools/linux-launcher/`)
 
 Requires `python3` (Tk or GTK3), `umu-launcher`, and **GE-Proton 11**:
 

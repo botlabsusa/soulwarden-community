@@ -1757,6 +1757,14 @@ bool ExpeditionPuzzles::catacombs_extract(Instance& instance, bool consolation) 
     run.xpPaid = xp;
     instance.expeditionCompleted = !consolation || instance.expeditionCompleted;
     instance.succeeded = true;
+    if (instance.expeditionCompleted) {
+        // Phase 21Q: TaskCompleteDungeon looks again for the members of the completed expedition.
+        for (const auto& [memberId, member] : instance.members) {
+            if (Entity* character = m_world.find_character(memberId); character != nullptr) {
+                m_world.quests().mode_changed(*character);
+            }
+        }
+    }
     log::write("instances: Catacombs run of instance %llu %s: depth %u, reward x%.2f, %u Splintered Souls banked, %llu coin cents and %u XP "
                "for each member",
                static_cast<unsigned long long>(instance.id), consolation ? "ended by its timer (consolation)" : "extracted",

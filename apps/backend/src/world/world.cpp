@@ -85,6 +85,16 @@ World::World(const WorldClock& clock,
       m_combat(*this, options.combatTables, options.weaponActions),
       m_health(*this),
       m_rewards(*this, options.lootTables),
+      m_groups(*this),
+      m_companies(*this),
+      m_breaches(*this),
+      m_invasions(*this),
+      m_seasons(*this),
+      m_leaderboards(*this),
+      m_music(*this),
+      m_mail(*this),
+      m_trades(*this),
+      m_duels(*this),
       m_abilities(*this, options.abilityData, options.combatTables),
       m_gear(*this),
       m_passives(*this),
@@ -194,6 +204,7 @@ void World::tick() {
         m_levels.tick();
         // The world time before the creatures (stage 2.2): a phase change scans the points with a time constraint in this tick.
         m_worldTime.tick();
+        m_duels.tick();
         m_creatures.tick();
         m_health.tick();
         m_statuses.tick();
@@ -217,6 +228,10 @@ void World::tick() {
         m_questObjects.tick();
         // Stage QG5c2: the encounters: the queued deaths and gathers, the due list, the placements near the characters, the participants.
         m_encounters.tick();
+        // Phase 21J: server-scheduled solo-scaled Corrupted Breaches.
+        m_breaches.tick();
+        // Phase 21J Part B: opt-in server-scheduled solo-scaled Settlement Defense Invasions.
+        m_invasions.tick();
         // The characters with a person conversation whose bits changed: the presence of the person (stage 2.5c; one look each).
         m_persons.tick();
         // Stage DG1: the member rows of an earlier start at the first tick (a backend stop ends each instance).
@@ -329,6 +344,10 @@ Entity& World::make_entity(const state::Character& character) {
     // Phase 20F-2: equipped player title for SocialReplicatedState (4176).
     const std::string equippedTitle = m_store.equipped_title(entity.characterId);
     entity.equippedTitleCrc = equippedTitle.empty() ? 0U : title_id_crc(equippedTitle);
+    // Phase 21C: persisted friends, incoming friend invites, and block list for SocialReplicatedState (4176).
+    entity.friends = m_store.friends(entity.characterId);
+    entity.friendInvites = m_store.incoming_friend_invites(entity.characterId);
+    entity.blockedCharacters = m_store.blocked_characters(entity.characterId);
     // Stage QG7: the faction, before the quests (their gates read it).
     m_factions.load(entity);
     m_abilities.entered(entity);
@@ -367,7 +386,9 @@ Entity& World::make_entity(const state::Character& character) {
     m_missions.entered(entity);
     m_shops.entered(entity);
     m_housing.entered(entity);
+    m_companies.on_enter(entity);
     m_fishing.entered(entity);
+    m_seasons.entered(entity);
     log::write("world: entity %016llx (actor %s) of character %s (%s) at %.2f %.2f %.2f",
                static_cast<unsigned long long>(entity.id),
                actor_text(entity.actor).c_str(),
@@ -435,6 +456,9 @@ void World::remove_entity(EntityId id) {
         return;
     }
     Entity& entity = found->second;
+    if (entity.kind == EntityKind::player) {
+        m_duels.on_disconnect(entity);
+    }
     // Stage DG1 (decision D9) + Phase 17C: a player leaving the world exits any PvP queue and any active instance.
     if (entity.kind == EntityKind::player) {
         m_instances.character_left(entity);
@@ -458,6 +482,8 @@ void World::remove_entity(EntityId id) {
         m_quests.left(entity);
         // Stage QG5c2: the character is no participant of an encounter (its link goes with its entity).
         m_encounters.character_left(entity);
+        // Phase 21C: refresh online friends' social state when a friend goes offline.
+        notify_friends_presence(entity.characterId);
     }
     // Stage QG5c2: a member or a start object of an encounter that a different path removed is done for its instance.
     m_encounters.entity_removed(entity);
@@ -543,15 +569,72 @@ void World::interaction_cancelled(SessionId session) {
     }
 }
 
+Entity* World::find_online_character_by_id_or_name(std::string_view key) {
+    if (key.empty()) {
+        return nullptr;
+    }
+    if (Entity* exact = find_character(std::string(key));
+        exact != nullptr && exact->kind == EntityKind::player && exact->owner != 0) {
+        return exact;
+    }
+    for (const auto& [sessionId, entityId] : m_owned) {
+        Entity* e = find(entityId);
+        if (e == nullptr || e->kind != EntityKind::player || e->owner != sessionId) {
+            continue;
+        }
+        if (e->name.size() == key.size()) {
+            bool match = true;
+            for (std::size_t i = 0; i < key.size(); ++i) {
+                if (std::tolower(static_cast<unsigned char>(e->name[i]))
+                    != std::tolower(static_cast<unsigned char>(key[i]))) {
+                    match = false;
+                    break;
+                }
+            }
+            if (match) {
+                return e;
+            }
+        }
+    }
+    return nullptr;
+}
+
+SessionSink* World::sink_for_character(const std::string& characterId) {
+    Entity* entity = find_character(characterId);
+    if (entity == nullptr || entity->owner == 0) {
+        return nullptr;
+    }
+    const auto it = m_sinks.find(entity->owner);
+    return it != m_sinks.end() ? it->second : nullptr;
+}
+
 std::size_t World::relay_public_chat(SessionId session, std::uint32_t channel, const std::string& text) {
     constexpr std::uint32_t area = 0;
     constexpr std::uint32_t global = 2;
-    if ((channel != area && channel != global) || text.empty()) {
+    constexpr std::uint32_t company = 3;
+    constexpr std::uint32_t group = 7;
+    constexpr std::uint32_t recruitment = 14;
+    constexpr std::uint32_t faction = 17;
+    if ((channel != area && channel != global && channel != company && channel != group && channel != recruitment && channel != faction)
+        || text.empty()) {
         return 0;
     }
     const auto source = m_owned.find(session);
     const Entity* sender = source != m_owned.end() ? find(source->second) : nullptr;
     if (sender == nullptr || sender->kind != EntityKind::player || sender->characterId.empty() || sender->owner != session) {
+        return 0;
+    }
+    // Phase 21H: company chat (channel 3) routes to online members of the sender's company.
+    const Company* senderCompany = channel == company ? m_companies.find_by_member(sender->characterId) : nullptr;
+    if (channel == company && senderCompany == nullptr) {
+        return 0;
+    }
+    const std::uint8_t senderFaction = sender->faction.faction;
+    if (channel == faction && senderFaction == 0U) {
+        return 0;
+    }
+    const std::uint64_t senderGroup = sender->groupId != 0ULL ? sender->groupId : (sender->gameModeMembership ? sender->gameModeMembership->group : 0ULL);
+    if (channel == group && senderGroup == 0ULL) {
         return 0;
     }
     const std::string senderId = sender->characterId;
@@ -581,6 +664,22 @@ std::size_t World::relay_public_chat(SessionId session, std::uint32_t channel, c
             if (!(dx * dx + dy * dy + dz * dz <= limit * limit)) {
                 continue;
             }
+        } else if (channel == faction) {
+            if (receiver->faction.faction != senderFaction) {
+                continue;
+            }
+        } else if (channel == group) {
+            const std::uint64_t recvGroup = receiver->groupId != 0ULL ? receiver->groupId : (receiver->gameModeMembership ? receiver->gameModeMembership->group : 0ULL);
+            if (recvGroup != senderGroup) {
+                continue;
+            }
+        } else if (channel == company) {
+            if (!m_companies.same_company(senderId, receiver->characterId)) {
+                continue;
+            }
+        }
+        if (receiverSession != session && m_store.is_blocked(receiver->characterId, senderId)) {
+            continue;
         }
         receivers.push_back(sink->second);
     }
@@ -589,6 +688,97 @@ std::size_t World::relay_public_chat(SessionId session, std::uint32_t channel, c
         ++count;
     }
     return count;
+}
+
+void World::notify_guild_updated(const std::vector<std::string>& characterIds, const std::array<std::uint8_t, 16>& guildUuid) {
+    for (const std::string& cid : characterIds) {
+        const Entity* e = find_character(cid);
+        if (e == nullptr || e->owner == 0U) continue;
+        if (const auto it = m_sinks.find(e->owner); it != m_sinks.end() && it->second != nullptr) {
+            it->second->guild_data_updated(guildUuid);
+        }
+    }
+}
+
+void World::notify_guild_kicked(const std::string& characterId) {
+    const Entity* e = find_character(characterId);
+    if (e == nullptr || e->owner == 0U) return;
+    if (const auto it = m_sinks.find(e->owner); it != m_sinks.end() && it->second != nullptr) {
+        it->second->guild_kicked();
+    }
+}
+
+bool World::relay_whisper(SessionId session, const std::string& recipientName, const std::string& text) {
+    if (recipientName.empty() || text.empty()) {
+        return false;
+    }
+    const auto source = m_owned.find(session);
+    const Entity* sender = source != m_owned.end() ? find(source->second) : nullptr;
+    if (sender == nullptr || sender->kind != EntityKind::player || sender->characterId.empty() || sender->owner != session) {
+        return false;
+    }
+    const auto senderSinkIt = m_sinks.find(session);
+    SessionSink* senderSink = senderSinkIt != m_sinks.end() ? senderSinkIt->second : nullptr;
+
+    auto eq_ci = [](std::string_view a, std::string_view b) -> bool {
+        if (a.size() != b.size()) {
+            return false;
+        }
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            const unsigned char ca = static_cast<unsigned char>(a[i]);
+            const unsigned char cb = static_cast<unsigned char>(b[i]);
+            const unsigned char la = (ca >= 'A' && ca <= 'Z') ? static_cast<unsigned char>(ca + 32) : ca;
+            const unsigned char lb = (cb >= 'A' && cb <= 'Z') ? static_cast<unsigned char>(cb + 32) : cb;
+            if (la != lb) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    SessionId receiverSession = 0;
+    const Entity* receiver = nullptr;
+    SessionSink* receiverSink = nullptr;
+    for (const auto& [candSession, entityId] : m_owned) {
+        const Entity* cand = find(entityId);
+        if (cand == nullptr || cand->kind != EntityKind::player || cand->owner != candSession) {
+            continue;
+        }
+        if (eq_ci(cand->name, recipientName)) {
+            const auto sinkIt = m_sinks.find(candSession);
+            if (sinkIt != m_sinks.end() && sinkIt->second != nullptr) {
+                receiverSession = candSession;
+                receiver = cand;
+                receiverSink = sinkIt->second;
+                break;
+            }
+        }
+    }
+
+    if (receiver == nullptr || receiverSink == nullptr) {
+        if (senderSink != nullptr) {
+            senderSink->system_chat_error("Player is offline or does not exist: " + recipientName, recipientName);
+        }
+        return false;
+    }
+
+    if (receiverSession != session && m_store.are_blocked_either_way(sender->characterId, receiver->characterId)) {
+        if (senderSink != nullptr) {
+            senderSink->system_chat_error("Unable to whisper player: " + receiver->name, receiver->name);
+        }
+        return false;
+    }
+
+    const std::string senderId = sender->characterId;
+    const std::string senderName = sender->name;
+    const std::string exactRecipient = receiver->name;
+    if (senderSink != nullptr) {
+        senderSink->whisper_chat(senderId, senderName, exactRecipient, text);
+    }
+    if (receiverSession != session) {
+        receiverSink->whisper_chat(senderId, senderName, exactRecipient, text);
+    }
+    return true;
 }
 
 bool World::set_equipped_title(const std::string& characterId, const std::string& titleId) {
@@ -601,6 +791,200 @@ bool World::set_equipped_title(const std::string& characterId, const std::string
     if (Entity* entity = find_character(characterId); entity != nullptr) {
         entity->equippedTitleCrc = titleId.empty() ? 0U : title_id_crc(titleId);
         touch(entity->id, ComponentKey::social);
+    }
+    return true;
+}
+
+bool World::is_character_online(const std::string& characterId) const {
+    if (characterId.empty()) {
+        return false;
+    }
+    for (const auto& [sessionId, entityId] : m_owned) {
+        const auto it = m_entities.find(entityId);
+        const Entity* entity = it != m_entities.end() ? &it->second : nullptr;
+        if (entity != nullptr && entity->kind == EntityKind::player && entity->owner == sessionId
+            && entity->characterId == characterId) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::vector<std::string> World::online_character_ids() const {
+    std::vector<std::string> out;
+    for (const auto& [sessionId, entityId] : m_owned) {
+        const auto it = m_entities.find(entityId);
+        const Entity* entity = it != m_entities.end() ? &it->second : nullptr;
+        if (entity != nullptr && entity->kind == EntityKind::player && entity->owner == sessionId && !entity->characterId.empty()) {
+            out.push_back(entity->characterId);
+        }
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+std::vector<World::FriendStatusEntry> World::friends_with_status(const std::string& characterId) {
+    std::vector<FriendStatusEntry> out;
+    for (const std::string& friendId : m_store.friends(characterId)) {
+        FriendStatusEntry entry;
+        entry.characterId = friendId;
+        entry.online = is_character_online(friendId);
+        if (const Entity* entity = find_character(friendId); entity != nullptr) {
+            entry.characterName = entity->name;
+        } else if (const auto storedName = m_store.character_name_by_id(friendId); storedName) {
+            entry.characterName = *storedName;
+        }
+        out.push_back(std::move(entry));
+    }
+    return out;
+}
+
+void World::refresh_social_state(const std::string& characterId) {
+    if (Entity* entity = find_character(characterId); entity != nullptr) {
+        entity->friends = m_store.friends(characterId);
+        entity->friendInvites = m_store.incoming_friend_invites(characterId);
+        entity->blockedCharacters = m_store.blocked_characters(characterId);
+        touch(entity->id, ComponentKey::social);
+    }
+}
+
+void World::notify_friends_presence(const std::string& characterId) {
+    if (characterId.empty()) {
+        return;
+    }
+    for (const std::string& friendId : m_store.friends(characterId)) {
+        if (Entity* friendEntity = find_character(friendId); friendEntity != nullptr) {
+            touch(friendEntity->id, ComponentKey::social);
+        }
+    }
+}
+
+World::SocialActionResult World::request_friend_status_change(const std::string& actorCharacterId, std::uint32_t statusChange,
+                                                              const std::string& targetCharacterId) {
+    if (actorCharacterId.empty() || targetCharacterId.empty() || actorCharacterId == targetCharacterId) {
+        return {false, 4U, "Invalid friend target"};
+    }
+    if (!m_store.character_name_by_id(targetCharacterId).has_value() && find_character(targetCharacterId) == nullptr) {
+        return {false, 1U, "Player not found"};
+    }
+    const auto atMs = static_cast<std::int64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+
+    // Marked constants matching server/rep/social_messages.h (0=send, 1=accept, 2=reject, 3=cancel, 4=remove).
+    if (statusChange == 0U) {
+        if (m_store.are_blocked_either_way(actorCharacterId, targetCharacterId)) {
+            return {false, 2U, "Player is blocked"};
+        }
+        const auto existingFriends = m_store.friends(actorCharacterId);
+        if (std::find(existingFriends.begin(), existingFriends.end(), targetCharacterId) != existingFriends.end()) {
+            return {true, 0U, {}};
+        }
+        if (existingFriends.size() >= state::Store::kMaxFriendsPerCharacter) {
+            return {false, 3U, "Friend list is full"};
+        }
+        // If target already invited actor, accept immediately into mutual friendship.
+        const auto incoming = m_store.incoming_friend_invites(actorCharacterId);
+        if (std::find(incoming.begin(), incoming.end(), targetCharacterId) != incoming.end()) {
+            if (!m_store.add_friendship(actorCharacterId, targetCharacterId, atMs)) {
+                return {false, 4U, "Could not add friend"};
+            }
+        } else {
+            const auto outgoing = m_store.outgoing_friend_invites(actorCharacterId);
+            if (outgoing.size() >= state::Store::kMaxFriendInvitesPerCharacter) {
+                return {false, 3U, "Too many pending friend invites"};
+            }
+            if (!m_store.add_friend_invite(actorCharacterId, targetCharacterId, atMs)) {
+                return {false, 4U, "Could not send friend invite"};
+            }
+        }
+    } else if (statusChange == 1U) {
+        if (m_store.are_blocked_either_way(actorCharacterId, targetCharacterId)) {
+            return {false, 2U, "Player is blocked"};
+        }
+        const auto incoming = m_store.incoming_friend_invites(actorCharacterId);
+        if (std::find(incoming.begin(), incoming.end(), targetCharacterId) == incoming.end()) {
+            return {false, 4U, "No pending friend invite"};
+        }
+        if (m_store.friends(actorCharacterId).size() >= state::Store::kMaxFriendsPerCharacter) {
+            return {false, 3U, "Friend list is full"};
+        }
+        if (!m_store.add_friendship(actorCharacterId, targetCharacterId, atMs)) {
+            return {false, 4U, "Could not accept friend invite"};
+        }
+    } else if (statusChange == 2U) {
+        (void)m_store.remove_friend_invite(targetCharacterId, actorCharacterId);
+    } else if (statusChange == 3U) {
+        (void)m_store.remove_friend_invite(actorCharacterId, targetCharacterId);
+    } else if (statusChange == 4U) {
+        (void)m_store.remove_friendship(actorCharacterId, targetCharacterId);
+    } else {
+        return {false, 4U, "Unknown friend action"};
+    }
+
+    refresh_social_state(actorCharacterId);
+    refresh_social_state(targetCharacterId);
+    return {true, 0U, {}};
+}
+
+World::SocialActionResult World::set_social_block(const std::string& actorCharacterId, const std::string& targetCharacterId) {
+    if (actorCharacterId.empty() || targetCharacterId.empty() || actorCharacterId == targetCharacterId) {
+        return {false, 4U, "Invalid block target"};
+    }
+    if (m_store.blocked_characters(actorCharacterId).size() >= state::Store::kMaxBlocksPerCharacter
+        && !m_store.is_blocked(actorCharacterId, targetCharacterId)) {
+        return {false, 3U, "Block list is full"};
+    }
+    const auto atMs = static_cast<std::int64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+    if (!m_store.add_block(actorCharacterId, targetCharacterId, atMs)) {
+        return {false, 4U, "Could not block player"};
+    }
+    refresh_social_state(actorCharacterId);
+    refresh_social_state(targetCharacterId);
+    return {true, 0U, {}};
+}
+
+World::SocialActionResult World::clear_social_block(const std::string& actorCharacterId, const std::string& targetCharacterId) {
+    if (actorCharacterId.empty() || targetCharacterId.empty()) {
+        return {false, 4U, "Invalid unblock target"};
+    }
+    (void)m_store.remove_block(actorCharacterId, targetCharacterId);
+    refresh_social_state(actorCharacterId);
+    return {true, 0U, {}};
+}
+
+bool World::clear_all_social_blocks(const std::string& actorCharacterId) {
+    if (!m_store.clear_blocks(actorCharacterId)) {
+        return false;
+    }
+    refresh_social_state(actorCharacterId);
+    return true;
+}
+
+bool World::remove_all_friends(const std::string& actorCharacterId) {
+    const auto previousFriends = m_store.friends(actorCharacterId);
+    if (!m_store.clear_friends(actorCharacterId)) {
+        return false;
+    }
+    refresh_social_state(actorCharacterId);
+    for (const std::string& otherId : previousFriends) {
+        refresh_social_state(otherId);
+    }
+    return true;
+}
+
+bool World::remove_all_friend_invites(const std::string& actorCharacterId) {
+    const auto incoming = m_store.incoming_friend_invites(actorCharacterId);
+    const auto outgoing = m_store.outgoing_friend_invites(actorCharacterId);
+    if (!m_store.clear_friend_invites(actorCharacterId)) {
+        return false;
+    }
+    refresh_social_state(actorCharacterId);
+    for (const std::string& otherId : incoming) {
+        refresh_social_state(otherId);
+    }
+    for (const std::string& otherId : outgoing) {
+        refresh_social_state(otherId);
     }
     return true;
 }
@@ -648,6 +1032,13 @@ void World::whisper(SessionId session, std::uint32_t whisperCrc) {
     const auto sink = m_sinks.find(session);
     if (sink != m_sinks.end() && sink->second != nullptr) {
         sink->second->whisper(whisperCrc);
+    }
+}
+
+void World::quick_course_ended(SessionId session, std::uint32_t courseCrc, bool succeeded) {
+    const auto sink = m_sinks.find(session);
+    if (sink != m_sinks.end() && sink->second != nullptr) {
+        sink->second->quick_course_ended(courseCrc, succeeded);
     }
 }
 
@@ -799,6 +1190,14 @@ bool World::leave(SessionId session) {
     m_combat.forget_sequence(entity->characterId);
     // Phase 17A: clear PvP damage attribution entries on player leave.
     m_factions.forget_pvp(entity->id);
+    // Phase 21D: leave LAN group and clear pending invites on disconnect.
+    m_groups.on_disconnect(entity->characterId);
+    // Phase 21E: cancel any active P2P trade cleanly on disconnect.
+    m_trades.on_disconnect(entity->characterId);
+    // Phase 21H: update company member online status on disconnect.
+    m_companies.on_disconnect(entity->characterId);
+    // Phase 21G part B: despawn any active HouseData entity on disconnect.
+    m_housing.on_disconnect(*entity);
     if (entity->life.dead && entity->space == kMainSpace) {
         // A dead character is not dead at its next world entry: its row gets its respawn
         // place, and each world entry starts with the full health (world/health.h). Stage DG1: in an instance the row has the return
@@ -1743,6 +2142,9 @@ bool World::set_solo_tuning(const SoloTuning& tuning, std::string* error) {
     }
     const bool respecChanged = m_soloTuning.freeFastTravelAndRespec != clamped.freeFastTravelAndRespec;
     const bool cosmeticsChanged = m_soloTuning.unlockAllStoreCosmetics != clamped.unlockAllStoreCosmetics;
+    const bool seasonPremiumChanged = m_soloTuning.seasonsUnlockPremiumOffline != clamped.seasonsUnlockPremiumOffline;
+    const bool breachesToggleChanged = m_soloTuning.breachesEnabled != clamped.breachesEnabled;
+    const bool invasionsToggleChanged = m_soloTuning.invasionsEnabled != clamped.invasionsEnabled;
     m_soloTuning = clamped;
     if (respecChanged) {
         for (auto& [id, entity] : m_entities) {
@@ -1752,8 +2154,14 @@ bool World::set_solo_tuning(const SoloTuning& tuning, std::string* error) {
             }
         }
     }
-    if (cosmeticsChanged) {
+    if (cosmeticsChanged || seasonPremiumChanged) {
         m_ownership.refresh_all_entitlements();
+    }
+    if (breachesToggleChanged) {
+        m_breaches.sync_land_claims();
+    }
+    if (invasionsToggleChanged) {
+        m_invasions.sync_war_data();
     }
     log::write("world: solo tuning updated (preset=%s, charXP=%.2f, weaponXP=%.2f, tradeXP=%.2f, coin=%.2f, loot=%.2f, eliteHP=%.2f, eliteDmg=%.2f, noFactionCD=%d, freeRespec=%d)",
                m_soloTuning.preset.c_str(),

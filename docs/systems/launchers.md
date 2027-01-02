@@ -24,7 +24,7 @@ All guest launchers are branded **Soulwarden Community Edition** and are safe to
 
 ## Admin Launcher (`SoulwardenLauncher.exe` — Host Only)
 
-- **Source:** `tools/win-launcher-gui/` (native WPF, host-only — **never** included in guest release packages).
+- **Source:** not included in this repository or in guest release packages (native WPF, host-only).
 - **Authentication:** Uses the host's `X-Soulwarden-Admin` token against `/admin/v1/*` endpoints.
 - **Host-Only Capabilities:**
   - Live **Solo Tuning** multipliers (XP, coin, loot, gathering, damage, expedition scaling, durability loss, Azoth/fast-travel rules).

@@ -1,5 +1,7 @@
 #include <cstdio>
+#include <mutex>
 #include <string>
+#include <tuple>
 
 #include <nlohmann/json.hpp>
 
@@ -372,6 +374,25 @@ std::optional<json> quests_view(world::World& target, const std::string& charact
 json quest_support_json(world::World& target) {
     world::QuestSupport support(target);
     return support.manifest(support.default_profiles());
+}
+
+std::string cached_quest_support_json_text(world::World& target) {
+    using CacheKey = std::tuple<const world::World*, const gamedata::QuestData*, const gamedata::EncounterData*,
+                                const gamedata::InteractionData*, std::size_t>;
+    static std::mutex cacheMutex;
+    static CacheKey cachedKey{nullptr, nullptr, nullptr, nullptr, 0};
+    static std::string cachedBody;
+
+    const CacheKey key{&target, target.quests().data(), target.encounters().data(), target.interactions().data(),
+                       target.levels().levels().size()};
+    // Single-flight concurrency guard: overlapping requests share one computation and never touch the world thread.
+    std::lock_guard lock(cacheMutex);
+    if (key == cachedKey && !cachedBody.empty()) {
+        return cachedBody;
+    }
+    cachedBody = quest_support_json(target).dump();
+    cachedKey = key;
+    return cachedBody;
 }
 
 json backstories_json(world::World& target) {

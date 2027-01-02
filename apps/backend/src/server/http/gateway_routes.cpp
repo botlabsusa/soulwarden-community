@@ -23,6 +23,7 @@
 #include "gamedata/quest_data.h"
 #include "world/solo_tuning.h"
 #include "world/instances.h"
+#include "world/ownership.h"
 #include "world/quests.h"
 
 // Javelin HTTP gateway ("JavelinGatewayService-CF"). The client sends the account token
@@ -569,6 +570,11 @@ service::HttpResponse create_character(const Services& services, const RouteCont
     }
     // Stage A: the archetype trade skill boosts, and the beach arrival baseline when the character skips the FTUE.
     apply_new_player_parity(services, character, startItems, rows);
+    // Phase 21T-A: a new character starts with the Trading Post unlocked (S_hearthhome, 2050), in the creation transaction.
+    if (services.world.ownership().achievement_bit("S_hearthhome")
+        && std::find(rows.achievements.begin(), rows.achievements.end(), "S_hearthhome") == rows.achievements.end()) {
+        rows.achievements.push_back("S_hearthhome");
+    }
     switch (services.store.insert_character(character, startItems, rows)) {
     case state::InsertResult::inserted:
         break;

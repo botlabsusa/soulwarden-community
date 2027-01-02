@@ -496,8 +496,72 @@ struct TaskFact {
 };
 
 /** The evaluation of one objective row (no history). */
+// Phase 21N: retired objectives excluded from completable totals and stats (seeded with defunct Season 8 Quest_03189..03200).
+std::string retired_quest_reason(std::string_view id) {
+    if (id.size() == 11 && (id.substr(0, 6) == "Quest_" || id.substr(0, 6) == "quest_")) {
+        int num = 0;
+        bool digits = true;
+        for (std::size_t i = 6; i < 11; ++i) {
+            if (id[i] < '0' || id[i] > '9') {
+                digits = false;
+                break;
+            }
+            num = num * 10 + (id[i] - '0');
+        }
+        if (digits && num >= 3189 && num <= 3200) {
+            return "Defunct Season 8 quest (no longer obtainable)";
+        }
+    }
+    return {};
+}
+
+// Phase 21N Part B: a pin or map task (TaskGameEvent with no event) whose InteractTag is the sentinel neverbetrue. The UIScreenTag
+// neverbetrue tasks (06_/12_skinningknife_03_nevertrue_task) are not these: they keep their InteractTag empty.
+bool pin_fallback_task(const gamedata::QuestTask& task) {
+    return task.type == task_type::kGameEvent && task.targets.empty() && task.interactTag == "neverbetrue";
+}
+
+// Phase 21N Part B: the pin of such a task: its own OverrideLocation, else the OverrideLocation of its parent node (QuestNode::parent;
+// DefeatGawain's Enter_PinTask takes tutorial_container, 6826.58 2903.00 77.14).
+std::optional<gamedata::QuestPin> pin_fallback_at(const gamedata::QuestData& data, const gamedata::QuestObjective& objective, std::size_t node) {
+    const gamedata::QuestNode& entry = objective.nodes[node];
+    if (entry.task == gamedata::kNoTask) {
+        return std::nullopt;
+    }
+    if (const gamedata::QuestTask& task = data.task(entry.task); task.pinAt) {
+        return task.pinAt;
+    }
+    if (entry.parent && *entry.parent < objective.nodes.size()) {
+        const gamedata::QuestNode& parent = objective.nodes[*entry.parent];
+        if (parent.task != gamedata::kNoTask) {
+            return data.task(parent.task).pinAt;
+        }
+    }
+    return std::nullopt;
+}
+
+// Phase 21N Part B: the nine older rank-up rows 9804/9809/9812 _C/_M/_S _0001_RankUp share the completion achievement
+// FactionRank_*_0001_RankUp with the 9806 row of their faction, which the faction system grants (Quests::next_rank_up). They are covered
+// by that row; they are not granted themselves (no duplicate rank-up).
+std::string covered_rank_up_row(std::string_view id) {
+    const std::string lower = lower_text(std::string(id));
+    if (lower.size() != 18 || lower.substr(6) != "_0001_rankup") {
+        return {};
+    }
+    const std::string head = lower.substr(0, 4);
+    const char faction = lower[5];
+    if ((head == "9804" || head == "9809" || head == "9812") && (faction == 'c' || faction == 'm' || faction == 's')) {
+        return std::string("9806_") + static_cast<char>(std::toupper(static_cast<unsigned char>(faction))) + "_0001_RankUp";
+    }
+    return {};
+}
+
 struct QuestSupport::Row {
     std::string kind;
+    bool retired{false};
+    std::string retiredReason;
+    /** Phase 21N Part B: an older rank-up row covered by the 9806 row of its faction (supported-equivalent). */
+    std::string coveredBy;
     std::vector<TaskFact> tasks;
     /** The tree has a completion path whose leaves are each supported (containers: simple and consecutive AND, partial OR). */
     bool tree{false};
@@ -830,6 +894,35 @@ void QuestSupport::build() {
                 }
                 if (bound.lore >= 0 && static_cast<std::size_t>(bound.lore) < interactions->achievements().size()) {
                     index.worldBits.insert(lower_text(interactions->achievements()[static_cast<std::size_t>(bound.lore)].id));
+                }
+            }
+        }
+        // Phase 21N Part B: the bound tags of the spawned station templates (the stations of the settlements) and of their child
+        // templates: specialty_doubloon, specialty_reekwater, settlementsmelting, settlementblacksmith.
+        {
+            const std::vector<gamedata::InteractionTemplate>& templates = interactions->templates();
+            std::vector<std::uint32_t> pending;
+            for (const gamedata::SpawnedPlacement& spawned : interactions->spawned()) {
+                pending.push_back(spawned.templateIndex);
+                if (spawned.authoredTemplate) {
+                    pending.push_back(*spawned.authoredTemplate);
+                }
+            }
+            std::vector<bool> seen(templates.size(), false);
+            while (!pending.empty()) {
+                const std::uint32_t at = pending.back();
+                pending.pop_back();
+                if (at >= templates.size() || seen[at]) {
+                    continue;
+                }
+                seen[at] = true;
+                for (const gamedata::InteractionBound& bound : templates[at].bounds) {
+                    if (!bound.tag.empty()) {
+                        index.objectTags.insert(lower_text(bound.tag));
+                    }
+                }
+                for (const gamedata::TemplateChild& child : templates[at].children) {
+                    pending.push_back(child.templateIndex);
                 }
             }
         }
@@ -1686,6 +1779,18 @@ QuestSupport::Row QuestSupport::evaluate(std::uint32_t at, const BoardMission* m
     if (index.rankUpRows.count(id) != 0) {
         add_grant("faction", "the rank-up row after a trial achievement (Progression Validation Achievement Data)", true, "");
     }
+    // Phase 21N Part B: an older rank-up row covered by the 9806 row of its faction (same completion achievement): supported-equivalent,
+    // not granted itself.
+    if (const std::string cover = covered_rank_up_row(objective.id); !cover.empty()) {
+        const gamedata::QuestObjective* covering = data.objective(cover);
+        if (covering != nullptr && !objective.achievement.empty()
+            && lower_text(covering->achievement) == lower_text(objective.achievement)) {
+            row.coveredBy = covering->id;
+            add_grant("covered", covering->id, true,
+                      "covered by " + covering->id + " (the same completion achievement " + objective.achievement
+                          + ", which the faction system grants through " + covering->id + "; no duplicate rank-up)");
+        }
+    }
     if (mission != nullptr) {
         // Stage QG6a: a town board of the data gives the mission (Missions: the offers of the client rule, the accept 3819).
         add_grant("board", mission->binding->row->id + " at the board " + mission->board + " (territory " + std::to_string(mission->territory) + ")",
@@ -1695,6 +1800,13 @@ QuestSupport::Row QuestSupport::evaluate(std::uint32_t at, const BoardMission* m
         add_grant("mission", objective.type, false, "the mission boards and the mission definitions have no contract (roadmap 4.5, 5.4)");
     } else if (row.kind == "communityGoal") {
         add_grant("communityGoal", objective.type, false, "the community goals have no contract (roadmap 5.4)");
+    }
+    if (!row.grantKind && row.kind == "objective" && Quests::phase21p_eligible_objective(objective)
+        && objective.type.rfind("FactionStory_", 0) != 0) {
+        std::string anchorLabel;
+        (void)Quests::phase21p_fallback_pin(data, objective, 0, options.poiData, &anchorLabel);
+        add_grant("proximity_stand_in", anchorLabel, true,
+                  "Phase 21P proximity auto-grant stand-in: quest-giver has no open-world placement; auto-granted within 30 m of " + anchorLabel);
     }
     if (row.grants.empty()) {
         // Stage QG4: the kind of a row with no source, by its Type [data]: a rank-up row of a faction story (the faction rank system grants
@@ -1748,6 +1860,7 @@ QuestSupport::Row QuestSupport::evaluate(std::uint32_t at, const BoardMission* m
         const QuestTask& task = data.task(entry.task);
         TaskFact fact;
         fact.index = static_cast<std::uint8_t>(node);
+        bool standInBypassesModeAndPoi = false;
         const auto block = [&](std::string reason) {
             fact.supported = false;
             fact.reason = std::move(reason);
@@ -1798,22 +1911,29 @@ QuestSupport::Row QuestSupport::evaluate(std::uint32_t at, const BoardMission* m
             triggers.push_back(task.targetTag);
             // Stage QG2a (research quest-gaps.md section 2): a task with no tag (a pin or a cyclic puzzle: impossible_task, DummyPin) and a
             // task with a never-true tag (nevertrue, NEVERCOMPLETE) never complete; no volume of the data is missing for them.
-            if (task.targetTag.empty()) {
-                block("the task has no TP_TargetTag: a pin or a puzzle task of the data with no volume (it never completes)");
-            } else if (never_true_tag(task.targetTag)) {
+            if (never_true_tag(task.targetTag)) {
                 block("the tag " + task.targetTag + " is a never-true tag of the data (a sentinel: no volume; the task never completes)");
-            } else if (options.triggerData == nullptr || !options.triggerData->knows(task.targetTag)) {
-                // Stage QG3: a volume of an instance (a dungeon, the introduction worlds) is never tested in the open world.
-                const std::vector<std::string>* worlds = options.triggerData != nullptr ? options.triggerData->elsewhere(task.targetTag) : nullptr;
-                if (worlds != nullptr) {
-                    std::string names;
-                    for (const std::string& world : *worlds) {
-                        names += (names.empty() ? "" : ", ") + world;
-                    }
-                    block("the volume of the tag " + task.targetTag + " is in the instance " + names
-                          + ", not in the open world (it belongs to its instance stage)");
+            } else if (task.targetTag.empty() || options.triggerData == nullptr || !options.triggerData->knows(task.targetTag)) {
+                if (row.kind == "objective" && Quests::phase21p_eligible_objective(objective)) {
+                    std::string anchorLabel;
+                    (void)Quests::phase21p_fallback_pin(data, objective, node, options.poiData, &anchorLabel);
+                    fact.supplier = "Phase 21P arrival autocomplete stand-in: completes within 30 m of " + anchorLabel;
+                    standInBypassesModeAndPoi = true;
+                } else if (task.targetTag.empty()) {
+                    block("the task has no TP_TargetTag: a pin or a puzzle task of the data with no volume (it never completes)");
                 } else {
-                    block("no trigger volume of the tag " + task.targetTag + " in the trigger data");
+                    // Stage QG3: a volume of an instance (a dungeon, the introduction worlds) is never tested in the open world.
+                    const std::vector<std::string>* worlds = options.triggerData != nullptr ? options.triggerData->elsewhere(task.targetTag) : nullptr;
+                    if (worlds != nullptr) {
+                        std::string names;
+                        for (const std::string& world : *worlds) {
+                            names += (names.empty() ? "" : ", ") + world;
+                        }
+                        block("the volume of the tag " + task.targetTag + " is in the instance " + names
+                              + ", not in the open world (it belongs to its instance stage)");
+                    } else {
+                        block("no trigger volume of the tag " + task.targetTag + " in the trigger data");
+                    }
                 }
             } else {
                 fact.supplier = "the trigger volume " + task.targetTag;
@@ -1886,11 +2006,19 @@ QuestSupport::Row QuestSupport::evaluate(std::uint32_t at, const BoardMission* m
                 // to it: the CE POI fallback of the runtime (world/poi_fallback.h).
                 fact.supplier = "the CE POI fallback (55 m around the real pin of the adjacent task) of the blank POITag";
             } else if (task.poiTags.empty()) {
-                block(row.kind == "missionTemplate" || row.kind == "communityGoal"
-                          ? "the task has no POITag: the mission instance of a template gives the place (the mission boards and the community "
-                            "goals: roadmap 4.5, 5.4)"
-                          : (task.pin ? "the task has no POITag: a pin task (OverrideLocation) with no place of the data (it never completes)"
-                                      : "the task has no POITag: a blank cell of the data, no place (it never completes)"));
+                if (row.kind == "objective" && Quests::phase21p_eligible_objective(objective)
+                    && (task.type == task_type::kGoToPoi || task.type == task_type::kGoToPoiOnTerritory)) {
+                    std::string anchorLabel;
+                    (void)Quests::phase21p_fallback_pin(data, objective, node, options.poiData, &anchorLabel);
+                    fact.supplier = "Phase 21P arrival autocomplete stand-in: blank POITag completes within 30 m of " + anchorLabel;
+                    standInBypassesModeAndPoi = true;
+                } else {
+                    block(row.kind == "missionTemplate" || row.kind == "communityGoal"
+                              ? "the task has no POITag: the mission instance of a template gives the place (the mission boards and the community "
+                                "goals: roadmap 4.5, 5.4)"
+                              : (task.pin ? "the task has no POITag: a pin task (OverrideLocation) with no place of the data (it never completes)"
+                                          : "the task has no POITag: a blank cell of the data, no place (it never completes)"));
+                }
             } else if (ce_poi_fallback(data, options.poiData, task, options.chestData)) {
                 // Phase 12 (stage 12B + B3): the CE POI fallback of the runtime (world/poi_fallback.h): a CE approximation, not QG3 geometry.
                 fact.supplier = "the CE POI fallback (55 m around a real quest pin or fit point) of " + (tags.empty() ? std::string("the blank POITag") : tags);
@@ -1940,6 +2068,29 @@ QuestSupport::Row QuestSupport::evaluate(std::uint32_t at, const BoardMission* m
             } else if (!task.weapon.empty()) {
                 block("KillEnemyWeaponID " + task.weapon + ": the backend has no item of a kill");
             } else if (found.empty()) {
+                // Phase 21N Part C: deterministic open-world elite stand-in for Artifact boss vitals, and
+                // location-scoped same-family kill stand-in for missing open-world wave/destructible/boss tasks.
+                if (const auto artStandIn = artifact_boss_stand_in(objective, task, options.creatureData, options.lootTables)) {
+                    fact.supplier = "artifact boss stand-in: open-world elite " + artStandIn->kindId
+                                    + " (family " + artStandIn->family + ", level " + std::to_string(artStandIn->level) + ")";
+                    standInBypassesModeAndPoi = true;
+                    break;
+                }
+                if (const auto famStandIn = same_family_kill_stand_in(data, objective, node, options.creatureData,
+                                                                      options.lootTables, options.poiData)) {
+                    fact.supplier = "same-family kill stand-in: " + famStandIn->family
+                                    + " creatures within 150 m of pin or quest area (e.g. " + famStandIn->sampleKindId + ")";
+                    standInBypassesModeAndPoi = true;
+                    break;
+                }
+                if (row.kind == "objective") {
+                    if (const auto bossStandIn = Quests::solo_boss_remap_stand_in(objective, task, options.creatureData, options.lootTables)) {
+                        fact.supplier = "Phase 21P boss remap stand-in: open-world elite " + bossStandIn->kindId
+                                        + " (family " + bossStandIn->family + ", level " + std::to_string(bossStandIn->level) + ")";
+                        standInBypassesModeAndPoi = true;
+                        break;
+                    }
+                }
                 // Stage QG5c1: the cause of the creature data for a target whose entries the file does not have (the client does not show
                 // the slice, an encounter entry, an override entry; the member keptOut of the creature tool).
                 std::string cause;
@@ -1958,6 +2109,12 @@ QuestSupport::Row QuestSupport::evaluate(std::uint32_t at, const BoardMission* m
         }
         case task_type::kGameEvent: {
             if (task.targets.empty()) {
+                // Phase 21N Part B: a pin or map task with the InteractTag neverbetrue completes when the character comes within 30 m of
+                // its pin (its own, else its parent's): Quests::Plan::predicate_of.
+                if (pin_fallback_task(task) && pin_fallback_at(data, objective, node)) {
+                    fact.supplier = "the pin proximity fallback (30 m around the pin of the task or of its parent)";
+                    break;
+                }
                 // Stage QG2a: a pin or a map task of the data (PinTask, Dummy_WorldPin): no event, it never completes.
                 block("the task names no game event: a pin or a map task of the data (it never completes)");
                 break;
@@ -2025,6 +2182,22 @@ QuestSupport::Row QuestSupport::evaluate(std::uint32_t at, const BoardMission* m
                 break;
             }
             if (best == nullptr) {
+                // Phase 21N Part C: same-family kill stand-in for missing destructible/wave game event tasks.
+                if (const auto famStandIn = same_family_kill_stand_in(data, objective, node, options.creatureData,
+                                                                      options.lootTables, options.poiData)) {
+                    fact.supplier = "same-family kill stand-in: " + famStandIn->family
+                                    + " creatures within 150 m of pin or quest area (e.g. " + famStandIn->sampleKindId + ")";
+                    standInBypassesModeAndPoi = true;
+                    break;
+                }
+                if (row.kind == "objective" && Quests::phase21p_eligible_objective(objective)) {
+                    std::string anchorLabel;
+                    (void)Quests::phase21p_fallback_pin(data, objective, node, options.poiData, &anchorLabel);
+                    fact.supplier = "Phase 21P unproduced game-event stand-in: " + task.targets.front()
+                                    + " completes within 30 m of " + anchorLabel;
+                    standInBypassesModeAndPoi = true;
+                    break;
+                }
                 const auto refused = index.refusedEvents.find(task.targets.front());
                 block("no producer of the game event " + task.targets.front()
                       + (refused != index.refusedEvents.end() ? " (" + refused->second + ")"
@@ -2088,7 +2261,12 @@ QuestSupport::Row QuestSupport::evaluate(std::uint32_t at, const BoardMission* m
                                        ? conversations->topic_of_crc(gamedata::quest_crc(task.screen)).has_value()
                                        : conversations->state_index(task.screen).has_value());
             if (!resolved) {
-                block("the person " + task.itemName + " has no resolved person slot");
+                if (row.kind == "objective" && Quests::phase21p_eligible_objective(objective)) {
+                    fact.supplier = "Phase 21P unplaced-NPC talk waiver stand-in: " + task.itemName + " has no open-world placement";
+                    standInBypassesModeAndPoi = true;
+                } else {
+                    block("the person " + task.itemName + " has no resolved person slot");
+                }
             } else if (!known) {
                 block("the conversation data has no " + std::string(task.type == task_type::kConversationTopic ? "topic " : "state ") + task.screen);
             } else {
@@ -2103,7 +2281,15 @@ QuestSupport::Row QuestSupport::evaluate(std::uint32_t at, const BoardMission* m
                 // Stage QG6b: by the tag only (0x4462726: the factory does not read ReturnToGiverOverride, row +0x14B; FACTORY.md section 3).
                 fact.supplier = "the provider board of the mission (the return tag)";
             } else if (index.objectTags.count(task.interactTag) == 0) {
-                block("no object of the data has the interact tag " + task.interactTag);
+                const std::string mapped = (row.kind == "objective" && Quests::phase21p_eligible_objective(objective))
+                                               ? Quests::interact_tag_station_fallback(task.interactTag, index.objectTags)
+                                               : std::string{};
+                if (!mapped.empty()) {
+                    fact.supplier = "Phase 21P station-tag stand-in: " + task.interactTag + " -> spawned station " + mapped;
+                    standInBypassesModeAndPoi = true;
+                } else {
+                    block("no object of the data has the interact tag " + task.interactTag);
+                }
             } else {
                 fact.supplier = "the objects of the tag " + task.interactTag;
             }
@@ -2132,9 +2318,22 @@ QuestSupport::Row QuestSupport::evaluate(std::uint32_t at, const BoardMission* m
             const bool chestDrop = task.type != task_type::kEquipItem && task.minGearScore == 0 && task.chestChance > 0.0 && (chest_drop(index.anyChest, index.chestTags, index.chestTagTerritories, task) || ce_poi_has_matching_chest(data, options.poiData, options.chestData, task));
             const std::string item = lower_text(task.itemName);
             if (trimmed_blank(task.itemName)) {
-                block(blank_item(row.kind));
+                if (row.kind == "objective" && Quests::phase21p_eligible_objective(objective)) {
+                    fact.supplier = "Phase 21P blank-item waiver stand-in: blank ItemName waived on activation";
+                    standInBypassesModeAndPoi = true;
+                } else {
+                    block(blank_item(row.kind));
+                }
             } else if (options.itemCatalog == nullptr || options.itemCatalog->find(task.itemName) == nullptr) {
-                block("the item catalog has no " + task.itemName);
+                if (row.kind == "objective" && Quests::phase21p_eligible_objective(objective) && task.type != task_type::kEquipItem) {
+                    std::string anchorLabel;
+                    (void)Quests::phase21p_fallback_pin(data, objective, node, options.poiData, &anchorLabel);
+                    fact.supplier = "Phase 21P direct collection credit stand-in: " + task.itemName
+                                    + " (not in item catalog) credited within 30 m of " + anchorLabel;
+                    standInBypassesModeAndPoi = true;
+                } else {
+                    block("the item catalog has no " + task.itemName);
+                }
             } else if (!dropSource.empty()) {
                 fact.supplier = "the quest drop of " + dropSource;
             } else if (chestDrop) {
@@ -2149,9 +2348,15 @@ QuestSupport::Row QuestSupport::evaluate(std::uint32_t at, const BoardMission* m
             } else {
                 // Stage QG8: the declared sources of the item, each with the cause that the backend does not run it (the classes that the
                 // manifest keeps apart: docs/systems/quests.md, the item sources of stage QG8).
-                const auto [source, causes] = item_causes(task, drop);
-                fact.itemSource = source;
-                block("no supported source gives the item " + task.itemName + " (" + causes + ")");
+                if (row.kind == "objective" && Quests::phase21p_eligible_objective(objective)
+                    && task.type != task_type::kEquipItem && Quests::is_solo_no_source_item(task.itemName)) {
+                    fact.supplier = "Phase 21P solo item grant stand-in: " + task.itemName + " granted on step activation";
+                    standInBypassesModeAndPoi = true;
+                } else {
+                    const auto [source, causes] = item_causes(task, drop);
+                    fact.itemSource = source;
+                    block("no supported source gives the item " + task.itemName + " (" + causes + ")");
+                }
             }
             break;
         }
@@ -2166,9 +2371,17 @@ QuestSupport::Row QuestSupport::evaluate(std::uint32_t at, const BoardMission* m
         case task_type::kGiveAndTakeItem:
         case task_type::kRemoveItem:
             if (trimmed_blank(task.itemName)) {
-                block(blank_item(row.kind));
+                if (row.kind == "objective" && Quests::phase21p_eligible_objective(objective) && task.type != task_type::kRemoveItem) {
+                    fact.supplier = "Phase 21P blank-item waiver stand-in: blank ItemName waived on activation";
+                } else {
+                    block(blank_item(row.kind));
+                }
             } else if (options.itemCatalog == nullptr || options.itemCatalog->find(task.itemName) == nullptr) {
-                block("the item catalog has no " + task.itemName);
+                if (row.kind == "objective" && Quests::phase21p_eligible_objective(objective) && task.type != task_type::kRemoveItem) {
+                    fact.supplier = "Phase 21P missing-catalog give waiver stand-in: " + task.itemName + " waived on activation";
+                } else {
+                    block("the item catalog has no " + task.itemName);
+                }
             } else {
                 fact.supplier = "an item action";
             }
@@ -2186,6 +2399,12 @@ QuestSupport::Row QuestSupport::evaluate(std::uint32_t at, const BoardMission* m
             std::string cause = "no recipe";
             for (const std::string& recipe : recipes) {
                 const gamedata::Recipe* row = options.craftingData != nullptr ? options.craftingData->recipe_of(recipe) : nullptr;
+                if (row == nullptr && lower_text(recipe) == "gypsumorb" && options.craftingData != nullptr
+                    && options.craftingData->recipe_of("gypsumorbblue") != nullptr) {
+                    // Phase 21Q: the recipe GypsumOrb is not in the crafting data: GypsumOrbBlue makes a GypsumOrb from GypsumBlue.
+                    found = "GypsumOrbBlue (Phase 21Q stand-in for GypsumOrb)";
+                    break;
+                }
                 if (row == nullptr) {
                     cause = "the crafting data has no recipe " + recipe;
                 } else if (!row->unsupported.empty() && !quest_recipe_supported(*row)) {
@@ -2249,7 +2468,10 @@ QuestSupport::Row QuestSupport::evaluate(std::uint32_t at, const BoardMission* m
             break;
         case task_type::kObjective:
             if (data.objective(task.itemName) == nullptr) {
-                block("the quest data has no child objective " + task.itemName);
+                // Phase 21N Part B: the faction handoff waiver: a child objective that the data does not have (0402_0401_factionhandoff of
+                // 9804_C/M, 0902_0401_factionhandoff of 9809_C/M) counts as complete (Quests::Plan::grant_child).
+                fact.supplier = "the faction handoff waiver: the quest data has no child objective " + task.itemName
+                                + " (the task counts as complete)";
             } else {
                 fact.supplier = "the child objective " + task.itemName;
             }
@@ -2291,6 +2513,22 @@ QuestSupport::Row QuestSupport::evaluate(std::uint32_t at, const BoardMission* m
             }
             break;
         }
+        case task_type::kCraftWeaponFamily:
+            // Phase 21Q: crafting any item whose item class has the weapon family.
+            fact.supplier = "a craft of an item of the weapon family " + trimmed_copy(task.itemName);
+            break;
+        case task_type::kHaveItemsWithWeaponFamily:
+            // Phase 21Q: bag items whose item class has the weapon family.
+            fact.supplier = "bag items of the weapon family " + trimmed_copy(task.itemName);
+            break;
+        case task_type::kCompleteDungeon:
+            // Phase 21Q: the expedition of GameModeID completed while the character is in it.
+            if (task.gameMode.empty() || index.modes.count(lower_text(task.gameMode)) == 0) {
+                block("the expedition " + task.gameMode + " of the task is not a game mode the backend runs");
+            } else {
+                fact.supplier = "completing the expedition " + task.gameMode;
+            }
+            break;
         case task_type::kHouseScore: {
             const gamedata::HousingData* housing = m_world.options().housingData;
             if (housing == nullptr || !housing->loaded()) {
@@ -2309,6 +2547,12 @@ QuestSupport::Row QuestSupport::evaluate(std::uint32_t at, const BoardMission* m
             }
             break;
         }
+        case task_type::kPerformSong:
+            fact.supplier = "performing a song through the Phase 21L music runtime";
+            break;
+        case task_type::kPerformEmote:
+            fact.supplier = "performing an emote (any emote input or /emote command)";
+            break;
         case task_type::kFishingHotspotAny: {
             const gamedata::FishingData* fish = m_world.options().fishingData;
             if (fish == nullptr || !fish->loaded() || fish->hotspots().empty()) {
@@ -2327,7 +2571,12 @@ QuestSupport::Row QuestSupport::evaluate(std::uint32_t at, const BoardMission* m
             if (name.empty()) {
                 block("taskfishingcatchfish with no ItemName: the task names no fish");
             } else if (fish != nullptr && fish->loaded() && fish->find_catchable(name) == nullptr) {
-                block("taskfishingcatchfish of " + name + ", which is not a catchable of the fishing data");
+                if (row.kind == "objective" && Quests::phase21p_eligible_objective(objective)) {
+                    fact.supplier = "Phase 21P seasonal fishing stand-in: any fish catch credits " + name;
+                    standInBypassesModeAndPoi = true;
+                } else {
+                    block("taskfishingcatchfish of " + name + ", which is not a catchable of the fishing data");
+                }
             } else {
                 fact.supplier = "a catch of " + name + " in the fishing runtime";
             }
@@ -2368,19 +2617,20 @@ QuestSupport::Row QuestSupport::evaluate(std::uint32_t at, const BoardMission* m
         }
         // Stage QG9a: a task with a GameModeID counts only in that mode (Quests::matched_tasks): a mode that the backend does not run
         // gives it no fact.
-        if (fact.supported && !task.gameMode.empty() && task.type != task_type::kGameMode && index.modes.count(lower_text(task.gameMode)) == 0) {
+        if (!standInBypassesModeAndPoi && fact.supported && !task.gameMode.empty() && task.type != task_type::kGameMode
+            && index.modes.count(lower_text(task.gameMode)) == 0) {
             block("the task counts only in the game mode " + task.gameMode + ", which the backend does not run (docs/systems/instances.md)");
         }
         // Stage QG9b: a task of a mode that the setting of the mode turns off has the reason of the setting (before each other reason).
         if (const auto off = index.modesOff.find(lower_text(task.gameMode));
-            !task.gameMode.empty() && task.type != task_type::kGameMode && off != index.modesOff.end()) {
+            !standInBypassesModeAndPoi && !task.gameMode.empty() && task.type != task_type::kGameMode && off != index.modesOff.end()) {
             block("the task counts only in the game mode " + task.gameMode + ", which the setting of the mode turns off: " + off->second);
         }
         // Stage QG2a: the location rule of a task (EnforceLocationRequirement with a POITag: the counters, the drops, the possession and the
         // equip tasks progress only in a point of interest of a tag; Quests::matched_tasks, plan_drops, Plan::location_ok). With no shape of
         // any tag of the task in the POI data the task never progresses (brightwood8 of 02A_Side06_01_Bears is a tag with no shape). A place
         // task has its own check above.
-        if (fact.supported && task.enforceLocation && !task.poiTags.empty() && enforces_location(task.type)) {
+        if (!standInBypassesModeAndPoi && fact.supported && task.enforceLocation && !task.poiTags.empty() && enforces_location(task.type)) {
             // Phase 12 (stage 12B): or the CE POI fallback of the runtime (world/poi_fallback.h).
             const bool shaped = (options.poiData != nullptr && options.poiData->loaded()
                                  && std::any_of(task.poiTags.begin(), task.poiTags.end(),
@@ -2481,7 +2731,9 @@ QuestSupport::Row QuestSupport::evaluate(std::uint32_t at, const BoardMission* m
         row.blocked.push_back("gate: " + gate);
     }
     row.world = json{{"triggerTags", triggers}, {"poiTags", places}, {"persons", personsUsed}, {"objectTags", objects}, {"killTargets", creatures}};
-    row.supported = (row.kind == "objective" || mission != nullptr) && row.tree && row.rewards && row.grantKind && row.gates.empty();
+    row.retiredReason = retired_quest_reason(objective.id);
+    row.retired = !row.retiredReason.empty();
+    row.supported = !row.retired && (row.kind == "objective" || mission != nullptr) && row.tree && row.rewards && row.grantKind && row.gates.empty();
     return row;
 }
 
@@ -2628,8 +2880,8 @@ void QuestSupport::play(const SupportProfile& profile, const std::vector<Row>& f
     // territory of the character at the hand-in, Quests::reward_join), or 0.
     const auto hand_in_cause = [&](const QuestObjective& objective, const std::set<std::uint32_t>& bits, std::uint16_t& territory) -> std::string {
         territory = 0;
-        if (Quests::self_completes(objective)) {
-            return std::string{}; // Stage QG7: a faction story row with no NpcDestinationId completes at its root (docs/systems/factions.md).
+        if (quests.self_completes_for_world(objective)) {
+            return std::string{}; // Stage QG7 / Phase 21P: self-completing row or unplaced destination NPC completes at its root.
         }
         if (objective.destination.empty()) {
             return "the hand-in: the objective has no NpcDestinationId (the hand-in needs the person of the conversation)";
@@ -2817,6 +3069,7 @@ void QuestSupport::play(const SupportProfile& profile, const std::vector<Row>& f
             case task_type::kObjective: {
                 const QuestObjective* child = data.objective(task.itemName);
                 if (child == nullptr) {
+                    complete(node); // Phase 21N Part B: the faction handoff waiver (a child objective that the data does not have).
                     return;
                 }
                 const auto childAt = static_cast<std::uint32_t>(child - objectives.data());
@@ -2999,7 +3252,7 @@ void QuestSupport::play(const SupportProfile& profile, const std::vector<Row>& f
             }
         }
         // Stage QG5b: the categorical progression reward (the AzothStaff rank of the main story) goes into the skills of the history.
-        if (!join.progression.empty()) {
+        if (!join.progression.empty() && !Quests::is_local_event_progression(join.progression)) {
             Skills::Plan plan;
             plan.skills = skills;
             if (m_world.skills().add_experience(plan, join.progression, join.progressionAmount) == ProgressError::none) {
@@ -3094,6 +3347,15 @@ void QuestSupport::play(const SupportProfile& profile, const std::vector<Row>& f
             if (!origin && Quests::pushed(objective) && objective.exclusiveTerritory.value_or(0) == 0) {
                 origin = 0;
             }
+            // Phase 21P: proximity auto-grant stand-in for unplaced quest-giver NPCs.
+            if (!origin) {
+                const bool hasProx = std::any_of(fact.grants.begin(), fact.grants.end(), [](const json& g) {
+                    return g.value("source", "") == "proximity_stand_in" && g.value("supported", false);
+                });
+                if (hasProx) {
+                    origin = objective.exclusiveTerritory.value_or(0);
+                }
+            }
             // Stage QG7: the next rank-up row of the faction of the history (Quests::next_rank_up, the validation lists).
             if (!origin && index.rankUpRows.count(id) != 0 && history.scratch.faction.faction != 0) {
                 sync();
@@ -3148,7 +3410,7 @@ void QuestSupport::play(const SupportProfile& profile, const std::vector<Row>& f
 json QuestSupport::manifest(const std::vector<SupportProfile>& profiles) {
     build();
     json document{{"format", 1},
-                  {"rules", "docs/systems/quests.md, section The support manifest (stage 1.8e)"},
+                  {"rules", "docs/systems/quests.md, section The support manifest (stage 1.8e; Phase 21N retired objectives excluded from completable totals and stats)"},
                   {"objectives", json::array()},
                   {"missionTemplates", json::array()},
                   {"profiles", json::array()}};
@@ -3181,6 +3443,7 @@ json QuestSupport::manifest(const std::vector<SupportProfile>& profiles) {
     std::vector<json> missionResults(objectives.size(), json::array());
     std::uint64_t boardMissions = 0;
     std::uint64_t boardMissionsRun = 0;
+    std::uint64_t retiredCount = 0;
     for (std::uint32_t at = 0; at < objectives.size(); ++at) {
         rows.push_back(evaluate(at));
         if (rows.back().kind == "missionTemplate" || rows.back().kind == "communityGoal") {
@@ -3199,6 +3462,10 @@ json QuestSupport::manifest(const std::vector<SupportProfile>& profiles) {
             }
         }
         const Row& row = rows.back();
+        if (row.retired) {
+            ++retiredCount;
+            continue;
+        }
         ++kinds[row.kind];
         if (row.supported) {
             ++supported;
@@ -3276,6 +3543,9 @@ json QuestSupport::manifest(const std::vector<SupportProfile>& profiles) {
                    {"world", row.world},
                    {"rewards", row.rewardJson},
                    {"supported", row.supported},
+                   {"retired", row.retired},
+                   {"retiredReason", row.retiredReason},
+                   {"coveredBy", row.coveredBy},
                    {"blocked", row.blocked}};
         if (missionOf[at] != nullptr) {
             // Stage QG6a: the board mission of the evaluation of a template row.
@@ -3296,7 +3566,9 @@ json QuestSupport::manifest(const std::vector<SupportProfile>& profiles) {
     for (const auto& [reason, count] : firstReasons) {
         reasons[reason] = count;
     }
-    document["counts"] = json{{"rows", objectives.size()},
+    document["counts"] = json{{"rows", objectives.size() - retiredCount},
+                              {"totalRows", objectives.size()},
+                              {"retired", retiredCount},
                               {"kinds", kinds},
                               {"supported", supported},
                               {"supportedByKind", supportedKinds},

@@ -363,7 +363,7 @@ void p19a8(const Options&) {
 
 void p19a9(const Options&) {
     P19A p("redact");
-    const std::string desc = "Crash in C:\\Users\\Alice\\Documents\\log.txt and c:/users/jane/x, also /home/user/.config and /home/alice/a; "
+    const std::string desc = "Crash in C:\\Users\\Alice\\Documents\\log.txt and c:/users/carol/x, also /home/user/.config and /home/alice/a; "
                              "keep D:\\Games\\NewWorld and /srv/data/ and C:\\Users\\";
     const std::string id = submit(p, p.tokenA, report_body("crash", desc));
     const auto r = service::bug_report_store().get(id);
@@ -371,7 +371,7 @@ void p19a9(const Options&) {
                              "keep D:\\Games\\NewWorld and /srv/data/ and C:\\Users\\";
     check(r && r->description == want, "P19A9: personal paths redacted: " + (r ? r->description : std::string("none")));
     const std::string stored = read_all(p.dir / "bugreports" / id / "report.json");
-    check(stored.find("Alice") == std::string::npos && stored.find("jane") == std::string::npos &&
+    check(stored.find("Alice") == std::string::npos && stored.find("carol") == std::string::npos &&
               stored.find("alice") == std::string::npos,
           "P19A9: user names not on disk");
 }

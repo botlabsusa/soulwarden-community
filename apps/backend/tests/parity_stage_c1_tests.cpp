@@ -205,9 +205,8 @@ void pc2_beach_unchanged(const Options&) {
 
     check(!host.world.solo_tuning().ftuePrologue, "PC2: ftuePrologue is false by default");
     const auto got = admin("GET", "");
-    check(got.status == 200 && json::parse(got.body)["tuning"].contains("ftuePrologue")
-              && !json::parse(got.body)["tuning"]["ftuePrologue"].get<bool>(),
-          "PC2: GET /admin/v1/tuning shows ftuePrologue false");
+    check(got.status == 200 && !json::parse(got.body)["tuning"].contains("ftuePrologue"),
+          "PC2: GET /admin/v1/tuning omits removed ftuePrologue option");
 
     state::AccountOrigin origin{};
     const auto account = host.store.login_account("76561198000005401", "Parity C1 Beach", false, origin);
@@ -223,8 +222,8 @@ void pc2_beach_unchanged(const Options&) {
           "PC2: default creation applies the beach arrival baseline");
 
     const auto on = admin("POST", R"({"ftuePrologue":true})");
-    check(on.status == 200 && json::parse(on.body)["tuning"]["ftuePrologue"].get<bool>() && host.world.solo_tuning().ftuePrologue,
-          "PC2: POST /admin/v1/tuning ftuePrologue=true round-trips");
+    check(on.status == 200 && !json::parse(on.body)["tuning"].contains("ftuePrologue") && !host.world.solo_tuning().ftuePrologue,
+          "PC2: POST /admin/v1/tuning ignores ftuePrologue=true");
     const auto accountSkip = host.store.login_account("76561198000005402", "Parity C1 Skip", false, origin);
     const CreatedCharacter skipped = create_character(router, accountSkip->personaId, "COneSkip", "Archetype_Occultist", true);
     const auto skipRow = host.store.find_character(skipped.id);
@@ -238,9 +237,9 @@ void pc2_beach_unchanged(const Options&) {
 
     const auto off = admin("POST", R"({"ftuePrologue":false})");
     const auto again = admin("GET", "");
-    check(off.status == 200 && again.status == 200 && !json::parse(again.body)["tuning"]["ftuePrologue"].get<bool>()
+    check(off.status == 200 && again.status == 200 && !json::parse(again.body)["tuning"].contains("ftuePrologue")
               && !host.world.solo_tuning().ftuePrologue,
-          "PC2: POST /admin/v1/tuning ftuePrologue=false round-trips");
+          "PC2: POST /admin/v1/tuning ignores ftuePrologue=false");
 
     const std::filesystem::path tmp = std::filesystem::temp_directory_path() / "soulwarden-pc2-solo-tuning.json";
     std::ofstream(tmp) << R"({"preset":"vanilla"})";

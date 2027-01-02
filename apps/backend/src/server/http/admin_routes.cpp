@@ -535,8 +535,8 @@ service::HttpResponse list_quest_support(const Services& services, const AdminAc
     if (!caller(access, context, refusal)) {
         return refusal;
     }
-    // Stage 1.8e: the support manifest of the quests (a reader).
-    return in_world(services, [](world::World& target) { return json_reply(200, commands::quest_support_json(target).dump()); });
+    // Stage 1.8e / Phase 21: computed off the world thread and cached so the 8 MB manifest never starves World::tick().
+    return json_reply(200, commands::cached_quest_support_json_text(services.world));
 }
 
 service::HttpResponse list_encounters(const Services& services, const AdminAccess& access, const RouteContext& context) {
@@ -1296,6 +1296,558 @@ service::HttpResponse get_mounts(const Services& services, const AdminAccess& ac
             return message(wanted.empty() ? 400 : 404, wanted.empty() ? "give characterId=ID" : kNoCharacter);
         }
         return json_reply(200, mounts_json(target, *characterId).dump());
+    });
+}
+
+service::HttpResponse get_breaches(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    if (!caller(access, context, refusal)) {
+        return refusal;
+    }
+    return in_world(services, [](world::World& target) -> service::HttpResponse {
+        return json_reply(200, target.breaches().snapshot_json().dump());
+    });
+}
+
+service::HttpResponse post_breaches(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    if (!caller(access, context, refusal)) {
+        return refusal;
+    }
+    nlohmann::json body;
+    try {
+        body = context.request.body.empty() ? nlohmann::json::object() : nlohmann::json::parse(context.request.body);
+    } catch (const std::exception&) {
+        return json_reply(400, nlohmann::json{{"error", "invalid JSON body"}}.dump());
+    }
+    if (!body.is_object()) {
+        return json_reply(400, nlohmann::json{{"error", "body must be a JSON object"}}.dump());
+    }
+    const std::string action = body.value("action", std::string{});
+    return in_world(services, [action, body](world::World& target) -> service::HttpResponse {
+        if (action == "spawn") {
+            const std::uint16_t tid = static_cast<std::uint16_t>(body.value("territoryId", 0));
+            std::optional<world::BreachTier> tier;
+            if (body.contains("tier") && body["tier"].is_string()) {
+                const std::string t = body["tier"].get<std::string>();
+                if (t == "major") tier = world::BreachTier::major;
+                else if (t == "minor") tier = world::BreachTier::minor;
+                else return json_reply(400, nlohmann::json{{"error", "tier must be minor or major"}}.dump());
+            }
+            const auto id = target.breaches().spawn_breach(tid, tier);
+            if (!id) {
+                return json_reply(409, nlohmann::json{{"error", "could not spawn breach (creature data unavailable)"}}.dump());
+            }
+            nlohmann::json out = target.breaches().snapshot_json();
+            out["spawnedId"] = *id;
+            return json_reply(200, out.dump());
+        }
+        if (action == "rotate") {
+            const std::size_t spawned = target.breaches().rotate_now();
+            nlohmann::json out = target.breaches().snapshot_json();
+            out["rotatedSpawned"] = spawned;
+            return json_reply(200, out.dump());
+        }
+        if (action == "clear") {
+            const std::size_t cleared = target.breaches().clear_all();
+            nlohmann::json out = target.breaches().snapshot_json();
+            out["cleared"] = cleared;
+            return json_reply(200, out.dump());
+        }
+        return json_reply(400, nlohmann::json{{"error", "action must be spawn, rotate, or clear"}}.dump());
+    });
+}
+
+
+// Phase 21L: Client 22469132 stats-service.amazongames.com leaderboards HTTPS endpoint.
+service::HttpResponse stats_service_leaderboards(const Services& services, const RouteContext& context) {
+    const commands::QueryArguments query(context.request);
+    const std::string category = url_decode(query.text("category").value_or(""));
+    const std::string characterId = url_decode(query.text("characterId").value_or(""));
+    return in_world(services, [category, characterId](world::World& target) -> service::HttpResponse {
+        return json_reply(200, target.leaderboards().snapshot_json(category, characterId).dump());
+    });
+}
+
+service::HttpResponse get_leaderboards(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    if (!caller(access, context, refusal)) {
+        return refusal;
+    }
+    const commands::QueryArguments query(context.request);
+    const std::string category = url_decode(query.text("category").value_or(""));
+    const std::string characterId = url_decode(query.text("characterId").value_or(""));
+    return in_world(services, [category, characterId](world::World& target) -> service::HttpResponse {
+        return json_reply(200, target.leaderboards().snapshot_json(category, characterId).dump());
+    });
+}
+
+service::HttpResponse post_leaderboards(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    if (!caller(access, context, refusal)) {
+        return refusal;
+    }
+    nlohmann::json body;
+    try {
+        body = context.request.body.empty() ? nlohmann::json::object() : nlohmann::json::parse(context.request.body);
+    } catch (const std::exception&) {
+        return json_reply(400, nlohmann::json{{"error", "invalid JSON body"}}.dump());
+    }
+    if (!body.is_object()) {
+        return json_reply(400, nlohmann::json{{"error", "body must be a JSON object"}}.dump());
+    }
+    const std::string action = body.value("action", std::string{});
+    const std::string characterId = body.value("characterId", std::string{});
+    const std::string category = body.value("category", std::string{});
+    return in_world(services, [action, characterId, category, body](world::World& target) -> service::HttpResponse {
+        if (action == "record") {
+            const std::uint64_t delta = body.value("delta", std::uint64_t{1});
+            const std::string characterName = body.value("characterName", std::string{});
+            const auto res = target.leaderboards().record(characterId, category, delta, characterName);
+            nlohmann::json out = target.leaderboards().snapshot_json(category, characterId);
+            out["ok"] = res.ok;
+            out["error"] = res.error;
+            out["scoreAfter"] = res.scoreAfter;
+            return json_reply(res.ok ? 200 : 400, out.dump());
+        }
+        if (action == "claim_reward") {
+            const std::string tier = body.value("tier", std::string{});
+            const auto res = target.leaderboards().claim_reward(characterId, category, tier);
+            nlohmann::json out = target.leaderboards().snapshot_json(category, characterId);
+            out["ok"] = res.ok;
+            out["error"] = res.error;
+            out["coinAwarded"] = res.coinAwarded;
+            out["seasonXpAwarded"] = res.seasonXpAwarded;
+            return json_reply(res.ok ? 200 : 400, out.dump());
+        }
+        if (action == "rotate") {
+            const auto res = target.leaderboards().rotate();
+            nlohmann::json out = target.leaderboards().snapshot_json();
+            out["ok"] = res.ok;
+            out["rotationId"] = res.rotationId;
+            return json_reply(res.ok ? 200 : 400, out.dump());
+        }
+        return json_reply(400, nlohmann::json{{"error", "unknown action"}}.dump());
+    });
+}
+
+service::HttpResponse get_music(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    if (!caller(access, context, refusal)) {
+        return refusal;
+    }
+    const commands::QueryArguments query(context.request);
+    const std::string characterId = url_decode(query.text("characterId").value_or(""));
+    return in_world(services, [characterId](world::World& target) -> service::HttpResponse {
+        return json_reply(200, target.music().snapshot_json(characterId).dump());
+    });
+}
+
+service::HttpResponse post_music(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    if (!caller(access, context, refusal)) {
+        return refusal;
+    }
+    nlohmann::json body;
+    try {
+        body = context.request.body.empty() ? nlohmann::json::object() : nlohmann::json::parse(context.request.body);
+    } catch (const std::exception&) {
+        return json_reply(400, nlohmann::json{{"error", "invalid JSON body"}}.dump());
+    }
+    if (!body.is_object()) {
+        return json_reply(400, nlohmann::json{{"error", "body must be a JSON object"}}.dump());
+    }
+    const std::string action = body.value("action", std::string{});
+    const std::string characterId = body.value("characterId", std::string{});
+    if (characterId.empty()) {
+        return json_reply(400, nlohmann::json{{"error", "characterId is required"}}.dump());
+    }
+    return in_world(services, [action, characterId, body](world::World& target) -> service::HttpResponse {
+        if (action == "perform") {
+            const std::string songId = body.value("songId", std::string{"windwards_calling"});
+            const std::string instrument = body.value("instrument", std::string{"flute"});
+            const std::string difficulty = body.value("difficulty", std::string{"skilled"});
+            const std::string buffKey = body.value("buffKey", std::string{"territory_standing"});
+            const std::uint32_t rating = body.value("rating", 4U);
+            const auto res = target.music().perform(characterId, songId, instrument, difficulty, buffKey, rating);
+            nlohmann::json out = target.music().snapshot_json(characterId);
+            out["ok"] = res.ok;
+            out["error"] = res.error;
+            out["statusId"] = res.statusId;
+            out["statusAppliedLive"] = res.statusAppliedLive;
+            out["musicianXpAwarded"] = res.musicianXpAwarded;
+            out["musicianRank"] = res.musicianRank;
+            out["seasonXpAwarded"] = res.seasonXpAwarded;
+            return json_reply(res.ok ? 200 : 400, out.dump());
+        }
+        if (action == "unlock_song") {
+            const std::string songId = body.value("songId", std::string{});
+            const auto res = target.music().unlock_song(characterId, songId);
+            nlohmann::json out = target.music().snapshot_json(characterId);
+            out["ok"] = res.ok;
+            out["error"] = res.error;
+            return json_reply(res.ok ? 200 : 400, out.dump());
+        }
+        if (action == "clear_buff") {
+            const auto res = target.music().clear_buff(characterId);
+            nlohmann::json out = target.music().snapshot_json(characterId);
+            out["ok"] = res.ok;
+            out["error"] = res.error;
+            return json_reply(res.ok ? 200 : 400, out.dump());
+        }
+        if (action == "emote") {
+            const std::string emote = body.value("emote", std::string{"dance"});
+            const auto res = target.music().perform_emote(characterId, emote);
+            nlohmann::json out = target.music().snapshot_json(characterId);
+            out["ok"] = res.ok;
+            out["error"] = res.error;
+            out["emote"] = emote;
+            return json_reply(res.ok ? 200 : 400, out.dump());
+        }
+        return json_reply(400, nlohmann::json{{"error", "unknown action"}}.dump());
+    });
+}
+
+service::HttpResponse get_mail(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    if (!caller(access, context, refusal)) {
+        return refusal;
+    }
+    const commands::QueryArguments query(context.request);
+    const std::string characterId = url_decode(query.text("characterId").value_or(""));
+    return in_world(services, [characterId](world::World& target) -> service::HttpResponse {
+        return json_reply(200, target.mail().snapshot_json(characterId).dump());
+    });
+}
+
+service::HttpResponse post_mail(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    if (!caller(access, context, refusal)) {
+        return refusal;
+    }
+    nlohmann::json body;
+    try {
+        body = context.request.body.empty() ? nlohmann::json::object() : nlohmann::json::parse(context.request.body);
+    } catch (const std::exception&) {
+        return json_reply(400, nlohmann::json{{"error", "invalid JSON body"}}.dump());
+    }
+    if (!body.is_object()) {
+        return json_reply(400, nlohmann::json{{"error", "body must be a JSON object"}}.dump());
+    }
+    const std::string action = body.value("action", std::string{});
+    return in_world(services, [action, body](world::World& target) -> service::HttpResponse {
+        if (action == "send_system") {
+            const std::string recipientId = body.value("recipientId", std::string{});
+            const std::string senderName = body.value("senderName", std::string{"Soulwarden Post"});
+            const std::string subject = body.value("subject", std::string{});
+            const std::string msgBody = body.value("body", std::string{});
+            const std::uint64_t coinCents = body.value("coinCents", std::uint64_t{0});
+            const std::string itemId = body.value("itemId", std::string{});
+            const std::uint32_t itemQuantity = body.value("itemQuantity", 0U);
+            std::optional<std::uint32_t> gs;
+            if (body.contains("itemGearScore") && body["itemGearScore"].is_number_unsigned()) {
+                gs = body["itemGearScore"].get<std::uint32_t>();
+            }
+            const auto res =
+                target.mail().send_system(recipientId, senderName, subject, msgBody, coinCents, itemId, itemQuantity, gs);
+            nlohmann::json out = target.mail().snapshot_json(recipientId);
+            out["ok"] = res.ok;
+            out["error"] = res.error;
+            out["mailId"] = res.mailId;
+            return json_reply(res.ok ? 200 : 400, out.dump());
+        }
+        if (action == "send") {
+            const std::string senderId = body.value("senderId", std::string{});
+            const std::string recipientId = body.value("recipientId", std::string{});
+            const std::string subject = body.value("subject", std::string{});
+            const std::string msgBody = body.value("body", std::string{});
+            const std::uint64_t coinCents = body.value("coinCents", std::uint64_t{0});
+            const std::string itemId = body.value("itemId", std::string{});
+            const std::uint32_t itemQuantity = body.value("itemQuantity", 0U);
+            std::optional<std::uint32_t> gs;
+            if (body.contains("itemGearScore") && body["itemGearScore"].is_number_unsigned()) {
+                gs = body["itemGearScore"].get<std::uint32_t>();
+            }
+            const auto res =
+                target.mail().send_player(senderId, recipientId, subject, msgBody, coinCents, itemId, itemQuantity, gs);
+            nlohmann::json out = target.mail().snapshot_json(recipientId);
+            out["ok"] = res.ok;
+            out["error"] = res.error;
+            out["mailId"] = res.mailId;
+            return json_reply(res.ok ? 200 : 400, out.dump());
+        }
+        const std::string characterId = body.value("characterId", std::string{});
+        const std::uint64_t mailId = body.value("mailId", std::uint64_t{0});
+        if (action == "read") {
+            const auto res = target.mail().mark_read(characterId, mailId);
+            nlohmann::json out = target.mail().snapshot_json(characterId);
+            out["ok"] = res.ok;
+            out["error"] = res.error;
+            return json_reply(res.ok ? 200 : 400, out.dump());
+        }
+        if (action == "claim") {
+            const auto res = target.mail().claim(characterId, mailId);
+            nlohmann::json out = target.mail().snapshot_json(characterId);
+            out["ok"] = res.ok;
+            out["error"] = res.error;
+            out["coinClaimed"] = res.coinClaimed;
+            out["itemsClaimed"] = res.itemsClaimed;
+            return json_reply(res.ok ? 200 : 400, out.dump());
+        }
+        if (action == "claim_all") {
+            const auto res = target.mail().claim_all(characterId);
+            nlohmann::json out = target.mail().snapshot_json(characterId);
+            out["ok"] = res.ok;
+            out["error"] = res.error;
+            out["coinClaimed"] = res.coinClaimed;
+            out["itemsClaimed"] = res.itemsClaimed;
+            out["claimedCount"] = res.claimedCount;
+            return json_reply(res.ok ? 200 : 400, out.dump());
+        }
+        if (action == "delete") {
+            const bool force = body.value("force", false);
+            const auto res = target.mail().remove(characterId, mailId, force);
+            nlohmann::json out = target.mail().snapshot_json(characterId);
+            out["ok"] = res.ok;
+            out["error"] = res.error;
+            return json_reply(res.ok ? 200 : 400, out.dump());
+        }
+        return json_reply(400, nlohmann::json{{"error", "unknown action"}}.dump());
+    });
+}
+
+service::HttpResponse get_seasons(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    if (!caller(access, context, refusal)) {
+        return refusal;
+    }
+    const commands::QueryArguments query(context.request);
+    const std::string characterId = url_decode(query.text("characterId").value_or(""));
+    return in_world(services, [characterId](world::World& target) -> service::HttpResponse {
+        return json_reply(200, target.seasons().snapshot_json(characterId).dump());
+    });
+}
+
+service::HttpResponse post_quests(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    const auto adminSteam = caller(access, context, refusal);
+    if (!adminSteam) {
+        return refusal;
+    }
+    nlohmann::json body;
+    try {
+        body = context.request.body.empty() ? nlohmann::json::object() : nlohmann::json::parse(context.request.body);
+    } catch (const std::exception&) {
+        return json_reply(400, nlohmann::json{{"error", "invalid JSON body"}}.dump());
+    }
+    if (!body.is_object()) {
+        return json_reply(400, nlohmann::json{{"error", "body must be a JSON object"}}.dump());
+    }
+    const std::string action = body.value("action", std::string{});
+    if (action != "complete_step") {
+        return json_reply(400, nlohmann::json{{"error", "unsupported action (expected complete_step)"}}.dump());
+    }
+    const std::string characterId = body.value("characterId", std::string{});
+    const std::string objectiveId = body.value("objectiveId", std::string{});
+    if (characterId.empty() || objectiveId.empty()) {
+        return json_reply(400, nlohmann::json{{"error", "characterId and objectiveId are required"}}.dump());
+    }
+    std::optional<std::uint8_t> taskIndex;
+    if (body.contains("taskIndex") && !body["taskIndex"].is_null()) {
+        if (!body["taskIndex"].is_number_integer()) {
+            return json_reply(400, nlohmann::json{{"error", "taskIndex must be an integer"}}.dump());
+        }
+        const int raw = body["taskIndex"].get<int>();
+        if (raw < 0 || raw > 255) {
+            return json_reply(400, nlohmann::json{{"error", "taskIndex out of range (0..255)"}}.dump());
+        }
+        taskIndex = static_cast<std::uint8_t>(raw);
+    }
+    const std::string adminId = *adminSteam;
+    return in_world(services, [adminId, characterId, objectiveId, taskIndex](world::World& target) -> service::HttpResponse {
+        world::Entity* entity = target.find_character(characterId);
+        if (entity == nullptr) {
+            log::write("admin: quests complete_step REJECTED admin=%s character=%s objective=%s reason=character_not_in_world",
+                       adminId.c_str(), characterId.c_str(), objectiveId.c_str());
+            return json_reply(409, nlohmann::json{{"ok", false}, {"error", "the character is not in the world"}}.dump());
+        }
+        const auto res = target.quests().admin_complete_step(*entity, objectiveId, taskIndex);
+        log::write("admin: quests complete_step admin=%s character=%s objective=%s taskIndex=%d taskId=%s ok=%d completed=%d error=%s",
+                   adminId.c_str(), characterId.c_str(),
+                   (res.objectiveId.empty() ? objectiveId : res.objectiveId).c_str(),
+                   taskIndex.has_value() ? static_cast<int>(*taskIndex) : static_cast<int>(res.taskIndex),
+                   res.taskId.c_str(), res.ok ? 1 : 0, res.objectiveCompleted ? 1 : 0, res.error.c_str());
+        nlohmann::json out{{"ok", res.ok},
+                           {"characterId", characterId},
+                           {"objectiveId", res.objectiveId.empty() ? objectiveId : res.objectiveId},
+                           {"taskIndex", res.taskIndex},
+                           {"taskId", res.taskId},
+                           {"objectiveCompleted", res.objectiveCompleted}};
+        if (!res.error.empty()) {
+            out["error"] = res.error;
+        }
+        return json_reply(res.ok ? 200 : 400, out.dump());
+    });
+}
+
+service::HttpResponse post_seasons(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    if (!caller(access, context, refusal)) {
+        return refusal;
+    }
+    nlohmann::json body;
+    try {
+        body = context.request.body.empty() ? nlohmann::json::object() : nlohmann::json::parse(context.request.body);
+    } catch (const std::exception&) {
+        return json_reply(400, nlohmann::json{{"error", "invalid JSON body"}}.dump());
+    }
+    if (!body.is_object()) {
+        return json_reply(400, nlohmann::json{{"error", "body must be a JSON object"}}.dump());
+    }
+    const std::string action = body.value("action", std::string{});
+    const std::string characterId = body.value("characterId", std::string{});
+    if (characterId.empty()) {
+        return json_reply(400, nlohmann::json{{"error", "characterId is required"}}.dump());
+    }
+    return in_world(services, [action, characterId, body](world::World& target) -> service::HttpResponse {
+        if (action == "award_xp") {
+            const std::uint64_t amount = body.value("amount", std::uint64_t{0});
+            const std::string source = body.value("source", std::string{"admin"});
+            const auto res = target.seasons().award_xp(characterId, amount, source);
+            nlohmann::json out = target.seasons().snapshot_json(characterId);
+            out["ok"] = res.ok;
+            out["grantedAmount"] = res.grantedAmount;
+            return json_reply(res.ok ? 200 : 400, out.dump());
+        }
+        if (action == "claim_level") {
+            const std::uint32_t level = body.value("level", 0U);
+            const std::string track = body.value("track", std::string{"free"});
+            const auto res = target.seasons().claim_level(characterId, level, track);
+            nlohmann::json out = target.seasons().snapshot_json(characterId);
+            out["ok"] = res.ok;
+            if (!res.error.empty()) {
+                out["error"] = res.error;
+            }
+            out["claim"] = {{"level", res.level}, {"track", res.track}, {"coinCents", res.coinCents},
+                            {"azoth", res.azoth}, {"standing", res.standing}, {"items", res.items}};
+            return json_reply(res.ok ? 200 : 400, out.dump());
+        }
+        if (action == "claim_all") {
+            const nlohmann::json summary = target.seasons().claim_all_available(characterId);
+            nlohmann::json out = target.seasons().snapshot_json(characterId);
+            out["ok"] = true;
+            out["claimSummary"] = summary;
+            return json_reply(200, out.dump());
+        }
+        if (action == "stamp_square") {
+            const std::uint32_t square = body.value("square", 99U);
+            const bool useWild = body.value("useWildStamp", false);
+            const auto res = target.seasons().stamp_square(characterId, square, useWild);
+            nlohmann::json out = target.seasons().snapshot_json(characterId);
+            out["ok"] = res.ok;
+            if (!res.error.empty()) {
+                out["error"] = res.error;
+            }
+            return json_reply(res.ok ? 200 : 400, out.dump());
+        }
+        if (action == "complete_card" || action == "new_card") {
+            const auto res = target.seasons().complete_card(characterId);
+            nlohmann::json out = target.seasons().snapshot_json(characterId);
+            out["ok"] = res.ok;
+            if (!res.error.empty()) {
+                out["error"] = res.error;
+            }
+            out["xpGranted"] = res.xpGranted;
+            return json_reply(res.ok ? 200 : 400, out.dump());
+        }
+        if (action == "reroll_card") {
+            const auto res = target.seasons().reroll_card(characterId);
+            nlohmann::json out = target.seasons().snapshot_json(characterId);
+            out["ok"] = res.ok;
+            return json_reply(res.ok ? 200 : 400, out.dump());
+        }
+        if (action == "claim_chapter") {
+            const std::uint32_t chapter = body.value("chapter", 0U);
+            const auto res = target.seasons().claim_chapter(characterId, chapter);
+            nlohmann::json out = target.seasons().snapshot_json(characterId);
+            out["ok"] = res.ok;
+            if (!res.error.empty()) {
+                out["error"] = res.error;
+            }
+            out["chapterReward"] = {{"chapter", res.chapter}, {"xpGranted", res.xpGranted},
+                                    {"coinCents", res.coinCents}, {"azoth", res.azoth}, {"items", res.items}};
+            return json_reply(res.ok ? 200 : 400, out.dump());
+        }
+        return json_reply(400, nlohmann::json{{"error", "action must be award_xp, claim_level, claim_all, stamp_square, complete_card, new_card, reroll_card, or claim_chapter"}}.dump());
+    });
+}
+
+service::HttpResponse get_invasions(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    if (!caller(access, context, refusal)) {
+        return refusal;
+    }
+    return in_world(services, [](world::World& target) -> service::HttpResponse {
+        return json_reply(200, target.invasions().snapshot_json().dump());
+    });
+}
+
+service::HttpResponse post_invasions(const Services& services, const AdminAccess& access, const RouteContext& context) {
+    service::HttpResponse refusal;
+    if (!caller(access, context, refusal)) {
+        return refusal;
+    }
+    nlohmann::json body;
+    try {
+        body = context.request.body.empty() ? nlohmann::json::object() : nlohmann::json::parse(context.request.body);
+    } catch (const std::exception&) {
+        return json_reply(400, nlohmann::json{{"error", "invalid JSON body"}}.dump());
+    }
+    if (!body.is_object()) {
+        return json_reply(400, nlohmann::json{{"error", "body must be a JSON object"}}.dump());
+    }
+    const std::string action = body.value("action", std::string{});
+    return in_world(services, [action, body](world::World& target) -> service::HttpResponse {
+        if (action == "opt_in" || action == "opt_out") {
+            std::string cid = body.value("characterId", std::string{});
+            if (cid.empty()) {
+                for (const auto& [eid, ent] : target.entities()) {
+                    (void)eid;
+                    if (ent.kind == world::EntityKind::player) {
+                        cid = ent.characterId;
+                        break;
+                    }
+                }
+            }
+            if (cid.empty()) {
+                return json_reply(400, nlohmann::json{{"error", "give characterId or have an online player"}}.dump());
+            }
+            const bool changed = action == "opt_in" ? target.invasions().opt_in(cid) : target.invasions().opt_out(cid);
+            nlohmann::json out = target.invasions().snapshot_json();
+            out["characterId"] = cid;
+            out["changed"] = changed;
+            return json_reply(200, out.dump());
+        }
+        if (action == "start") {
+            const std::uint16_t tid = static_cast<std::uint16_t>(body.value("territoryId", 6));
+            if (body.contains("characterId") && body["characterId"].is_string() && !body["characterId"].get<std::string>().empty()) {
+                (void)target.invasions().opt_in(body["characterId"].get<std::string>());
+            }
+            const auto id = target.invasions().start_invasion(tid);
+            if (!id) {
+                return json_reply(409, nlohmann::json{{"error", "could not start invasion (already active or creature data unavailable)"}}.dump());
+            }
+            nlohmann::json out = target.invasions().snapshot_json();
+            out["startedId"] = *id;
+            return json_reply(200, out.dump());
+        }
+        if (action == "stop") {
+            const bool stopped = target.invasions().stop_invasion();
+            nlohmann::json out = target.invasions().snapshot_json();
+            out["stopped"] = stopped;
+            return json_reply(200, out.dump());
+        }
+        return json_reply(400, nlohmann::json{{"error", "action must be opt_in, opt_out, start, or stop"}}.dump());
     });
 }
 
@@ -2350,6 +2902,9 @@ service::HttpResponse post_territory(const Services& services, const AdminAccess
     std::string characterId;
     std::uint64_t missionId = 0;
     std::uint32_t delta = 1;
+    std::uint32_t territoryLevel = 0;
+    std::uint32_t points = 0;
+    std::uint32_t projectCrc = 0;
     if (action == "activate_buff" || action == "deactivate_buff") {
         if (!read_u32(body, "territoryId", tid, 0U, parseErr) ||
             !read_string(body, "buffId", buffId, "", parseErr) ||
@@ -2390,10 +2945,21 @@ service::HttpResponse post_territory(const Services& services, const AdminAccess
             !read_u64(body, "missionId", missionId, 0ULL, parseErr)) {
             return message(400, parseErr);
         }
+    } else if (action == "set_territory_level") {
+        if (!read_u32(body, "territoryId", tid, 0U, parseErr) ||
+            !read_u32(body, "level", territoryLevel, 0U, parseErr)) {
+            return message(400, parseErr);
+        }
+    } else if (action == "contribute_project") {
+        if (!read_u32(body, "territoryId", tid, 0U, parseErr) ||
+            !read_u32(body, "points", points, 0U, parseErr) ||
+            !read_u32(body, "projectCrc", projectCrc, 0U, parseErr)) {
+            return message(400, parseErr);
+        }
     } else {
         return message(400, "unsupported territory action '" + action + "'");
     }
-    return in_world(services, [steamId = *steamId, action, tid, buffId, allSettlements, preset, stationId, tier, characterId, missionId, delta](world::World& target) {
+    return in_world(services, [steamId = *steamId, action, tid, buffId, allSettlements, preset, stationId, tier, characterId, missionId, delta, territoryLevel, points, projectCrc](world::World& target) {
         if (!characterId.empty() && !owns(target, steamId, characterId)) {
             return message(404, kNoCharacter);
         }
@@ -2414,6 +2980,14 @@ service::HttpResponse post_territory(const Services& services, const AdminAccess
             res = target.territory().progress_mission(characterId, missionId, delta);
         } else if (action == "complete_mission") {
             res = target.territory().complete_mission(characterId, missionId);
+        } else if (action == "set_territory_level") {
+            if (territoryLevel > world::territory_progression::kMaxTerritoryLevel) {
+                res.error = world::TerritoryError::badTerritoryLevel;
+            } else {
+                res = target.territory().set_territory_level(tid, static_cast<std::uint8_t>(territoryLevel));
+            }
+        } else if (action == "contribute_project") {
+            res = target.territory().contribute_project(tid, projectCrc, points);
         }
 
         if (!res.ok()) {
@@ -2431,6 +3005,15 @@ service::HttpResponse post_territory(const Services& services, const AdminAccess
             reply["xpAwarded"] = res.xpAwarded;
             reply["standingAwarded"] = res.standingAwarded;
             reply["coinAwarded"] = res.coinAwarded;
+        }
+        if (action == "set_territory_level" || action == "contribute_project") {
+            const auto snap = target.territory().progression_snapshot(tid);
+            reply["territoryId"] = tid;
+            reply["territoryLevel"] = snap.level;
+            reply["progressionPoints"] = snap.points;
+            reply["nextLevelPoints"] = snap.nextLevelPoints;
+            reply["activeProjectCount"] = snap.activeProjects.size();
+            reply["upgradeCount"] = snap.upgrades.size();
         }
         if (res.mission.has_value()) {
             reply["mission"] = {
@@ -2870,6 +3453,25 @@ void register_admin_routes(Router& router, const Services& services, const Admin
     router.add("POST", "", "/admin/v1/transmog", "admin.transmog_post", bind(post_transmog));
     router.add("GET", "", "/admin/v1/mounts", "admin.mounts_get", bind(get_mounts));
     router.add("POST", "", "/admin/v1/mounts", "admin.mounts_post", bind(post_mounts));
+    router.add("GET", "", "/admin/v1/breaches", "admin.breaches_get", bind(get_breaches));
+    router.add("POST", "", "/admin/v1/breaches", "admin.breaches_post", bind(post_breaches));
+    router.add("GET", "", "/admin/v1/invasions", "admin.invasions_get", bind(get_invasions));
+    router.add("POST", "", "/admin/v1/invasions", "admin.invasions_post", bind(post_invasions));
+    router.add("GET", "", "/admin/v1/seasons", "admin.seasons_get", bind(get_seasons));
+    router.add("POST", "", "/admin/v1/seasons", "admin.seasons_post", bind(post_seasons));
+    router.add("POST", "", "/admin/v1/quests", "admin.quests_post", bind(post_quests));
+    router.add("GET", "", "/admin/v1/leaderboards", "admin.leaderboards_get", bind(get_leaderboards));
+    router.add("POST", "", "/admin/v1/leaderboards", "admin.leaderboards_post", bind(post_leaderboards));
+    router.add("GET", "stats-service.amazongames.com", "/leaderboards", "stats.leaderboards_root",
+               [services](const RouteContext& context) { return stats_service_leaderboards(services, context); });
+    router.add("GET", "stats-service.amazongames.com", "/leaderboards/*", "stats.leaderboards_get",
+               [services](const RouteContext& context) { return stats_service_leaderboards(services, context); });
+    router.add("POST", "stats-service.amazongames.com", "/leaderboards/*", "stats.leaderboards_post",
+               [services](const RouteContext& context) { return stats_service_leaderboards(services, context); });
+    router.add("GET", "", "/admin/v1/music", "admin.music_get", bind(get_music));
+    router.add("POST", "", "/admin/v1/music", "admin.music_post", bind(post_music));
+    router.add("GET", "", "/admin/v1/mail", "admin.mail_get", bind(get_mail));
+    router.add("POST", "", "/admin/v1/mail", "admin.mail_post", bind(post_mail));
     router.add("GET", "", "/admin/v1/travel-network", "admin.travel_network_get", bind(get_travel_network));
     router.add("GET", "", "/admin/v1/mutators", "admin.mutators_get", bind(get_mutators));
     router.add("POST", "", "/admin/v1/mutators", "admin.mutators_post", bind(post_mutators));

@@ -176,7 +176,8 @@ QuestGameEvent read_game_event(const std::string& key, const EventCells& cells) 
     // Phase 17A: PvpXp / PVPXP and AzothSalt (paid into FactionState on PvP mission hand-in).
     for (const auto& [column, target] : {std::pair<const char*, std::uint64_t*>{"PvpXp", &event.pvpXp},
                                          std::pair<const char*, std::uint64_t*>{"PVPXP", &event.pvpXp},
-                                         std::pair<const char*, std::uint64_t*>{"AzothSalt", &event.azothSalt}}) {
+                                         std::pair<const char*, std::uint64_t*>{"AzothSalt", &event.azothSalt},
+                                         std::pair<const char*, std::uint64_t*>{"SeasonsXp", &event.seasonsXp}}) {
         if (const std::string text = trimmed(cell(cells, column)); !text.empty()) {
             const std::optional<double> value = whole_number(text);
             if (value && *value >= 0.0 && std::floor(*value) == *value && *value <= 1e9) {
@@ -187,7 +188,7 @@ QuestGameEvent read_game_event(const std::string& key, const EventCells& cells) 
         }
     }
     // The rewards with no owner in the backend yet (research quest-engine.md Q6; stage 1.8d and later).
-    for (const char* column : {"UmbralCurrency", "SeasonsXp", "CursedSilvers", "CursedCrowns"}) {
+    for (const char* column : {"UmbralCurrency", "CursedSilvers", "CursedCrowns"}) {
         const std::string text = trimmed(cell(cells, column));
         const std::optional<double> value = number(text);
         if (!text.empty() && (!value || *value != 0.0)) {

@@ -1,4 +1,5 @@
 #include "world/crafting.h"
+#include "world/storage_shed.h"
 
 #include <algorithm>
 #include <initializer_list>
@@ -930,8 +931,44 @@ CraftVerdict Crafting::request(SessionId session, const CraftRequest& request) {
     const CraftExperience experience = experience_of(*character, *recipe);
     CraftOutput largest = output;
     largest.quantity = output.quantity + yield.maxExtra;
+    // Phase 21N: count bag/quickslot quantities first; cover any shortfall from settlement storage sheds.
+    auto count_in_bag_and_quick = [](const Entity& ch, const std::string& itemId) -> std::uint64_t {
+        std::uint64_t total = 0;
+        for (const auto& slot : ch.bag.slots) {
+            if (slot.item && slot.item->itemId == itemId) {
+                total += slot.item->quantity;
+            }
+        }
+        for (const auto& [q, eq] : ch.equipment.slots) {
+            if (q >= paperdoll::kQuickFirst && q <= paperdoll::kQuickLast && eq.item && eq.item->itemId == itemId) {
+                total += eq.item->quantity;
+            }
+        }
+        return total;
+    };
+    bool usesStorage = false;
+    std::vector<CraftCost> bagPerJobCosts;
+    bagPerJobCosts.reserve(costs.size());
+    for (const CraftCost& cost : costs) {
+        const std::uint64_t needTotal = static_cast<std::uint64_t>(cost.quantity) * static_cast<std::uint64_t>(request.quantity);
+        const std::uint64_t inBag = count_in_bag_and_quick(*character, cost.itemId);
+        if (inBag < needTotal) {
+            const std::uint64_t inShed = m_world.storage_shed().count_item(character->characterId, cost.itemId);
+            if (inBag + inShed < needTotal) {
+                return refuse(CraftVerdict::missingMaterials, character, session, request, item_error_text(ItemError::missingMaterials));
+            }
+            usesStorage = true;
+            const std::uint32_t perJobBag = static_cast<std::uint32_t>(inBag / request.quantity);
+            if (perJobBag > 0) {
+                bagPerJobCosts.push_back(CraftCost{cost.itemId, perJobBag});
+            }
+        } else {
+            bagPerJobCosts.push_back(cost);
+        }
+    }
     // The plan of the whole batch on a copy, and the fee of the batch.
-    Inventory::Plan plan = m_world.inventory().plan_craft(character->characterId, costs, largest, request.quantity);
+    Inventory::Plan plan = m_world.inventory().plan_craft(
+        character->characterId, usesStorage ? bagPerJobCosts : costs, largest, request.quantity);
     m_counts.slotVisits += character->bag.slots.size() + (paperdoll::kQuickLast - paperdoll::kQuickFirst + 1);
     if (!plan.ok()) {
         const CraftVerdict refusal = plan.error == ItemError::missingMaterials ? CraftVerdict::missingMaterials
@@ -1095,12 +1132,43 @@ void Crafting::run(const std::string& characterId, std::uint64_t serial) {
                 m_counts.bucketVisits += roll.chances.size() + inputs.resources.size();
             }
         }
-        Inventory::Plan plan = m_world.inventory().plan_craft(characterId, costs, output, 1);
+        // Phase 21N: split each ingredient between bag/quickslots and settlement storage sheds.
+        std::vector<CraftCost> bagCosts;
+        std::vector<std::pair<std::string, std::uint32_t>> shedCosts;
+        bool storageMissing = false;
+        for (const CraftCost& cost : costs) {
+            std::uint64_t inBag = 0;
+            for (const auto& slot : character->bag.slots) {
+                if (slot.item && slot.item->itemId == cost.itemId) {
+                    inBag += slot.item->quantity;
+                }
+            }
+            for (const auto& [q, eq] : character->equipment.slots) {
+                if (q >= paperdoll::kQuickFirst && q <= paperdoll::kQuickLast && eq.item && eq.item->itemId == cost.itemId) {
+                    inBag += eq.item->quantity;
+                }
+            }
+            const std::uint32_t fromBag = static_cast<std::uint32_t>(std::min<std::uint64_t>(inBag, cost.quantity));
+            const std::uint32_t fromShed = cost.quantity - fromBag;
+            if (fromBag > 0) {
+                bagCosts.push_back(CraftCost{cost.itemId, fromBag});
+            }
+            if (fromShed > 0) {
+                if (m_world.storage_shed().count_item(characterId, cost.itemId) < fromShed) {
+                    storageMissing = true;
+                    break;
+                }
+                shedCosts.emplace_back(cost.itemId, fromShed);
+            }
+        }
+        Inventory::Plan plan = m_world.inventory().plan_craft(characterId, bagCosts, output, 1);
         m_counts.slotVisits += character->bag.slots.size() + (paperdoll::kQuickLast - paperdoll::kQuickFirst + 1);
         const std::uint64_t fee = fee_of(*recipe, job.chargeFee, job.done + 1) - fee_of(*recipe, job.chargeFee, job.done);
-        if (!plan.ok() || fee > character->wallet.coin) {
+        if (storageMissing || !plan.ok() || fee > character->wallet.coin) {
             log::write("world: craft batch of character %s: job %u of %u refused before its cost and its output: %s", characterId.c_str(),
-                       job.done + 1, job.total, plan.ok() ? "the character has less coin than the fee" : item_error_text(plan.error));
+                       job.done + 1, job.total,
+                       storageMissing ? item_error_text(ItemError::missingMaterials)
+                                      : (plan.ok() ? "the character has less coin than the fee" : item_error_text(plan.error)));
             end(*character, CraftEnd::jobRefused, true);
             return;
         }
@@ -1167,7 +1235,9 @@ void Crafting::run(const std::string& characterId, std::uint64_t serial) {
         bool stored = false;
         {
             state::Store::Batch batch(m_world.store());
-            stored = batch.open() && m_world.inventory().write(plan, coin) && ((experience == 0 && job.currencies.empty()) || m_world.skills().write(skills))
+            stored = batch.open() && m_world.inventory().write(plan, coin)
+                     && (shedCosts.empty() || m_world.storage_shed().consume_for_craft(characterId, shedCosts))
+                     && ((experience == 0 && job.currencies.empty()) || m_world.skills().write(skills))
                      && (!firstCraft || m_world.ownership().write_achievements(characterId, {job.firstCraft}))
                      && (!cooldown || m_world.store().write_craft_cooldown(characterId, state::CraftCooldownRow{cooldown->recipe, cooldown->used,
                                                                                                                 cooldown->endRunNs}))
@@ -1215,6 +1285,8 @@ void Crafting::run(const std::string& characterId, std::uint64_t serial) {
             const gamedata::ItemDefinition* made = m_world.options().itemCatalog->find(job.output);
             crafted.gearScore = made != nullptr ? m_world.inventory().craft_gear_score(*made, job.gearScore) : job.gearScore.value_or(0);
             m_world.quests().event(*character, crafted);
+            m_world.seasons().record_craft(characterId, 1);
+            m_world.leaderboards().record_craft(characterId, 1);
             character = m_world.find_character(characterId);
             if (character == nullptr || !character->craftJob) {
                 return;

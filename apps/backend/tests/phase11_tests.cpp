@@ -217,7 +217,7 @@ void lore_persistence(const Options& options) {
     {
         ix::Shop again(true, path.string(), true, true);
         again.enter();
-        check(again.host.store.schema_version() == 35, "P11C1: the schema version is 34");
+        check(again.host.store.schema_version() == 36, "P11C1: the schema version is 34");
         check(count_of(again.host.store.list_achievements(character), "Lore_unlock_Test_Page_01") == 1,
               "P11C1: the lore achievement stays after the database closes and opens again (relog)");
         if (std::filesystem::exists(data)) {

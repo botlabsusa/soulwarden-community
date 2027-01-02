@@ -363,12 +363,11 @@ void pb2_drain(const Options&) {
     check(xp() == beforeTuned + 200 && pool() == 280, "PB2: 50 XP x2 SoloTuning = 100, plus 100 rested bonus = 200, pool 380 -> 280");
     tuning.characterXpMultiplier = 1.0F;
     tuning.restedXpEnabled = false;
-    check(host.world->set_solo_tuning(tuning), "PB2: restedXpEnabled false");
-    const std::uint64_t beforeOff = xp();
+    check(host.world->set_solo_tuning(tuning) && host.world->solo_tuning().restedXpEnabled,
+          "PB2: restedXpEnabled=false is clamped to true");
+    const std::uint64_t beforeStillOn = xp();
     give(20);
-    check(xp() == beforeOff + 20 && pool() == 280, "PB2: restedXpEnabled=false: no bonus and no drain");
-    tuning.restedXpEnabled = true;
-    check(host.world->set_solo_tuning(tuning), "PB2: restedXpEnabled true again");
+    check(xp() == beforeStillOn + 40 && pool() == 260, "PB2: restedXpEnabled stays active (bonus + drain)");
 
     // Replication: the owner progression state carries restedExp.
     world::Entity entity;
@@ -381,7 +380,7 @@ void pb2_drain(const Options&) {
     host.run([&](world::World& w) {
         if (const world::Entity* e = w.find_character(id)) live = e->progression.restedExperience;
     });
-    check(live == 280, "PB2: the live entity pool follows the drains");
+    check(live == 260, "PB2: the live entity pool follows the drains");
     const world::Entity* snapshot = nullptr;
     (void)snapshot;
     world::Entity copy;
@@ -389,7 +388,7 @@ void pb2_drain(const Options&) {
         if (const world::Entity* e = w.find_character(id)) copy = *e;
     });
     const std::string liveHex = hex_text(server::rep::encode_progression_state(copy, server::rep::View::owner, host.clock));
-    check(liveHex.substr(liveHex.size() - 8) == "00000118", "PB2: the live character replicates restedExp 280 (" + liveHex + ")");
+    check(liveHex.substr(liveHex.size() - 8) == "00000104", "PB2: the live character replicates restedExp 260 (" + liveHex + ")");
 }
 
 // ---- PB3 ---------------------------------------------------------------------------------------------------------------

@@ -291,6 +291,11 @@ bool MissionData::load_text(const std::string& text) {
         project.type = cell(entry["cells"], "ProjectType");
         project.level = whole(cell(entry["cells"], "ProgressionLevel")).value_or(0);
         project.tier = whole(cell(entry["cells"], "CurrentTier")).value_or(0);
+        project.category = cell(entry["cells"], "ProgressionCategory");
+        project.progressionNeeded = whole(cell(entry["cells"], "TerritoryProgressionNeeded")).value_or(0);
+        project.prevProjectId = cell(entry["cells"], "PrevLevelProjectId");
+        project.nextProjectId = cell(entry["cells"], "NextLevelProjectId");
+        project.lifestyleBuffEffectId = cell(entry["cells"], "LifestyleBuffEffectId");
         if (!m_projectByCrc.emplace(project.crc, m_projects.size()).second) {
             return fail("two projects have the CRC-32 of " + project.id);
         }

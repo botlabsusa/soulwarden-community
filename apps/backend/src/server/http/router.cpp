@@ -46,6 +46,7 @@ service::HttpResponse Router::dispatch(const service::HttpRequest& request, std:
                 continue;
             }
             routeName = route.name;
+            service::set_http_route(&route.name);
             return route.handler(RouteContext{request, {}});
         }
         if (!route.host.empty() && request.host.find(route.host) == std::string::npos) {
@@ -75,6 +76,7 @@ service::HttpResponse Router::dispatch(const service::HttpRequest& request, std:
             continue;
         }
         routeName = route.name;
+        service::set_http_route(&route.name);
         return route.handler(context);
     }
     routeName = "unknown";

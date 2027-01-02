@@ -135,6 +135,12 @@ struct MissionProject {
     std::string type;
     std::uint32_t level{0};
     std::uint32_t tier{0};
+    /** Phase 21F: ProgressionCategory, TerritoryProgressionNeeded, chain links, and LifestyleBuffEffectId. */
+    std::string category;
+    std::uint32_t progressionNeeded{0};
+    std::string prevProjectId;
+    std::string nextProjectId;
+    std::string lifestyleBuffEffectId;
 };
 
 /**

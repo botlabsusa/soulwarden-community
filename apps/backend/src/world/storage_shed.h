@@ -114,6 +114,11 @@ public:
                                                   std::string_view sortMode = "slot") const;
     [[nodiscard]] std::vector<StorageShedSummary> all_sheds_summary(const std::string& characterId) const;
     [[nodiscard]] std::vector<state::StorageItemRow> search(const std::string& characterId, std::string_view query) const;
+    /** Phase 21N: total quantity of itemId held across all settlement storage sheds of characterId. */
+    [[nodiscard]] std::uint64_t count_item(const std::string& characterId, std::string_view itemId) const;
+    /** Phase 21N: deducts crafting ingredients across settlement storage sheds (caller holds Store::Batch). */
+    [[nodiscard]] bool consume_for_craft(const std::string& characterId,
+                                         const std::vector<std::pair<std::string, std::uint32_t>>& items);
 
     /** Atomically moves an item (or partial stack) from the player's bag into a settlement's Storage Shed. */
     [[nodiscard]] StorageOpResult deposit(const std::string& characterId,

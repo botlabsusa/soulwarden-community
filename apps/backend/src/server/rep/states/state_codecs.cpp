@@ -1,14 +1,17 @@
 #include "server/rep/states/state_codecs.h"
+#include "world/pvp_reward_track.h"
 
 #include <array>
 
 namespace soulwarden::backend::server::rep {
 
+static_assert(!world::kEnablePvpRewardTrackReplication, "Register slot 34 / 4913 in player_codecs() when enabling PvP reward track replication");
+
 std::span<const StateCodec> player_codecs() {
     // The client sorts the fragments of a record by their slot before it applies them (client
     // code at image RVA 0x15CE270). This sequence is the sequence of the stored bytes of the
     // tests.
-    static constexpr std::array<StateCodec, 37> codecs{{
+    static constexpr std::array<StateCodec, 44> codecs{{
         {world::ComponentKey::metadata, kMetadataSlot, kTypeGdeMetadataState, encode_metadata_state},
         {world::ComponentKey::player, kPlayerComponentSlot, kTypePlayerComponentState, encode_player_state},
         {world::ComponentKey::movement, kMovementSlot, kTypeMovementState, encode_movement_state},
@@ -68,6 +71,7 @@ std::span<const StateCodec> player_codecs() {
         // The quests (stage 1.8a): owner only, and only after the first 2709 of the session (live check L1: the readiness of slot 73
         // and the tracked list of slot 22 pin the objective on the HUD). In one record the client applies slot 22 before slot 66 (it
         // sorts by slot): live check L2 shows that the task change and a bit of the same change work in that order.
+        {world::ComponentKey::seasonsRewards, kSeasonsRewardsSlot, kTypeSeasonsRewardsState, encode_seasons_rewards_state, nullptr, true, nullptr, nullptr, true},
         {world::ComponentKey::seasons, kSeasonsSlot, kTypeSeasonsTrackedStatState, encode_seasons_state, nullptr, true, nullptr, nullptr, true},
         {world::ComponentKey::objectives, kObjectivesSlot, kTypeObjectivesState, encode_objectives_state, nullptr, true, nullptr, nullptr, true},
         // The faction (stage QG7): the owner gets its time and count of the last change, each observer the faction (the remote player
@@ -76,6 +80,20 @@ std::span<const StateCodec> player_codecs() {
         // The empty Social state (stage QG7): owner only, after the first 2709 (the friend list of the client: the faction poster of a
         // conversation reads it).
         {world::ComponentKey::social, kSocialSlot, kTypeSocialState, encode_social_state, nullptr, true, nullptr, nullptr, true},
+        // Phase 21D client wiring: GroupsComponentReplicatedState (slot 51, type 1994), owner only after first 2709.
+        {world::ComponentKey::groups, kGroupsSlot, kTypeGroupsState, encode_groups_state, nullptr, true, nullptr, nullptr, true},
+        // Phase 21E client wiring: PlayerGenericInviteReplicatedState (slot 58, type 3408), owner only after first 2709.
+        {world::ComponentKey::genericInvite, kGenericInviteSlot, kTypeGenericInviteState, encode_generic_invite_state, nullptr, true, nullptr, nullptr, true},
+        // Phase 21E client wiring: P2PTradeReplicatedState (slot 59, type 4251), owner only after first 2709.
+        {world::ComponentKey::p2pTrade, kP2PTradeSlot, kTypeP2PTradeState, encode_p2p_trade_state, nullptr, true, nullptr, nullptr, true},
+        // Phase 21H: GuildsComponentReplicatedState (slot 56, type 3147), owner only after first 2709.
+        {world::ComponentKey::guilds, kGuildsSlot, kTypeGuildsState, encode_guilds_state, nullptr, true, nullptr, nullptr, true},
+        // Phase 21G part B: PlayerHousingReplicatedState (slot 6, type 2768), owner only after first 2709.
+        {world::ComponentKey::playerHousing, kPlayerHousingSlot, kTypePlayerHousingState, encode_player_housing_state, nullptr, true, nullptr, nullptr, true},
+        // Phase 21S: QuickCourseComponentReplicatedState (slot 38, type 6044), owner only after first 2709.
+        {world::ComponentKey::quickCourse, kQuickCourseSlot, kTypeQuickCourseState, encode_quick_course_state, nullptr, true, nullptr, nullptr, true},
+        // Phase 21S: RewardTrackComponentReplicatedState (slot 34, type 4913) is intentionally omitted while
+        // world::kEnablePvpRewardTrackReplication is false (pending original reward/cost datasheet extraction).
         // The provider state of a mission board (stage QG6a): owner only, after the first open of a board in this world entry.
         {world::ComponentKey::objectiveInteractor, kObjectiveInteractorSlot, kTypeObjectiveInteractorState, encode_objective_interactor_state,
          nullptr, true},
@@ -176,13 +194,38 @@ std::uint32_t object_land_claim_slot(const world::Entity& entity) {
     return entity.object.world ? kLandClaimManagerSlot : 0;
 }
 
+std::uint32_t object_global_map_data_slot(const world::Entity& entity) {
+    return entity.object.world ? kGlobalMapDataManagerSlot : 0;
+}
+
+std::uint32_t object_war_data_slot(const world::Entity& entity) {
+    return entity.object.world ? kWarDataSlot : 0;
+}
+
+std::uint32_t object_group_data_slot(const world::Entity& entity) {
+    return entity.object.groupEntity ? kGroupDataSlot : 0;
+}
+
+std::uint32_t object_house_data_slot(const world::Entity& entity) {
+    return entity.object.houseDataEntity ? kHouseDataSlot : 0;
+}
+
 std::span<const StateCodec> object_codecs() {
     // The slot of each state is a value of the slice of the object (game data): one Interact fragment for each bound. A level object
     // has no place state, no BuildableController state, and no Ownership state (slot 0): the client has them from its level data.
-    static constexpr std::array<StateCodec, 10> codecs{{
+    static constexpr std::array<StateCodec, 14> codecs{{
         {world::ComponentKey::metadata, kMetadataSlot, kTypeGdeMetadataState, encode_metadata_state},
+        // Phase 21R: GlobalMapDataManager state of the world entity (type 3780, slot 1 of slices/globalgde; 0: not world entity).
+        {world::ComponentKey::globalMapData, 0, kTypeGlobalMapDataManagerState, encode_global_map_data_state, nullptr, false,
+         object_global_map_data_slot},
         // The LandClaimManager state of the world entity (stage QG6a): the claims of the towns (slot 2 of slices/globalgde; 0: not it).
         {world::ComponentKey::landClaims, 0, kTypeLandClaimManagerState, encode_land_claim_state, nullptr, false, object_land_claim_slot},
+        // Phase 21R: WarData state of the world entity (type 1739, slot 5 of slices/globalgde; 0: not world entity).
+        {world::ComponentKey::warData, 0, kTypeWarDataState, encode_war_data_state, nullptr, false, object_war_data_slot},
+        // Phase 21D client wiring: GroupDataComponentReplicatedState (type 942, slot 1) on spawned groupgde entities (0: not a group entity).
+        {world::ComponentKey::groupData, 0, kTypeGroupDataState, encode_group_data_state, nullptr, false, object_group_data_slot},
+        // Phase 21G part B: HouseDataReplicatedState (type 3663, slot 1) on spawned housedatamaster entities (0: not a house data entity).
+        {world::ComponentKey::houseData, 0, kTypeHouseDataState, encode_house_data_state, nullptr, false, object_house_data_slot},
         // The TerritoryInterface state of a mission board (stage QG6a): the projects of its town (the slot of its slice; 0: not a board).
         {world::ComponentKey::territoryInterface, 0, kTypeTerritoryInterfaceState, encode_territory_interface_state, nullptr, false,
          object_territory_slot},

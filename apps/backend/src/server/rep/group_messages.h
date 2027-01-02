@@ -1,9 +1,13 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
+#include <string>
 #include <optional>
 #include <span>
 #include <vector>
+
+#include "world/group_ping.h"
 
 namespace soulwarden::backend::server::rep {
 
@@ -29,6 +33,7 @@ inline constexpr std::uint32_t kTypeGroupSetLeader = 3502;
 inline constexpr std::uint32_t kTypeGroupSetIcon = 3504;
 inline constexpr std::uint32_t kTypeGroupSetColor = 3505;
 inline constexpr std::uint32_t kTypeGroupSetObjective = 3507;
+inline constexpr std::uint32_t kTypeGroupKick = 4514;
 
 // Server -> Client (GroupsComponentClientFacet):
 inline constexpr std::uint32_t kTypeGroupAllActivityLobbyCountsReply = 5459;
@@ -64,11 +69,56 @@ struct GroupLeaveRequest {
     std::uint32_t reason{0};
 };
 
+struct GroupInviteRequest {
+    std::uint64_t target{0};
+    std::uint64_t entity{0};
+    std::string targetIdOrName;
+    std::array<std::uint8_t, 16> uuid{};
+    bool isRaid{false};
+};
+
+struct GroupReplyInviteRequest {
+    std::uint64_t target{0};
+    std::uint64_t entity{0};
+    std::array<std::uint8_t, 16> inviteUuid{};
+    std::uint32_t reply{0}; // 1 = accept, else decline
+};
+
+struct GroupTargetRequest {
+    std::uint64_t target{0};
+    std::uint64_t entity{0};
+    std::string targetIdOrName;
+};
+
 struct GroupChooseRoleRequest {
     std::uint64_t target{0};
     std::uint64_t entity{0};
     std::uint8_t role{0};
 };
+
+// Phase 21T-B ping requests (client 22469132).
+struct GroupPingRequest {
+    GroupHeader header;
+    world::PingData ping;
+};
+
+struct GroupTargetPingRequest {
+    GroupHeader header;
+    std::uint64_t targetId{0};
+};
+
+// 2407: header + u8 type (0..14) + 3 * float32 + bool shout (0x3415db0 -> 0x34180e0).
+std::optional<GroupPingRequest> read_group_ping_request(std::span<const std::uint8_t> body);
+// 3490: header + u64 target (0x32ded10).
+std::optional<GroupTargetPingRequest> read_group_target_ping_request(std::span<const std::uint8_t> body);
+
+// Replicated ping fields of GroupDataComponentReplicatedState (942).
+std::vector<std::uint8_t> write_ping_data(const world::PingData& ping);
+std::vector<std::uint8_t> write_leader_ping_data(const world::LeaderPingData& ping);
+std::vector<std::uint8_t> write_target_ping_data(const world::TargetPingData& ping);
+std::optional<world::PingData> read_ping_data(std::span<const std::uint8_t> data);
+std::optional<world::LeaderPingData> read_leader_ping_data(std::span<const std::uint8_t> data);
+std::optional<world::TargetPingData> read_target_ping_data(std::span<const std::uint8_t> data);
 
 // Reads the 16-byte header (accepts trailing fields for requests whose payload we don't need).
 std::optional<GroupHeader> read_group_header(std::span<const std::uint8_t> body);
@@ -78,6 +128,12 @@ std::optional<GroupHeader> read_group_header_only(std::span<const std::uint8_t> 
 std::optional<GroupActivityRequest> read_group_activity_request(std::span<const std::uint8_t> body);
 // Reads 2252 RequestLeaveGroup (header + u32 reason).
 std::optional<GroupLeaveRequest> read_group_leave_request(std::span<const std::uint8_t> body);
+// Reads 3492 RequestGroupInvite (header + string targetIdOrName + 16-byte UUID + bool isRaid).
+std::optional<GroupInviteRequest> read_group_invite_request(std::span<const std::uint8_t> body);
+// Reads 3495 RequestReplyToGroupInvite (header + 16-byte inviteUuid + u32 reply).
+std::optional<GroupReplyInviteRequest> read_group_reply_invite_request(std::span<const std::uint8_t> body);
+// Reads 3502 RequestSetGroupLeader / 4514 RequestInitiateKickVotePlayer (header + string targetIdOrName).
+std::optional<GroupTargetRequest> read_group_target_request(std::span<const std::uint8_t> body);
 // Reads 5390 RequestChooseRole (header + u8 role).
 std::optional<GroupChooseRoleRequest> read_group_choose_role_request(std::span<const std::uint8_t> body);
 

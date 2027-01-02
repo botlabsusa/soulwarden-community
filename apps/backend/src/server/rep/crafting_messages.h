@@ -83,6 +83,10 @@ struct StorageSearchItem {
 [[nodiscard]] hub::Bytes storage_search_result_body(std::uint64_t target, std::uint64_t entity, const std::array<std::uint8_t, 16>& uuid,
                                                     std::span<const StorageSearchItem> items = {});
 
+/** @return The body of 7047 OnStorageSearchResponseReady (header, searchUuid:16, ready:u8 = 1; client 22469132 0x2cd6bf0). */
+[[nodiscard]] hub::Bytes storage_search_ready_body(std::uint64_t target, std::uint64_t entity, const std::array<std::uint8_t, 16>& uuid,
+                                                   bool ready = true);
+
 /** @return The body of 7048 ReceiveStorageSearchItems (header, uuid, indexed polymorphic items, page u32, done bool). */
 [[nodiscard]] hub::Bytes storage_search_items_body(std::uint64_t target, std::uint64_t entity, const std::array<std::uint8_t, 16>& uuid,
                                                    std::span<const StorageSearchItem> items, std::uint32_t page = 0, bool done = true);

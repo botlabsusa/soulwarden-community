@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdarg>
 #include <cstdio>
+#include <cstring>
 #include <ctime>
 #include <mutex>
 
@@ -26,15 +27,87 @@ void open(const std::string& path) {
     g_file = std::fopen(path.c_str(), "ab");
 }
 
+namespace {
+
+bool url_end(char c) {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '"' || c == '\'' || c == '<' || c == '>'
+           || c == ')';
+}
+
+char ascii_lower(char c) {
+    return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+}
+
+} // namespace
+
+std::string without_url_queries(const std::string& text) {
+    if (text.find('?') == std::string::npos) {
+        return text;
+    }
+    static constexpr const char* kSchemes[] = {"http://", "https://", "ws://", "wss://"};
+    std::string output;
+    output.reserve(text.size());
+    std::size_t i = 0;
+    while (i < text.size()) {
+        std::size_t scheme = 0;
+        const char first = ascii_lower(text[i]);
+        if (first == 'h' || first == 'w') {
+            for (const char* candidate : kSchemes) {
+                const std::size_t n = std::strlen(candidate);
+                if (i + n > text.size()) {
+                    continue;
+                }
+                bool same = true;
+                for (std::size_t j = 0; j < n && same; ++j) {
+                    same = ascii_lower(text[i + j]) == candidate[j];
+                }
+                if (same) {
+                    scheme = n;
+                    break;
+                }
+            }
+        }
+        if (scheme == 0) {
+            output += text[i++];
+            continue;
+        }
+        std::size_t end = i + scheme;
+        while (end < text.size() && !url_end(text[end])) {
+            if (text[end] == '?' && text.compare(end, 15, "?(not recorded)") == 0) {
+                break;
+            }
+            ++end;
+        }
+        const std::size_t query = text.substr(i, end - i).find('?');
+        if (query == std::string::npos) {
+            output.append(text, i, end - i);
+        } else {
+            output.append(text, i, query);
+            output += "?(not recorded)";
+        }
+        i = end;
+    }
+    return output;
+}
+
 void write(const char* format, ...) {
     char body[4096];
     va_list arguments;
     va_start(arguments, format);
     const int length = std::vsnprintf(body, sizeof(body), format, arguments);
     va_end(arguments);
-    if (t_mark != nullptr && length >= 0) {
+    int written = length;
+    if (length >= 0 && std::strchr(body, '?') != nullptr && std::strstr(body, "://") != nullptr) {
+        const std::string original(body);
+        const std::string cleaned = without_url_queries(original);
+        if (cleaned != original) {
+            std::snprintf(body, sizeof(body), "%s", cleaned.c_str());
+            written = static_cast<int>(cleaned.size());
+        }
+    }
+    if (t_mark != nullptr && written >= 0) {
         // The mark is at the end of the line: tools find the start of a line by its text.
-        const std::size_t used = std::min(static_cast<std::size_t>(length), sizeof(body) - 1);
+        const std::size_t used = std::min(static_cast<std::size_t>(written), sizeof(body) - 1);
         std::snprintf(body + used, sizeof(body) - used, "%s", t_mark->c_str());
     }
 

@@ -111,14 +111,27 @@ hub::Bytes encode_land_claim_state(const world::Entity& entity, View view, const
     zero_vector(state, kInfluenceRaceStart, version, count, 8);
     hub::Writer& progression = full_vector(state, kProgression, version, count);
     for (const world::LandClaim& claim : claims) {
-        progression.size(0); // territoryUpgrades
-        progression.size(static_cast<std::uint32_t>(claim.projects.size()));
-        for (const std::uint32_t project : claim.projects) {
-            progression.u32(project);
-            progression.u8(kAlwaysAvailable);
-            progression.u32(kActive);
+        progression.size(static_cast<std::uint32_t>(claim.upgrades.size()));
+        for (const world::LandClaimUpgrade& up : claim.upgrades) {
+            progression.u32(up.category);
+            progression.u8(up.level);
         }
-        progression.u8(claim.level); // territoryLevel (Phase 20B-1: 0, no town project level on the server)
+        if (!claim.activeProjects.empty()) {
+            progression.size(static_cast<std::uint32_t>(claim.activeProjects.size()));
+            for (const world::LandClaimProject& proj : claim.activeProjects) {
+                progression.u32(proj.projectId);
+                progression.u8(proj.progressionType);
+                progression.u32(proj.activeState);
+            }
+        } else {
+            progression.size(static_cast<std::uint32_t>(claim.projects.size()));
+            for (const std::uint32_t project : claim.projects) {
+                progression.u32(project);
+                progression.u8(kAlwaysAvailable);
+                progression.u32(kActive);
+            }
+        }
+        progression.u8(claim.level);
     }
     hub::Writer& owners = full_vector(state, kOwner, version, count);
     for (const world::LandClaim& claim : claims) {

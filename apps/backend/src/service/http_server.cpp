@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
@@ -63,6 +64,46 @@ bool send_all(net::Socket socket, const std::string& data) {
     return true;
 }
 
+thread_local const std::string* t_httpRoute = nullptr;
+
+std::string short_text(std::string text, std::size_t limit = 200) {
+    if (text.size() > limit) {
+        text.resize(limit);
+        text += "...";
+    }
+    for (char& c : text) {
+        const auto value = static_cast<unsigned char>(c);
+        if (value < 32 || value == 127) {
+            c = '_';
+        }
+    }
+    return text;
+}
+
+std::string peer_of(net::Socket socket) {
+    sockaddr_in address{};
+#if defined(_WIN32)
+    int size = sizeof(address);
+#else
+    socklen_t size = sizeof(address);
+#endif
+    char text[INET_ADDRSTRLEN]{};
+    if (getpeername(socket, reinterpret_cast<sockaddr*>(&address), &size) != 0
+        || address.sin_family != AF_INET
+        || inet_ntop(AF_INET, &address.sin_addr, text, sizeof(text)) == nullptr) {
+        return "unknown";
+    }
+    return std::string(text) + ":" + std::to_string(ntohs(address.sin_port));
+}
+
+std::string error_context(net::Socket socket, const HttpRequest& request) {
+    const std::string handler = t_httpRoute != nullptr ? *t_httpRoute : std::string("HttpServer::serve");
+    return "handler=" + short_text(handler)
+           + " request=\"" + short_text(request.method, 20) + " "
+           + short_text(request.target.substr(0, request.target.find_first_of("?#"))) + "\""
+           + " peer=" + peer_of(socket);
+}
+
 const char* reason(int status) {
     switch (status) {
     case 200: return "OK";
@@ -79,33 +120,53 @@ const char* reason(int status) {
 }
 
 /** Decodes a chunked body that is complete in the buffer. @return False when more data is needed. */
-bool decode_chunked(const std::string& buffer, std::size_t offset, std::string& body, std::size_t& consumed) {
+enum class ChunkedState { incomplete, complete, invalid };
+
+ChunkedState decode_chunked(const std::string& buffer, std::size_t offset, std::string& body, std::size_t& consumed) {
     body.clear();
     std::size_t position = offset;
     for (;;) {
         const std::size_t lineEnd = buffer.find("\r\n", position);
         if (lineEnd == std::string::npos) {
-            return false;
+            return ChunkedState::incomplete;
         }
-        const std::size_t size = std::strtoul(buffer.c_str() + position, nullptr, 16);
+        // Code review #408: the size must start with a hex digit (after optional spaces). strtoul would
+        // accept "-1" and read it as ULONG_MAX, and a huge size made position + size + 2 wrap.
+        std::size_t digits = position;
+        while (digits < lineEnd && (buffer[digits] == ' ' || buffer[digits] == '\t')) {
+            ++digits;
+        }
+        if (digits >= lineEnd || std::isxdigit(static_cast<unsigned char>(buffer[digits])) == 0) {
+            return ChunkedState::invalid;
+        }
+        errno = 0;
+        const unsigned long long size = std::strtoull(buffer.c_str() + digits, nullptr, 16);
         position = lineEnd + 2;
+        if (errno == ERANGE || size > kMaxBodyBytes || size > kMaxBodyBytes - body.size()) {
+            return ChunkedState::invalid;
+        }
         if (size == 0) {
             const std::size_t trailerEnd = buffer.find("\r\n", position);
             if (trailerEnd == std::string::npos) {
-                return false;
+                return ChunkedState::incomplete;
             }
             consumed = trailerEnd + 2;
-            return true;
+            return ChunkedState::complete;
         }
-        if (buffer.size() < position + size + 2) {
-            return false;
+        // Overflow-safe: size <= kMaxBodyBytes, so the sums cannot wrap.
+        if (buffer.size() < position || buffer.size() - position < size + 2) {
+            return ChunkedState::incomplete;
         }
-        body.append(buffer, position, size);
-        position += size + 2;
+        body.append(buffer, position, static_cast<std::size_t>(size));
+        position += static_cast<std::size_t>(size) + 2;
     }
 }
 
 } // namespace
+
+void set_http_route(const std::string* route) {
+    t_httpRoute = route;
+}
 
 std::string HttpRequest::header(const std::string& name) const {
     for (const auto& [key, value] : headers) {
@@ -168,7 +229,7 @@ void HttpServer::stop() {
     // The stop waits for each thread: a thread that runs uses this object, and the caller
     // destroys the object after the stop. A time limit only writes a line.
     while (!m_connectionsChanged.wait_for(lock, kConnectionStopLimit, [this] { return m_connections.empty(); })) {
-        log::write("http: %zu connection thread(s) still run after %lld s: the stop waits for them",
+        log::write("http: %zu connection thread(s) still run after %lld s: the stop waits for them handler=HttpServer::stop",
                    m_connections.size(),
                    static_cast<long long>(kConnectionStopLimit.count()));
     }
@@ -275,15 +336,62 @@ void HttpServer::serve(net::Socket socket) {
         const std::size_t bodyStart = headerEnd + 4;
         std::size_t consumed = bodyStart;
         if (equals_ignore_case(request.header("Transfer-Encoding"), "chunked")) {
-            while (!decode_chunked(buffer, bodyStart, request.body, consumed)) {
+            for (;;) {
+                const ChunkedState state = decode_chunked(buffer, bodyStart, request.body, consumed);
+                if (state == ChunkedState::complete) {
+                    break;
+                }
+                if (state == ChunkedState::invalid) {
+                    // Code review #408: a malformed chunked body fails the request; the connection closes.
+                    return;
+                }
                 if (buffer.size() > kMaxBodyBytes || !fill(socket, buffer)) {
                     return;
                 }
             }
         } else {
-            const std::size_t length = std::strtoull(request.header("Content-Length").c_str(), nullptr, 10);
-            if (length > kMaxBodyBytes) {
-                return;
+            const auto refuse = [&](const std::string& status) {
+                const std::string body = "{\"message\":\"" + status.substr(4) + "\"}";
+                send_all(socket, "HTTP/1.1 " + status + "\r\nContent-Type: application/json\r\nContent-Length: "
+                                     + std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+            };
+            const std::string* contentLength = nullptr;
+            for (const auto& [key, value] : request.headers) {
+                if (equals_ignore_case(key, "Content-Length")) {
+                    if (contentLength != nullptr && *contentLength != value) {
+                        refuse("400 Bad Request");
+                        return;
+                    }
+                    contentLength = &value;
+                }
+            }
+            std::size_t length = 0;
+            if (contentLength == nullptr) {
+                // POST, PUT and PATCH must say how long their content is. Other methods without a length have no body.
+                if (request.method == "POST" || request.method == "PUT" || request.method == "PATCH") {
+                    refuse("411 Length Required");
+                    return;
+                }
+            } else {
+                const std::string& text = *contentLength;
+                if (text.empty()) {
+                    refuse("400 Bad Request");
+                    return;
+                }
+                for (const char c : text) {
+                    if (c < '0' || c > '9') {
+                        refuse("400 Bad Request");
+                        return;
+                    }
+                    const std::size_t digit = static_cast<std::size_t>(c - '0');
+                    if (length > kMaxBodyBytes / 10) {
+                        return;
+                    }
+                    length = length * 10 + digit;
+                    if (length > kMaxBodyBytes) {
+                        return;
+                    }
+                }
             }
             while (buffer.size() < bodyStart + length) {
                 if (!fill(socket, buffer)) {
@@ -303,13 +411,22 @@ void HttpServer::serve(net::Socket socket) {
         // A handler that throws must not stop the process: this thread has no other handler
         // for an exception.
         HttpResponse response;
+        bool threw = false;
+        t_httpRoute = nullptr;
         try {
             response = m_handler(request);
         } catch (const std::exception& error) {
-            log::write("http: %s %s failed: %s", request.method.c_str(), request.path.c_str(), error.what());
+            threw = true;
+            log::write("http: %s %s failed: %s %s", short_text(request.method, 20).c_str(),
+                       short_text(request.target.substr(0, request.target.find_first_of("?#"))).c_str(),
+                       short_text(log::without_url_queries(error.what()), 500).c_str(),
+                       error_context(socket, request).c_str());
             response = HttpResponse{};
             response.status = 400;
             response.body = R"({"message":"Bad Request"})";
+        }
+        if (!threw && response.status >= 500) {
+            log::write("http: error status %d %s", response.status, error_context(socket, request).c_str());
         }
         std::string head = "HTTP/1.1 " + std::to_string(response.status) + " " + reason(response.status) + "\r\n";
         if (!response.contentType.empty()) {
@@ -320,8 +437,10 @@ void HttpServer::serve(net::Socket socket) {
         }
         head += "Content-Length: " + std::to_string(response.body.size()) + "\r\nConnection: keep-alive\r\n\r\n";
         if (!send_all(socket, head) || (!response.body.empty() && !send_all(socket, response.body))) {
+            t_httpRoute = nullptr;
             return;
         }
+        t_httpRoute = nullptr;
     }
 }
 

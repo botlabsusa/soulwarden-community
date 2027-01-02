@@ -204,6 +204,7 @@ OpenResult ItemContainers::open(Entity& character, std::uint32_t slot, const Ins
     context.characterLevel = character.progression.level;
     context.creatureLevel = character.progression.level;
     context.container = true;
+    context.globalRollMod = m_world.rewards().global_roll_mod(character);
     std::vector<LootDrop> drops;
     std::uint64_t coin = 0;
     for (std::uint32_t unit = 0; unit < quantity; ++unit) {

@@ -7,6 +7,8 @@
 #include "core/encoding/base64.h"
 #include "core/logging/log.h"
 #include "middleware/steam/local_ticket.h"
+#include "world/ownership.h"
+#include "world/world.h"
 #include "server/http/routes.h"
 #include "state/identity.h"
 #include "state/world.h"
@@ -68,7 +70,11 @@ void seed_character(const Services& services, const state::Account& account) {
     character.createdDate = state::now_iso8601();
     character.modifiedDate = character.createdDate;
     character.ftueCompleted = true;
-    switch (services.store.insert_character(character)) {
+    state::NewCharacterRows seedRows;
+    if (services.world.ownership().achievement_bit("S_hearthhome")) {
+        seedRows.achievements.push_back("S_hearthhome"); // Phase 21T-A: Trading Post unlock.
+    }
+    switch (services.store.insert_character(character, {}, seedRows)) {
     case state::InsertResult::inserted:
         log::write("omni: seeded character %s (%s) for account %s",
                    character.name.c_str(),

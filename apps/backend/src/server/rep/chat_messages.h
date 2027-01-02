@@ -22,9 +22,19 @@ namespace soulwarden::backend::server::rep {
 
 inline constexpr std::uint32_t kTypeSendChatMessage = 1291;
 inline constexpr std::uint32_t kTypeReceiveBatchedChatMessages = 293;
+inline constexpr std::uint32_t kTypeReceiveLocalizedSystemChatMessage = 1886;
 inline constexpr std::uint32_t kChatChannelArea = 0;
 inline constexpr std::uint32_t kChatChannelGlobal = 2;
+inline constexpr std::uint32_t kChatChannelCompany = 3;
+inline constexpr std::uint32_t kChatChannelGroup = 7;
 inline constexpr std::uint32_t kChatChannelWhisper = 11;
+inline constexpr std::uint32_t kChatChannelSystem = 12;
+inline constexpr std::uint32_t kChatChannelRecruitment = 14;
+inline constexpr std::uint32_t kChatChannelFaction = 17;
+
+/** Live-test flippable: plain-text fallback templates for 1886 whisper errors (can be switched to @ui_* keys). */
+inline constexpr const char* kWhisperErrorOfflinePrefix = "Player is offline or does not exist: ";
+inline constexpr const char* kWhisperErrorBlockedPrefix = "Unable to whisper player: ";
 inline constexpr std::size_t kChatBodyLimit = 320;
 inline constexpr std::size_t kChatRecipientLimit = 16;
 inline constexpr std::size_t kChatLinkLimit = 20;
@@ -46,11 +56,18 @@ struct ChatSend {
 
 [[nodiscard]] std::optional<ChatSend> read_chat_send(std::span<const std::uint8_t> body);
 
-/** True for Area (0) and Global (2), the only channels that are relayed. */
+/** True for relayed non-whisper channels: Area (0), Global (2), Company (3), Group (7), Recruitment (14), Faction (17). */
 [[nodiscard]] bool chat_channel_is_public(std::uint32_t channel);
 
 [[nodiscard]] std::vector<std::uint8_t> write_chat_batch(std::uint64_t target, std::uint64_t entity, const std::string& senderId,
-                                                        const std::string& senderName, std::uint32_t channel, const std::string& text);
+                                                        const std::string& senderName, std::uint32_t channel, const std::string& text,
+                                                        const std::string& recipientName = {});
+
+/** Phase 21A: 1886 ChatComponentClientFacet_ReceiveLocalizedSystemChatMessage (verified 0x3E5ED30 -> 0x7FC360 -> 0x7FC0C0). */
+[[nodiscard]] std::vector<std::uint8_t> write_localized_system_chat(
+    std::uint64_t target, std::uint64_t entity, const std::string& body, std::uint32_t channel = kChatChannelSystem,
+    const std::string& senderName = {}, const std::string& recipientName = {},
+    std::span<const std::pair<std::uint32_t, std::string>> params = {});
 
 /** Sliding window: at most 5 relayed lines in 5 seconds, per session. */
 class ChatRateLimit {

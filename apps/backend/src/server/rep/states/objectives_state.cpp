@@ -1,6 +1,7 @@
 #include "gamedata/quest_data.h"
 #include "server/rep/replication.h"
 #include "server/rep/states/state_codecs.h"
+#include "gamedata/season10_tables.h"
 
 // The two states of the quests (stage 1.8a, world/quests.h; docs/systems/quests.md; research quest-engine.md Q2, quests.md). Only the owner
 // gets them: the remote player slice has neither component. The session sends them only after the first message 2709 of its client
@@ -218,13 +219,156 @@ hub::Bytes encode_encounter_objectives_state(const world::Entity& entity, View v
     return state.finish();
 }
 
+hub::Bytes encode_seasons_rewards_state(const world::Entity& entity, View view, const world::WorldClock&) {
+    if (view != View::owner || !entity.seasonSnapshot.initialized) {
+        return {};
+    }
+    // Javelin::SeasonsRewardsReplicatedState (type 5485, slot 72, ctor 0x3DA8ED0, 1 group, chained field mask, 20 fields).
+    const auto& s = entity.seasonSnapshot;
+    const std::uint64_t seq = sequence_of(entity, world::ComponentKey::seasonsRewards);
+    StateWriter state(1);
+    // [0] cardTemplate : u8 (0x87A190)
+    state.field(0, 0).u8(s.cardTemplate);
+    // [1] claimedTasks : ReplicatedVector<u16> (0x2F9A420 -> 0x87A1C0)
+    {
+        hub::Writer& w = state.field(0, 1);
+        full_header(w, seq, s.claimedTasksMask.size());
+        for (std::uint16_t word : s.claimedTasksMask) {
+            w.u16(word);
+        }
+    }
+    // [2] stampedSquares : ReplicatedVector<u16> (0x2F9A420 -> 0x87A1C0)
+    {
+        hub::Writer& w = state.field(0, 2);
+        full_header(w, seq, 1);
+        w.u16(s.stampedMask);
+    }
+    // [3] wildStampedSquares : ReplicatedVector<u16> (0x2F9A420 -> 0x87A1C0)
+    {
+        hub::Writer& w = state.field(0, 3);
+        full_header(w, seq, 1);
+        w.u16(s.wildStampedMask);
+    }
+    // [4] rewardClaimed : bool (0x17B3CB0)
+    state.field(0, 4).boolean(s.rewardClaimed);
+    // [5] rerollCount : u8 (0x87A190)
+    state.field(0, 5).u8(s.rerollCount);
+    // [6] activitiesTasks : vector<u32> (0x27C56B0 -> size + u32 BE, no delta header)
+    {
+        hub::Writer& w = state.field(0, 6);
+        w.size(static_cast<std::uint32_t>(s.activitiesTasks.size()));
+        for (std::uint32_t taskCrc : s.activitiesTasks) {
+            w.u32(taskCrc);
+        }
+    }
+    // [7] cardCount : u16 BE (0x87A1C0)
+    state.field(0, 7).u16(s.cardCount);
+    // [8] wildStampCount : u16 BE (0x87A1C0)
+    state.field(0, 8).u16(s.wildStampCount);
+    // [9] wildStampAwardBound : u64 BE (0x87AD90)
+    state.field(0, 9).u64(s.wildStampAwardBound);
+    // [10] wildStampAwardsThisSession : u8 (0x87A190)
+    state.field(0, 10).u8(s.wildStampAwardsThisSession);
+    // [11] wildStampAwardRemaining : u16 BE (0x87A1C0)
+    state.field(0, 11).u16(s.wildStampAwardRemaining);
+    // [12] IsInitialized : bool (0x17B3CB0)
+    state.field(0, 12).boolean(true);
+    // [13] SeasonIds : ReplicatedVector<u32> (0x3779060 -> 0x87A220)
+    {
+        hub::Writer& w = state.field(0, 13);
+        full_header(w, seq, 1);
+        w.u32(s.seasonIdCrc);
+    }
+    // [14] SeasonBitmaskCount : ReplicatedVector<u8> (0x279DC70 -> 0x87A190)
+    {
+        hub::Writer& w = state.field(0, 14);
+        full_header(w, seq, 1);
+        w.u8(static_cast<std::uint8_t>(s.redeemBitmask.size()));
+    }
+    // [15] SeasonXpBySeason : ReplicatedVector<u64> (0x365E0D0 -> 0x87AD90)
+    {
+        hub::Writer& w = state.field(0, 15);
+        full_header(w, seq, 1);
+        w.u64(s.seasonXp);
+    }
+    // [16] RedeemBitmask : ReplicatedVector<u64> (0x365E0D0 -> 0x87AD90)
+    {
+        hub::Writer& w = state.field(0, 16);
+        full_header(w, seq, s.redeemBitmask.size());
+        for (std::uint64_t word : s.redeemBitmask) {
+            w.u64(word);
+        }
+    }
+    // [17] EscrowBitmask : ReplicatedVector<u64> (0x365E0D0 -> 0x87AD90)
+    {
+        hub::Writer& w = state.field(0, 17);
+        full_header(w, seq, s.redeemBitmask.size());
+        for (std::size_t i = 0; i < s.redeemBitmask.size(); ++i) {
+            w.u64(0);
+        }
+    }
+    // [18] ForeignEscrowBitmask : ReplicatedVector<u64> (0x365E0D0 -> 0x87AD90)
+    {
+        hub::Writer& w = state.field(0, 18);
+        full_header(w, seq, s.redeemBitmask.size());
+        for (std::size_t i = 0; i < s.redeemBitmask.size(); ++i) {
+            w.u64(0);
+        }
+    }
+    // [19] firstCharacterConnectTime : u64 BE (0x87AD90)
+    state.field(0, 19).u64(s.firstCharacterConnectTime);
+    return state.finish();
+}
+
 hub::Bytes encode_seasons_state(const world::Entity& entity, View view, const world::WorldClock&) {
     if (view != View::owner) {
         return {};
     }
-    (void)entity;
+    // MB::SeasonsRewardsTrackedStatComponentReplicatedState (type 5606, slot 73, ctor 0x3DD1460, 1 group, 5 fields).
     StateWriter state(1);
-    state.field(0, 0).boolean(true); // initialized
+    state.field(0, 0).boolean(true); // [0] initialized
+    if (!entity.seasonSnapshot.initialized) {
+        return state.finish();
+    }
+    const auto& s = entity.seasonSnapshot;
+    const std::uint64_t seq = sequence_of(entity, world::ComponentKey::seasons);
+    // [1] groupList : ReplicatedVector<u32> (0x3779060 -> 0x87A220)
+    {
+        hub::Writer& w = state.field(0, 1);
+        full_header(w, seq, 2);
+        w.u32(s.seasonIdCrc);
+        w.u32(gamedata::kActivitiesCurrentTasksGroupCrc);
+    }
+    // [2] groupCountList : ReplicatedVector<u16> (0x2F9A420 -> 0x87A1C0)
+    {
+        hub::Writer& w = state.field(0, 2);
+        full_header(w, seq, 2);
+        w.u16(static_cast<std::uint16_t>(s.journeyStats.size()));
+        w.u16(static_cast<std::uint16_t>(s.activityStats.size()));
+    }
+    const std::size_t totalStats = s.journeyStats.size() + s.activityStats.size();
+    // [3] groupStatIndex : ReplicatedVector<u16> (0x2F9A420 -> 0x87A1C0)
+    {
+        hub::Writer& w = state.field(0, 3);
+        full_header(w, seq, totalStats);
+        for (const auto& st : s.journeyStats) {
+            w.u16(st.statIndex);
+        }
+        for (const auto& st : s.activityStats) {
+            w.u16(st.statIndex);
+        }
+    }
+    // [4] groupStatValue : ReplicatedVector<u32> (0x2D97FA0 -> 0x87A220)
+    {
+        hub::Writer& w = state.field(0, 4);
+        full_header(w, seq, totalStats);
+        for (const auto& st : s.journeyStats) {
+            w.u32(st.value);
+        }
+        for (const auto& st : s.activityStats) {
+            w.u32(st.value);
+        }
+    }
     return state.finish();
 }
 

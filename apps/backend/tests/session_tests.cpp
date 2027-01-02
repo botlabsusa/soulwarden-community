@@ -91,7 +91,7 @@ void two_sessions(const Options&) {
         const Record& rb = recordB.records[0];
         note("fragments (slot, type) of A: " + order_of(ra));
         check(ra.interest == 1 && rb.interest == 1, "each session uses interest 1 for its own player");
-        check(order_of(ra) == "(0,10) (9,3935) (16,11) (41,15) (47,1652) (12,1195) (70,899) (27,129) (62,3183) (60,3786) (61,1755) (65,911) (67,3681) "
+        check(order_of(ra) == "(0,10) (9,3935) (16,11) (41,15) (47,1652) (12,1195) (19,3133) (70,899) (27,129) (62,3183) (60,3786) (61,1755) (65,911) (67,3681) "
                   "(42,4297) "
                   && order_of(rb) == order_of(ra),
               "14 fragments in the order metadata 0, player 9, movement 16, vitals 41, mana 47, appearance 12, progression 70, "

@@ -183,8 +183,10 @@ void p20m_open_and_waiver(const Options&) {
     TpShop shop;
     shop.enter();
     world::Entity& a = *shop.entity(kCharacterA);
-    check(std::find(a.achievements.begin(), a.achievements.end(), 2050U) == a.achievements.end(),
-          "P20M-2: character does not start with S_hearthhome");
+    check(std::find(a.achievements.begin(), a.achievements.end(), 2050U) != a.achievements.end(),
+          "P20M-2: Phase 21T-A grants S_hearthhome at world entry");
+    // Remove it in memory to keep proving the server fallback waiver.
+    a.achievements.erase(std::remove(a.achievements.begin(), a.achievements.end(), 2050U), a.achievements.end());
 
     // Open on InteractionKind::tradingPost -> accepted (3743 result 1).
     const std::size_t from1 = shop.clientA.got.size();

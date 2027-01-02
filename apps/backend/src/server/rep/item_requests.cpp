@@ -107,6 +107,24 @@ std::optional<SalvageRequest> read_salvage_request(std::span<const std::uint8_t>
     return request;
 }
 
+std::optional<BulkSalvageRequest> read_bulk_salvage_request(std::span<const std::uint8_t> body) {
+    hub::Reader reader(body);
+    BulkSalvageRequest request;
+    request.call = read_call(reader);
+    const std::uint32_t count = reader.size();
+    if (!reader.ok() || count == 0 || count > world::kMaxContainerSlots) {
+        return std::nullopt;
+    }
+    request.slots.reserve(count);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        request.slots.push_back(reader.u32());
+    }
+    if (!reader.ok() || reader.left() != 0) {
+        return std::nullopt;
+    }
+    return request;
+}
+
 std::optional<ComponentCall> read_component_call(std::span<const std::uint8_t> body) {
     hub::Reader reader(body);
     const ComponentCall call = read_call(reader);

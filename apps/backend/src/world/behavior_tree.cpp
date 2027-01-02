@@ -526,7 +526,12 @@ private:
         if (m_out.nodes.size() >= kMaxNodes) {
             return fail("the tree has more than " + std::to_string(kMaxNodes) + " nodes (with its subtrees)");
         }
-        const KindSpec& spec = *spec_of(value.at("node").get<std::string>());
+        const std::string kindName = value.at("node").get<std::string>();
+        const KindSpec* found = spec_of(kindName);
+        if (found == nullptr) {
+            return fail("unknown node \"" + kindName + "\"");
+        }
+        const KindSpec& spec = *found;
         const std::size_t index = m_out.nodes.size();
         Node node;
         node.kind = spec.kind;

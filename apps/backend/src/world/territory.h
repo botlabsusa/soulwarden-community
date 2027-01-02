@@ -10,10 +10,61 @@
 
 #include "gamedata/territory_data.h"
 #include "state/store.h"
+#include "world/entity.h"
 
 namespace soulwarden::backend::world {
 
 class World;
+
+/** Phase 21F: eTerritoryUpgradeType values verified against client build 22469132. */
+namespace territory_progression {
+inline constexpr std::uint8_t kTypeFortress = 1;
+inline constexpr std::uint8_t kTypeSettlement = 2;
+inline constexpr std::uint8_t kTypeLifestyle = 3;
+inline constexpr std::uint8_t kTypeWarPrep = 4;
+inline constexpr std::uint8_t kTypeWeakenInvasion = 5;
+inline constexpr std::uint8_t kTypeAlwaysAvailable = 6;
+inline constexpr std::uint8_t kTypeEvent = 7;
+
+inline constexpr std::uint32_t kStateActive = 0;
+
+/** Settlement progression categories (eTerritoryProgressionCategory). */
+inline constexpr std::uint32_t kCategoryNone = 0;
+inline constexpr std::uint32_t kCategoryBlacksmithing = 1;
+inline constexpr std::uint32_t kCategoryEngineering = 2;
+inline constexpr std::uint32_t kCategoryOutfitting = 3;
+inline constexpr std::uint32_t kCategoryCooking = 4;
+inline constexpr std::uint32_t kCategoryAlchemy = 5;
+inline constexpr std::uint32_t kCategoryCarpentry = 6;
+inline constexpr std::uint32_t kCategoryMasonry = 7;
+inline constexpr std::uint32_t kCategoryWeaving = 8;
+inline constexpr std::uint32_t kCategoryTanning = 9;
+inline constexpr std::uint32_t kCategorySmelting = 10;
+
+inline constexpr std::uint8_t kMaxTerritoryLevel = 10;
+inline constexpr const char* kMetadataKey = "territory_progression_v1";
+} // namespace territory_progression
+
+struct TerritoryActiveProjectView {
+    std::string id;
+    std::uint32_t crc{0};
+    std::uint8_t progressionType{territory_progression::kTypeAlwaysAvailable};
+    std::uint32_t currentProgress{0};
+    std::uint32_t progressionNeeded{0};
+    std::uint32_t category{0};
+    std::string categoryName;
+    std::uint32_t projectLevel{1};
+};
+
+struct TerritoryProgressionSnapshot {
+    std::uint32_t territoryId{0};
+    std::uint8_t level{0};
+    std::uint64_t points{0};
+    std::uint64_t nextLevelPoints{100};
+    std::vector<LandClaimUpgrade> upgrades;
+    std::vector<TerritoryActiveProjectView> activeProjects;
+    std::vector<std::string> completedProjects;
+};
 
 enum class TerritoryError : std::uint8_t {
     none = 0,
@@ -26,6 +77,7 @@ enum class TerritoryError : std::uint8_t {
     missionWrongState,
     missionNotReady,
     badDelta,
+    badTerritoryLevel,
     storeFailed,
 };
 
@@ -101,6 +153,27 @@ public:
 
     /** Completes a ready Town Project mission and awards SoloTuning-scaled XP, Territory Standing, and Coin. */
     TerritoryOpResult complete_mission(const std::string& characterId, std::uint64_t missionId);
+
+    /** Phase 21F: returns the persisted territory level (0..10) for a territory. */
+    [[nodiscard]] std::uint8_t territory_level(std::uint32_t territoryId) const;
+    /** Phase 21F: returns the persisted territory progression points for a territory. */
+    [[nodiscard]] std::uint64_t territory_points(std::uint32_t territoryId) const;
+    /** Phase 21F: admin route / test helper to set a territory's level (0..10) and sync world state. */
+    TerritoryOpResult set_territory_level(std::uint32_t territoryId, std::uint8_t level);
+    /** Phase 21F: records town mission or project contribution points, unlocking upgrades/buffs and syncing 3086/1746. */
+    TerritoryOpResult contribute_project(std::uint32_t territoryId, std::uint32_t missionProjectCrc, std::uint32_t points);
+    /** Phase 21F: active project CRCs for a territory (used by Missions::town_projects). */
+    [[nodiscard]] std::vector<std::uint32_t> active_project_crcs(std::uint32_t territoryId) const;
+    /** Phase 21F: typed active projects for LandClaimManager (type 3086, field 15). */
+    [[nodiscard]] std::vector<LandClaimProject> claim_projects(std::uint32_t territoryId) const;
+    /** Phase 21F: typed active projects with live progress for TerritoryInterface (type 1746, group 1 field 0). */
+    [[nodiscard]] std::vector<BoardProjectEntry> board_projects(std::uint32_t territoryId) const;
+    /** Phase 21F: completed settlement category upgrades for LandClaimManager (type 3086, field 15). */
+    [[nodiscard]] std::vector<LandClaimUpgrade> territory_upgrades(std::uint32_t territoryId) const;
+    /** Phase 21F: full progression snapshot for a single territory. */
+    [[nodiscard]] TerritoryProgressionSnapshot progression_snapshot(std::uint32_t territoryId) const;
+    /** Phase 21F: pushes current level, upgrades, and active projects to world_entity landClaims (3086) and spawned town boards (1746). */
+    void sync_world_territory_state(std::uint32_t territoryId);
 
     /** Clean JSON snapshot for GET /admin/v1/territory and SoulwardenLauncher.exe. */
     [[nodiscard]] nlohmann::json snapshot_json(std::optional<std::uint32_t> territoryId = std::nullopt,

@@ -1,8 +1,96 @@
 #include "server/rep/group_messages.h"
 
+#include <cmath>
+
 #include "server/hub/wire.h"
 
 namespace soulwarden::backend::server::rep {
+
+namespace {
+world::PingData read_ping_fields(hub::Reader& r) {
+    world::PingData p;
+    p.type = r.u8();
+    for (float& v : p.position) v = r.f32();
+    return p;
+}
+} // namespace
+
+std::optional<GroupPingRequest> read_group_ping_request(std::span<const std::uint8_t> body) {
+    if (body.size() != 30U) return std::nullopt;
+    hub::Reader r(body);
+    GroupPingRequest out;
+    out.header.target = r.u64();
+    out.header.entity = r.u64();
+    out.ping = read_ping_fields(r);
+    const std::uint8_t shout = r.u8();
+    if (!r.ok() || out.ping.type > world::kPingTypeMax || shout > 1U) return std::nullopt;
+    for (const float v : out.ping.position) {
+        if (!std::isfinite(v)) return std::nullopt;
+    }
+    out.ping.shout = shout != 0U;
+    return out;
+}
+
+std::optional<GroupTargetPingRequest> read_group_target_ping_request(std::span<const std::uint8_t> body) {
+    if (body.size() != 24U) return std::nullopt;
+    hub::Reader r(body);
+    GroupTargetPingRequest out;
+    out.header.target = r.u64();
+    out.header.entity = r.u64();
+    out.targetId = r.u64();
+    if (!r.ok()) return std::nullopt;
+    return out;
+}
+
+std::vector<std::uint8_t> write_ping_data(const world::PingData& ping) {
+    hub::Writer w;
+    w.u8(ping.type);
+    for (const float v : ping.position) w.f32(v);
+    w.boolean(ping.shout);
+    w.u8(ping.count);
+    return w.data();
+}
+
+std::vector<std::uint8_t> write_leader_ping_data(const world::LeaderPingData& ping) {
+    auto out = write_ping_data(ping.ping);
+    out.push_back(ping.memberIndex);
+    return out;
+}
+
+std::vector<std::uint8_t> write_target_ping_data(const world::TargetPingData& ping) {
+    hub::Writer w;
+    w.u64(ping.target);
+    w.u8(ping.count);
+    return w.data();
+}
+
+std::optional<world::PingData> read_ping_data(std::span<const std::uint8_t> data) {
+    if (data.size() != 15U) return std::nullopt;
+    hub::Reader r(data);
+    world::PingData p = read_ping_fields(r);
+    const std::uint8_t shout = r.u8();
+    p.shout = shout != 0U;
+    p.count = r.u8();
+    if (!r.ok() || p.type > world::kPingTypeMax || shout > 1U) return std::nullopt;
+    return p;
+}
+
+std::optional<world::LeaderPingData> read_leader_ping_data(std::span<const std::uint8_t> data) {
+    if (data.size() != 16U) return std::nullopt;
+    const auto p = read_ping_data(data.first(15));
+    if (!p) return std::nullopt;
+    return world::LeaderPingData{*p, data[15]};
+}
+
+std::optional<world::TargetPingData> read_target_ping_data(std::span<const std::uint8_t> data) {
+    if (data.size() != 9U) return std::nullopt;
+    hub::Reader r(data);
+    world::TargetPingData p;
+    p.target = r.u64();
+    p.count = r.u8();
+    if (!r.ok()) return std::nullopt;
+    return p;
+}
 
 std::optional<GroupHeader> read_group_header(std::span<const std::uint8_t> body) {
     if (body.size() < 16U) {
@@ -51,6 +139,76 @@ std::optional<GroupLeaveRequest> read_group_leave_request(std::span<const std::u
     out.reason = r.u32();
     if (!r.ok() || r.left() != 0U) {
         return std::nullopt;
+    }
+    return out;
+}
+
+
+std::optional<GroupInviteRequest> read_group_invite_request(std::span<const std::uint8_t> body) {
+    if (body.size() < 16U) {
+        return std::nullopt;
+    }
+    hub::Reader r(body);
+    GroupInviteRequest out;
+    out.target = r.u64();
+    out.entity = r.u64();
+    if (!r.ok()) {
+        return std::nullopt;
+    }
+    if (r.left() > 0U) {
+        out.targetIdOrName = r.string();
+        if (!r.ok()) {
+            return std::nullopt;
+        }
+        if (r.left() >= 16U) {
+            for (std::uint8_t& b : out.uuid) {
+                b = r.u8();
+            }
+            if (!r.ok()) {
+                return std::nullopt;
+            }
+        }
+        if (r.left() >= 1U) {
+            out.isRaid = (r.u8() != 0U);
+        }
+    }
+    return out;
+}
+
+std::optional<GroupReplyInviteRequest> read_group_reply_invite_request(std::span<const std::uint8_t> body) {
+    if (body.size() < 36U) {
+        return std::nullopt;
+    }
+    hub::Reader r(body);
+    GroupReplyInviteRequest out;
+    out.target = r.u64();
+    out.entity = r.u64();
+    for (std::uint8_t& b : out.inviteUuid) {
+        b = r.u8();
+    }
+    out.reply = r.u32();
+    if (!r.ok()) {
+        return std::nullopt;
+    }
+    return out;
+}
+
+std::optional<GroupTargetRequest> read_group_target_request(std::span<const std::uint8_t> body) {
+    if (body.size() < 16U) {
+        return std::nullopt;
+    }
+    hub::Reader r(body);
+    GroupTargetRequest out;
+    out.target = r.u64();
+    out.entity = r.u64();
+    if (!r.ok()) {
+        return std::nullopt;
+    }
+    if (r.left() > 0U) {
+        out.targetIdOrName = r.string();
+        if (!r.ok()) {
+            return std::nullopt;
+        }
     }
     return out;
 }

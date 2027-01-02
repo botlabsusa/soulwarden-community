@@ -68,7 +68,8 @@ inline constexpr std::uint32_t kTypeCraftingState = 205;         // MB::Crafting
 inline constexpr std::uint32_t kTypeLootDropState = 2027;       // MB::LootDropReplicatedState (stage 3.5b.2)
 inline constexpr std::uint32_t kTypeGatherableState = 12;       // MB::GatherableControllerReplicatedState (stage 3.6a)
 inline constexpr std::uint32_t kTypeObjectivesState = 3857;     // MB::ObjectivesComponentReplicatedState (stage 1.8a)
-inline constexpr std::uint32_t kTypeSeasonsTrackedStatState = 5606; // MB::SeasonsRewardsTrackedStatComponentReplicatedState (stage 1.8a)
+inline constexpr std::uint32_t kTypeSeasonsRewardsState = 5485;     // Javelin::SeasonsRewardsReplicatedState (Phase 21K-UI; ctor 0x3DA8ED0)
+inline constexpr std::uint32_t kTypeSeasonsTrackedStatState = 5606; // MB::SeasonsRewardsTrackedStatComponentReplicatedState (stage 1.8a; ctor 0x3DD1460)
 inline constexpr std::uint32_t kTypeEncounterManagerState = 6786; // the EncounterManager component state (stage QG5c2; constructor 0x26E6700)
 inline constexpr std::uint32_t kTypeEncounterStageState = 2133;   // the Encounter component state (stage QG5c2; constructor 0x26E58D0)
 inline constexpr std::uint32_t kTypeVariationState = 14;          // MB::VariationComponentReplicatedState (stage QG5c2; constructor 0x42C5E80)
@@ -83,6 +84,21 @@ inline constexpr std::uint32_t kTypeTerritoryInterfaceState = 1746;  // MB::Terr
 inline constexpr std::uint32_t kTypeLandClaimManagerState = 3086;    // MB::LandClaimManagerComponentReplicatedState (stage QG6a; constructor 0x2F75790)
 /** Slot of the LandClaimManager component in slices/globalgde.dynamicslice (the world entity; research map.md 2.5). */
 inline constexpr std::uint32_t kLandClaimManagerSlot = 2;
+inline constexpr std::uint32_t kTypeGlobalMapDataManagerState = 3780; // Javelin::GlobalMapDataManagerComponentReplicatedState (Phase 21R; ctor 0x37BE1F0)
+inline constexpr std::uint32_t kGlobalMapDataManagerSlot = 1;
+inline constexpr std::uint32_t kTypeWarDataState = 1739;              // Javelin::WarDataComponentReplicatedState (Phase 21R; ctor 0x3F44E50)
+inline constexpr std::uint32_t kWarDataSlot = 5;
+inline constexpr std::uint32_t kTypeGroupsState = 1994;              // Javelin::GroupsComponentReplicatedState (Phase 21D; constructor 0x342F250)
+inline constexpr std::uint32_t kTypeGroupDataState = 942;            // Javelin::GroupDataComponentReplicatedState (Phase 21D; constructor 0x33D8BF0)
+/** Slot of GroupDataComponent in slices/groups/groupgde.dynamicslice (m_replicationIndex = 1). */
+inline constexpr std::uint32_t kGroupDataSlot = 1;
+inline constexpr std::uint32_t kTypePlayerHousingState = 2768;       // MB::PlayerHousingReplicatedState (Phase 21G part B; ctor 0x3569BE0)
+inline constexpr std::uint32_t kTypeHouseDataState = 3663;           // Javelin::HouseDataReplicatedState (Phase 21G part B; ctor 0x3517D40)
+/** Slot of HouseDataComponent in slices/housing/housedatamaster.dynamicslice (m_replicationIndex = 1). */
+inline constexpr std::uint32_t kHouseDataSlot = 1;
+inline constexpr std::uint32_t kTypeGenericInviteState = 3408;        // Javelin::PlayerGenericInviteReplicatedState (Phase 21E; ctor 0x33A8A60)
+inline constexpr std::uint32_t kTypeP2PTradeState = 4251;
+inline constexpr std::uint32_t kTypeGuildsState = 3147;               // Javelin::GuildsComponentReplicatedState (Phase 21H; ctor 0x34DFD30)             // Javelin::P2PTradeReplicatedState (Phase 21E; ctor 0x40C85D0)
 
 /** Slot of the metadata state in each slice. */
 inline constexpr std::uint32_t kMetadataSlot = 0;
@@ -140,11 +156,27 @@ inline constexpr std::uint32_t kCraftingSlot = 63;
  * research quests.md 1.1; live check L1 of stage 1.8a). The remote player slice has neither component.
  */
 inline constexpr std::uint32_t kObjectivesSlot = 22;
+inline constexpr std::uint32_t kSeasonsRewardsSlot = 72;
 inline constexpr std::uint32_t kSeasonsSlot = 73;
 /** Stage QG7: the component Faction of the entity Social of the player slice and of the remote player slice (research factions.md 1.1). */
 inline constexpr std::uint32_t kFactionSlot = 49;
 /** Stage QG7: the component JavSocial of the entity Social of the player slice (research social.md: slot 55). */
 inline constexpr std::uint32_t kSocialSlot = 55;
+/** Phase 21D client wiring: GroupsComponent on Social child of slices/player.dynamicslice (slot 51, type 1994). */
+inline constexpr std::uint32_t kGroupsSlot = 51;
+/** Phase 21E client wiring: PlayerGenericInviteComponent (slot 58, type 3408) & P2PTradeComponent (slot 59, type 4251). */
+inline constexpr std::uint32_t kGenericInviteSlot = 58;
+inline constexpr std::uint32_t kP2PTradeSlot = 59;
+/** Phase 21H: GuildsComponent on Social child of slices/player.dynamicslice (slot 56, type 3147). */
+inline constexpr std::uint32_t kGuildsSlot = 56;
+/** Phase 21G part B: PlayerHousingComponent on RootPlayer of slices/player.dynamicslice (slot 6, type 2768). */
+inline constexpr std::uint32_t kPlayerHousingSlot = 6;
+/** Phase 21S: RewardTrackComponent on RootPlayer of slices/player.dynamicslice (slot 34, type 4913). */
+inline constexpr std::uint32_t kPvpRewardTrackSlot = 34;
+inline constexpr std::uint32_t kTypePvpRewardTrackState = 4913;
+/** Phase 21S: QuickCourseComponent on RootPlayer of slices/player.dynamicslice (slot 38, type 6044). */
+inline constexpr std::uint32_t kQuickCourseSlot = 38;
+inline constexpr std::uint32_t kTypeQuickCourseState = 6044;
 /** Stage QG9a: the GameModeParticipant component of the player slice (slot 24; research expeditions.md, the player components). */
 inline constexpr std::uint32_t kGameModeParticipantSlot = 24;
 /** Stage DG3: the PlayerHome component of the player slice (research death-travel.md 4.1). */
@@ -297,6 +329,10 @@ struct StateCodec {
 [[nodiscard]] hub::Bytes encode_territory_interface_state(const world::Entity& entity, View view, const world::WorldClock& clock);
 /** Stage QG6a: @return The LandClaimManager state of the world entity (states/land_claim_state.cpp, type 3086, slot 2): its claims. */
 [[nodiscard]] hub::Bytes encode_land_claim_state(const world::Entity& entity, View view, const world::WorldClock& clock);
+/** Phase 21R: @return GlobalMapDataManager state of the world entity (states/world_map_state.cpp, type 3780, slot 1). */
+[[nodiscard]] hub::Bytes encode_global_map_data_state(const world::Entity& entity, View view, const world::WorldClock& clock);
+/** Phase 21R: @return WarData state of the world entity (states/world_map_state.cpp, type 1739, slot 5). */
+[[nodiscard]] hub::Bytes encode_war_data_state(const world::Entity& entity, View view, const world::WorldClock& clock);
 /**
  * @return The Projectile state of a projectile entity (states/projectile_state.cpp, type 16, stage 3.4f-A): for a session with no record
  *         the launch (and the collision when the flight ended), for a session that has the launch the collision at the end.
@@ -439,6 +475,7 @@ void write_place_rotation(hub::Writer& writer, std::array<float, 4> rotation);
  */
 [[nodiscard]] hub::Bytes encode_objectives_state(const world::Entity& entity, View view, const world::WorldClock& clock);
 /** @return The seasons readiness state (stage 1.8a, slot 73, type 5606): `initialized` 1 (`01 01 01`). Owner only. */
+[[nodiscard]] hub::Bytes encode_seasons_rewards_state(const world::Entity& entity, View view, const world::WorldClock& clock);
 [[nodiscard]] hub::Bytes encode_seasons_state(const world::Entity& entity, View view, const world::WorldClock& clock);
 [[nodiscard]] hub::Bytes encode_encounter_objectives_state(const world::Entity& entity, View view, const world::WorldClock& clock);
 [[nodiscard]] hub::Bytes encode_encounter_place_state(const world::Entity& entity, View view, const world::WorldClock& clock);
@@ -621,5 +658,27 @@ struct CreatureScope {
 [[nodiscard]] std::vector<hub::Bytes> encode_loot_tracker_state(const world::Entity& entity, View view, const PartsRequest& request);
 /** @return The Interact state of each bound of an object entity (stage 2.5a): Enabled and HasInteractors. */
 [[nodiscard]] std::vector<SlotState> encode_interact_states(const world::Entity& entity, View view, const PartsRequest& request);
+/** Phase 21D client wiring: GroupsComponentReplicatedState (1994, slot 51, states/groups_state.cpp). */
+[[nodiscard]] hub::Bytes encode_groups_state(const world::Entity& entity, View view, const world::WorldClock& clock);
+/** Phase 21D client wiring: GroupDataComponentReplicatedState (942, groupgde slice, states/group_data_state.cpp). */
+[[nodiscard]] hub::Bytes encode_group_data_state(const world::Entity& entity, View view, const world::WorldClock& clock);
+/** Phase 21E client wiring: PlayerGenericInviteReplicatedState (3408, slot 58, states/generic_invite_state.cpp). */
+[[nodiscard]] hub::Bytes encode_generic_invite_state(const world::Entity& entity, View view, const world::WorldClock& clock);
+/** Phase 21E client wiring: P2PTradeReplicatedState (4251, slot 59, states/p2p_trade_state.cpp). */
+[[nodiscard]] hub::Bytes encode_p2p_trade_state(const world::Entity& entity, View view, const world::WorldClock& clock);
+/** Phase 21H: GuildsComponentReplicatedState (3147, slot 56, states/guilds_state.cpp). */
+[[nodiscard]] hub::Bytes encode_guilds_state(const world::Entity& entity, View view, const world::WorldClock& clock);
+/** Phase 21G part B: PlayerHousingReplicatedState (2768, slot 6, states/player_housing_state.cpp). */
+[[nodiscard]] hub::Bytes encode_player_housing_state(const world::Entity& entity, View view, const world::WorldClock& clock);
+/** Phase 21S: RewardTrackComponentReplicatedState (4913, slot 34, states/pvp_reward_track_state.cpp). */
+[[nodiscard]] hub::Bytes encode_pvp_reward_track_state(const world::Entity& entity, View view, const world::WorldClock& clock);
+/** Phase 21S: QuickCourseComponentReplicatedState (6044, slot 38, states/quick_course_state.cpp). */
+[[nodiscard]] hub::Bytes encode_quick_course_state(const world::Entity& entity, View view, const world::WorldClock& clock);
+/** Phase 21G part B: HouseDataReplicatedState (3663, housedatamaster slot 1, states/house_data_state.cpp). */
+[[nodiscard]] hub::Bytes encode_house_data_state(const world::Entity& entity, View view, const world::WorldClock& clock);
+/** Phase 21G part B: quantizes house-relative meters into client 3663 u16 (step 0.25 m, clamped). */
+[[nodiscard]] std::uint16_t quantize_house_position(float meters);
+/** Phase 21G part B: writes a compressed unit quaternion (client decoder 0x87A8D0; identity = 0x6E). */
+void write_compressed_quaternion(hub::Writer& writer, float x, float y, float z, float w);
 
 } // namespace soulwarden::backend::server::rep

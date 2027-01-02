@@ -250,18 +250,11 @@ void Missions::left(const Entity& entity) {
 }
 
 std::vector<std::uint32_t> Missions::town_projects(std::uint16_t territory) const {
-    (void)territory;
-    // [agent] docs/systems/mission-boards.md, the offer rule: the backend has no town project state yet (roadmap 5.4); the board of each
-    // town gives the offers of the always available project (ProjectType AlwaysAvailable: CommunityProjectId, cost 0, progress 0).
-    std::vector<std::uint32_t> projects;
-    if (const gamedata::MissionData* missions = data()) {
-        for (const gamedata::MissionProject& project : missions->projects()) {
-            if (project.type == "AlwaysAvailable") {
-                projects.push_back(project.crc);
-            }
-        }
+    // Phase 21F: returns per-territory active projects (AlwaysAvailable at level 0, plus level-gated Settlement and Lifestyle projects).
+    if (data() == nullptr) {
+        return {};
     }
-    return projects;
+    return m_world.territory().active_project_crcs(territory);
 }
 
 bool Missions::candidate(const gamedata::MissionRow& row, const TownInputs& inputs, const std::set<std::uint32_t>& allowed,
@@ -564,6 +557,11 @@ MissionResult Missions::complete(Entity& character, std::uint64_t instance) {
     }
     m_counts.returns += pendingReturns;
     ++m_counts.handIns;
+    // Phase 21F: contribute town mission hand-in progress to territory progression & active projects.
+    if (const gamedata::MissionRow* row = m_data->mission(mission); row != nullptr && territory != 0) {
+        const std::uint32_t contribution = row->communityGoalAmount > 0 ? row->communityGoalAmount : 150U;
+        (void)m_world.territory().contribute_project(territory, row->projectCrc, contribution);
+    }
     log::write("missions: character %s handed in the mission %08x at the board %s: %llu experience, %llu coin units, standing %llu",
                character.characterId.c_str(), mission, state.providerKey.c_str(), static_cast<unsigned long long>(result.handIn.experience),
                static_cast<unsigned long long>(result.handIn.coin), static_cast<unsigned long long>(result.handIn.standing));
@@ -1301,10 +1299,13 @@ void Missions::set_destinations(Entity& character, const std::string& key, const
 }
 
 void Missions::child_spawned(const std::string& key, Entity& entity) {
-    // Stage QG6a: the TerritoryInterface state of a new board: the active projects of its town (Missions::town_projects).
+    // Stage QG6a / Phase 21F: the TerritoryInterface state of a new board: the active projects of its town with live progress.
     if (entity.kind == EntityKind::object && entity.object.territorySlot != 0) {
         const std::uint16_t territory = territory_of(entity);
         entity.object.projects = town_projects(territory);
+        if (data() != nullptr) {
+            entity.object.projectEntries = m_world.territory().board_projects(territory);
+        }
         m_world.touch(entity.id, ComponentKey::territoryInterface);
         // The claim of its town in the LandClaimManager state of the world entity: the town screen lists a project only when the claim of
         // the territory of the player has it (townprojects.luac; LANDCLAIM.md). One claim for each territory of a board.
@@ -1313,11 +1314,17 @@ void Missions::child_spawned(const std::string& key, Entity& entity) {
         const auto at = std::lower_bound(claims.begin(), claims.end(), territory,
                                          [](const LandClaim& claim, std::uint16_t value) { return claim.territory < value; });
         if (territory != 0 && (at == claims.end() || at->territory != territory)) {
-            LandClaim claim{territory, entity.object.projects};
+            LandClaim claim{territory, entity.object.projects, 0, 0, {}, {}};
             // Phase 20B-1: the faction owner of the territory from its Fort Control Point (0: none).
             if (const FortControlPoint* fort = m_world.factions().fort_in_territory(territory);
                 fort != nullptr && fort->ownerFaction >= 1 && fort->ownerFaction <= 3) {
                 claim.ownerFaction = fort->ownerFaction;
+            }
+            // Phase 21F: persisted territory level, upgrades, and typed active projects.
+            claim.level = m_world.territory().territory_level(territory);
+            claim.upgrades = m_world.territory().territory_upgrades(territory);
+            if (data() != nullptr) {
+                claim.activeProjects = m_world.territory().claim_projects(territory);
             }
             claims.insert(at, std::move(claim));
             m_world.touch(world.id, ComponentKey::landClaims);
